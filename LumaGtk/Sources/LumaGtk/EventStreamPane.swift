@@ -202,7 +202,7 @@ final class EventStreamPane {
         scroll = ScrolledWindow()
         scroll.hexpand = true
         scroll.vexpand = true
-        scroll.set(child: eventList)
+        scroll.set(naturallyTallChild: eventList)
         scroll.propagateNaturalHeight = true
         scroll.valign = .end
 
