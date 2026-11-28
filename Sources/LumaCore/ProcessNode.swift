@@ -335,8 +335,7 @@ public final class ProcessNode: Identifiable {
 
                 _events.yield(RuntimeEvent(
                     source: .console,
-                    payload: .consoleMessage(ConsoleMessage(level: level, values: values)),
-                    data: data.map { Array($0) }
+                    payload: .consoleMessage(ConsoleMessage(level: level, values: values))
                 ))
 
                 return true
@@ -452,8 +451,7 @@ public final class ProcessNode: Identifiable {
 
                 _events.yield(RuntimeEvent(
                     source: .instrument(id: instrument.id, name: instrument.sourceIdentifier),
-                    payload: .jsValue(payload),
-                    data: data.map { Array($0) }
+                    payload: .jsValue(payload)
                 ))
 
                 return true
