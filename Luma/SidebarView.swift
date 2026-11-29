@@ -33,6 +33,10 @@ struct SidebarView: View {
                 .onChange(of: selection) { _, newSelection in
                     ensureVisible(newSelection, using: proxy)
                 }
+                .onChange(of: sessions.map(\.id)) { oldIDs, newIDs in
+                    let added = oldIDs.isEmpty ? [] : newIDs.filter { !oldIDs.contains($0) }
+                    ensureVisible(added.last.map(SidebarItemID.session), using: proxy)
+                }
         }
     }
 
