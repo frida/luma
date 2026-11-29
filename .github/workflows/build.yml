@@ -9,7 +9,6 @@ on:
 
 env:
   SPARKLE_VERSION: "2.9.6"
-  SWIFT_VERSION: "6.2"
   # ilammy/msvc-dev-cmd hasn't cut a Node-24-compatible release yet
   # (v1 is its only major). Opt into Node 24 ahead of GitHub's
   # forced migration in June 2026 so the warning doesn't clutter
@@ -25,6 +24,7 @@ jobs:
       frida_core_ref: ${{ steps.refs.outputs.FRIDA_CORE_REF }}
       radare2_ref: ${{ steps.refs.outputs.RADARE2_REF }}
       swifty_pharo_ref: ${{ steps.refs.outputs.SWIFTY_PHARO_REF }}
+      swift_version: ${{ steps.refs.outputs.SWIFT_VERSION }}
       qemu_build: ${{ steps.refs.outputs.QEMU_BUILD }}
       qemu_version: ${{ steps.refs.outputs.QEMU_VERSION }}
     steps:
@@ -965,6 +965,7 @@ jobs:
       FRIDA_CORE_REF: ${{ needs.version.outputs.frida_core_ref }}
       RADARE2_REF: ${{ needs.version.outputs.radare2_ref }}
       SWIFTY_PHARO_REF: ${{ needs.version.outputs.swifty_pharo_ref }}
+      SWIFT_VERSION: ${{ needs.version.outputs.swift_version }}
     steps:
       - name: Install system dependencies
         env:
@@ -1339,6 +1340,7 @@ jobs:
       RADARE2_REF: ${{ needs.version.outputs.radare2_ref }}
       SWIFTY_PHARO_REF: ${{ needs.version.outputs.swifty_pharo_ref }}
       QEMU_VERSION: ${{ needs.version.outputs.qemu_version }}
+      SWIFT_VERSION: ${{ needs.version.outputs.swift_version }}
     strategy:
       fail-fast: false
       matrix:
