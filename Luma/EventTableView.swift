@@ -208,6 +208,7 @@ struct EventTableView: NSViewRepresentable {
     let rows: EventRows
     let selectedIDs: Set<RuntimeEvent.ID>
     let isLive: Bool
+    let columns: [EventColumn]
     let focus: RowsFocus
     let actions: EventTableActions
 
@@ -220,7 +221,7 @@ struct EventTableView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.update(rows: rows, selectedIDs: selectedIDs, isLive: isLive, actions: actions)
+        context.coordinator.update(rows: rows, selectedIDs: selectedIDs, isLive: isLive, columns: columns, actions: actions)
     }
 }
 
@@ -273,8 +274,9 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     func update(
         rows newRows: EventRows, selectedIDs newSelectedIDs: Set<RuntimeEvent.ID>, isLive newIsLive: Bool,
-        actions newActions: EventTableActions
+        columns: [EventColumn], actions newActions: EventTableActions
     ) {
+        show(columns)
         let changes = RowChanges(from: rows, to: newRows)
         let startsFollowing = newIsLive && !isLive
         rows = newRows
@@ -292,6 +294,7 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         if newSelectedIDs != selectedIDs {
             showSelection(of: newSelectedIDs)
+            revealSelection()
         }
         isRestoringSelection = false
         if isLive && (startsFollowing || changes.altersRows) {
@@ -300,6 +303,12 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     }
 
     private static let columnSpacing: CGFloat = 8
+
+    private func show(_ columns: [EventColumn]) {
+        for tableColumn in tableView.tableColumns {
+            tableColumn.isHidden = !columns.contains(EventColumn(rawValue: tableColumn.identifier.rawValue)!)
+        }
+    }
 
     private func makeColumn(_ column: EventColumn) -> NSTableColumn {
         let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
@@ -314,6 +323,12 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     private func showSelection(of ids: Set<RuntimeEvent.ID>) {
         selectedIDs = ids
         tableView.selectRowIndexes(rows.indexes(of: ids), byExtendingSelection: false)
+    }
+
+    private func revealSelection() {
+        if let first = tableView.selectedRowIndexes.first {
+            tableView.scrollRowToVisible(first)
+        }
     }
 
     private func scrollToEnd() {
@@ -495,6 +510,7 @@ struct EventTableView: UIViewRepresentable {
     let rows: EventRows
     let selectedIDs: Set<RuntimeEvent.ID>
     let isLive: Bool
+    let columns: [EventColumn]
     let focus: RowsFocus
     let actions: EventTableActions
 
@@ -511,7 +527,7 @@ struct EventTableView: UIViewRepresentable {
             rows: rows,
             selectedIDs: selectedIDs,
             isLive: isLive,
-            columns: context.environment.horizontalSizeClass == .compact ? EventColumn.compact : EventColumn.allCases,
+            columns: columns,
             actions: actions)
     }
 }
@@ -565,6 +581,7 @@ final class EventTableController: NSObject, UITableViewDataSource, UITableViewDe
         }
         if newSelectedIDs != selectedIDs {
             showSelection(of: newSelectedIDs)
+            revealSelection()
         }
         if isLive && (startsFollowing || changes.altersRows) {
             scrollToEnd()
@@ -586,6 +603,12 @@ final class EventTableController: NSObject, UITableViewDataSource, UITableViewDe
         }
         for index in indexes {
             tableView.selectRow(at: IndexPath(row: index, section: 0), animated: false, scrollPosition: .none)
+        }
+    }
+
+    private func revealSelection() {
+        if let first = tableView.indexPathsForSelectedRows?.min() {
+            tableView.scrollToRow(at: first, at: .none, animated: false)
         }
     }
 

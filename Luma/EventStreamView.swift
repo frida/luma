@@ -34,6 +34,11 @@ struct EventStreamView: View, Equatable {
     @State private var detailRows: [EventStreamRow] = []
     @State private var rowsFocus = RowsFocus()
 
+    @State private var shape = EventStreamShape(width: 1200, height: 320)
+    @State private var splitSize = CGSize.zero
+    @State private var detailExtents: [Bool: CGFloat] = [:]
+    @State private var detailResizeStart: CGFloat?
+
     @Environment(\.colorScheme) private var colorScheme
     @State private var eventRate = EventRate()
     @State private var activity: Float = 0
@@ -58,23 +63,19 @@ struct EventStreamView: View, Equatable {
                 }
             }
 
-            PlatformHSplit {
-                eventList
-                if !isCompactWidth && !detailRows.isEmpty {
-                    EventDetailView(rows: detailRows, engine: engine, selection: $selection, onClose: clearSelection)
-                        .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
+            split
+        }
+        .onGeometryChange(for: EventStreamShape.self) { EventStreamShape(width: $0.size.width, height: $0.size.height) } action: {
+            shape = $0
         }
         .sheet(isPresented: isShowingCompactDetail) {
-            EventDetailView(rows: detailRows, engine: engine, selection: $selection, onClose: clearSelection)
+            EventDetailView(rows: detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
                 .presentationDetents([.medium, .large])
         }
         .onAppear {
-            isPaused = false
-            pendingNewEvents = 0
-            lastEventsVersion = engine.eventLog.totalReceived
-            rebuild(from: engine.eventLog.events)
+            if !isPaused {
+                goLive()
+            }
         }
         .onChange(of: engine.eventLog.flushVersion) { _, _ in
             handleFlush(engine.eventLog.totalReceived)
@@ -93,9 +94,53 @@ struct EventStreamView: View, Equatable {
         }
     }
 
+    private var split: some View {
+        let layout = shape.isStacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            eventList
+            if !isCompactWidth && !detailRows.isEmpty {
+                ResizeHandle(axis: shape.isStacked ? .vertical : .horizontal, onDrag: resizeDetail, onEnd: { detailResizeStart = nil })
+                EventDetailView(rows: detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
+                    .frame(width: shape.isStacked ? nil : detailExtent, height: shape.isStacked ? detailExtent : nil)
+                    .frame(maxWidth: shape.isStacked ? .infinity : nil, maxHeight: shape.isStacked ? nil : .infinity)
+            }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { splitSize = $0 }
+    }
+
+    private var detailExtent: CGFloat {
+        let length = shape.isStacked ? splitSize.height : splitSize.width
+        let fallback = shape.isStacked ? length / 2 : max(length / 3, Self.minDetailWidth)
+        let minimum = shape.isStacked ? Self.minStackedExtent : Self.minDetailWidth
+        let listMinimum = shape.isStacked ? Self.minStackedExtent : Self.minListWidth
+        return max(min(detailExtents[shape.isStacked] ?? fallback, length - listMinimum), minimum)
+    }
+
+    private var listWidth: CGFloat {
+        shape.isStacked || detailRows.isEmpty ? splitSize.width : splitSize.width - detailExtent
+    }
+
+    private func resizeDetail(by translation: CGFloat) {
+        let start = detailResizeStart ?? detailExtent
+        detailResizeStart = start
+        detailExtents[shape.isStacked] = start - translation
+    }
+
+    private static let minDetailWidth = CGFloat(EventStreamShape.detailWidth)
+    private static let minListWidth: CGFloat = 320
+    private static let minStackedExtent: CGFloat = 120
+
+    private var usesCompactHeader: Bool {
+        isCompactWidth || shape.isNarrow
+    }
+
+    private var columns: [EventColumn] {
+        !isCompactWidth && EventStreamShape.listShowsAllColumns(width: Double(listWidth)) ? EventColumn.allCases : EventColumn.compact
+    }
+
     private var header: some View {
         Group {
-            if isCompactWidth {
+            if usesCompactHeader {
                 HStack(spacing: 8) {
                     compactSourceFilter
                     if !processNames.isEmpty {
@@ -105,6 +150,7 @@ struct EventStreamView: View, Equatable {
                     Spacer(minLength: 0)
                     pauseButton
                     overflowMenu
+                    collapseButton
                 }
             } else {
                 HStack(spacing: 8) {
@@ -137,21 +183,29 @@ struct EventStreamView: View, Equatable {
 
                     pauseButton
                     overflowMenu
-
-                    if let onCollapseRequested {
-                        Button {
-                            onCollapseRequested()
-                        } label: {
-                            Image(systemName: "chevron.down")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Hide the event stream")
-                    }
+                    collapseButton
                 }
             }
         }
         .padding(.horizontal, isCompactWidth ? 16 : 8)
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private var collapseButton: some View {
+        if !isCompactWidth, !isInWindow, let onCollapseRequested {
+            Button {
+                onCollapseRequested()
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .help("Hide the event stream")
+        }
+    }
+
+    private var isInWindow: Bool {
+        LumaAppState.shared.eventStreamPosition == .window
     }
 
     private var filterField: some View {
@@ -272,12 +326,28 @@ struct EventStreamView: View, Equatable {
             } label: {
                 Label("Clear Events", systemImage: "trash")
             }
+
+            #if os(macOS)
+                Divider()
+
+                Picker("Position", selection: positionChoice) {
+                    ForEach(EventStreamPosition.allCases, id: \.self) { position in
+                        Text(position.menuTitle).tag(position)
+                    }
+                }
+            #endif
         } label: {
             Image(systemName: "ellipsis.circle")
         }
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
         .help("More actions")
+    }
+
+    private var positionChoice: Binding<EventStreamPosition> {
+        Binding(
+            get: { LumaAppState.shared.eventStreamPosition },
+            set: { LumaAppState.shared.eventStreamPosition = $0 })
     }
 
     private var eventList: some View {
@@ -288,7 +358,8 @@ struct EventStreamView: View, Equatable {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                 }
-                EventTableView(rows: rows, selectedIDs: selectedIDs, isLive: !isPaused, focus: rowsFocus, actions: tableActions)
+                EventTableView(
+                    rows: rows, selectedIDs: selectedIDs, isLive: !isPaused, columns: columns, focus: rowsFocus, actions: tableActions)
             }
 
             if let empty = emptyStateReason {
@@ -368,6 +439,11 @@ struct EventStreamView: View, Equatable {
         select([])
     }
 
+    private func reveal(eventWithID id: RuntimeEvent.ID) {
+        guard !rows.rows(withIDs: [id]).isEmpty else { return }
+        select([id])
+    }
+
     private func pause() {
         isPaused = true
     }
@@ -383,6 +459,7 @@ struct EventStreamView: View, Equatable {
     private func goLive() {
         isPaused = false
         pendingNewEvents = 0
+        lastEventsVersion = engine.eventLog.totalReceived
         syncWithLog()
     }
 
@@ -571,6 +648,7 @@ private struct EventDetailView: View {
     let rows: [EventStreamRow]
     let engine: Engine
     @Binding var selection: SidebarItemID?
+    let openEvent: (RuntimeEvent.ID) -> Void
     let onClose: () -> Void
 
     @State private var width: CGFloat = 0
@@ -600,7 +678,7 @@ private struct EventDetailView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
-                        EventDetailEntry(row: row, engine: engine, selection: $selection, width: width - 16)
+                        EventDetailEntry(row: row, engine: engine, selection: $selection, width: width - 16, openEvent: openEvent)
                             .padding(8)
                         Divider()
                     }
@@ -616,6 +694,7 @@ private struct EventDetailEntry: View {
     let engine: Engine
     @Binding var selection: SidebarItemID?
     let width: CGFloat
+    let openEvent: (RuntimeEvent.ID) -> Void
 
     @Environment(\.hexUsesCompactLayout) private var hexUsesCompactLayout
 
@@ -652,7 +731,7 @@ private struct EventDetailEntry: View {
                 .font(.system(.footnote, design: .monospaced))
         }
         if let data = event.data, !data.isEmpty {
-            if !event.placements.isEmpty {
+            if !event.placements.isEmpty || event.traffic?.continuation != nil {
                 decodeView(of: data)
             } else if let text = event.trafficText {
                 rawText(text)
@@ -706,7 +785,10 @@ private struct EventDetailEntry: View {
             placements: Binding(
                 get: { event.placements.placed(at: nil) },
                 set: { engine.setPlacements($0, at: nil, in: .event(event.id)) }
-            )
+            ),
+            continuedBy: Data(engine.eventLog.bytesContinuingFrames(placedIn: event)),
+            continuation: engine.eventLog.continuation(of: event),
+            openEvent: openEvent
         )
         .fixedSize(horizontal: false, vertical: true)
     }

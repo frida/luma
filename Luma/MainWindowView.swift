@@ -95,12 +95,17 @@ private struct ProjectContentView: View {
 
     @State private var availableHeight: CGFloat = 800
     @State private var dragStartHeight: Double?
+    @State private var dragStartWidth: Double?
+    @State private var eventStreamDock = EventStreamDock()
+    @State private var detailColumnWidth: CGFloat = 800
     @State private var maxSidePanelWidth: CGFloat = Self.sidePanelWidthRange.upperBound
     @State private var sidePanelWidth: CGFloat = 300
     @State private var sidePanelResizingFrom: CGFloat?
 
     private static let collapsedEventStreamHeight: CGFloat = 32
     private static let minEventStreamHeight: Double = 120
+    private static let minEventStreamWidth = EventStreamShape.rightDockMinimumWidth
+    private static let defaultEventStreamWidth = EventStreamShape.rightDockMinimumWidth
     private static let minMainContentHeight: CGFloat = 160
     private nonisolated static let minDetailWidth: CGFloat = 480
     private nonisolated static let sidePanelWidthRange: ClosedRange<CGFloat> = 260...520
@@ -165,8 +170,24 @@ private struct ProjectContentView: View {
             }
             .onChange(of: restorationPath, initial: true) { _, newPath in
                 LumaAppState.shared.lastDocumentPath = newPath
+                #if os(macOS)
+                    eventStreamDock.retitleWindow(projectName)
+                #endif
             }
+            #if os(macOS)
+                .onChange(of: eventStreamPlacement == .window, initial: true) { _, inWindow in
+                    if inWindow {
+                        engine.setEventStreamCollapsed(false)
+                        eventStreamDock.showWindow(of: engine, projectName: projectName)
+                    } else {
+                        eventStreamDock.closeWindow()
+                    }
+                }
+            #endif
             .onDisappear {
+                #if os(macOS)
+                    eventStreamDock.closeWindow()
+                #endif
                 let url = projectURL
                 Task { @MainActor in
                     await EngineRegistry.shared.release(workingProjectURL: url)
@@ -201,6 +222,15 @@ private struct ProjectContentView: View {
         }
     }
 
+    private var projectName: String {
+        URL(fileURLWithPath: restorationPath).deletingPathExtension().lastPathComponent
+    }
+
+    private var eventStreamPlacement: EventStreamPlacement {
+        EventStreamPlacement(
+            position: LumaAppState.shared.eventStreamPosition, isCollapsed: engine.projectUIState.isEventStreamCollapsed)
+    }
+
     private func isAboutThisProject(_ note: Notification) -> Bool {
         note.userInfo?["instanceID"] as? UUID == engine.store.instanceID
     }
@@ -219,15 +249,21 @@ private struct ProjectContentView: View {
                 .clipped()
 
             if let panel = engine.projectUIState.sidePanel {
-                Divider()
+                ResizeHandle(axis: .horizontal, onDrag: resizeSidePanel, onEnd: { sidePanelResizingFrom = nil })
                 sidePanel(panel)
                     .frame(width: displayedSidePanelWidth)
-                    .overlay(alignment: .leading) { sidePanelResizeHandle }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+
+            if eventStreamPlacement == .right {
+                ResizeHandle(axis: .horizontal, onDrag: resizeRightEventStream, onEnd: { dragStartWidth = nil })
+                EventStreamSlot(pane: eventStreamDock.pane(showing: engine))
+                    .frame(width: currentEventStreamWidth)
+            }
         }
-        .onGeometryChange(for: CGFloat.self) { Self.maxSidePanelWidth(forDetailWidth: $0.size.width) } action: {
-            maxSidePanelWidth = $0
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            detailColumnWidth = $0
+            maxSidePanelWidth = Self.maxSidePanelWidth(forDetailWidth: $0)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             PartnerContactQuestion(storefront: engine.storefront)
@@ -251,20 +287,26 @@ private struct ProjectContentView: View {
         min(sidePanelWidth, maxSidePanelWidth)
     }
 
-    private var sidePanelResizeHandle: some View {
-        Rectangle()
-            .fill(.clear)
-            .frame(width: 8)
-            .contentShape(Rectangle())
-            .platformPointer(.columnResize)
-            .gesture(
-                DragGesture(coordinateSpace: .global)
-                    .onChanged { drag in
-                        let base = sidePanelResizingFrom ?? displayedSidePanelWidth
-                        sidePanelResizingFrom = base
-                        sidePanelWidth = min(max(base - drag.translation.width, Self.sidePanelWidthRange.lowerBound), maxSidePanelWidth)
-                    }
-                    .onEnded { _ in sidePanelResizingFrom = nil })
+    private func resizeSidePanel(by translation: CGFloat) {
+        let base = sidePanelResizingFrom ?? displayedSidePanelWidth
+        sidePanelResizingFrom = base
+        sidePanelWidth = min(max(base - translation, Self.sidePanelWidthRange.lowerBound), maxSidePanelWidth)
+    }
+
+    private var currentEventStreamWidth: CGFloat {
+        let saved = engine.projectUIState.eventStreamRightWidth
+        return CGFloat(min(max(saved > 0 ? saved : Self.defaultEventStreamWidth, Self.minEventStreamWidth), maxEventStreamWidth))
+    }
+
+    private var maxEventStreamWidth: Double {
+        let sidePanel = engine.projectUIState.sidePanel == nil ? 0 : displayedSidePanelWidth
+        return max(Self.minEventStreamWidth, Double(detailColumnWidth - Self.minDetailWidth - sidePanel))
+    }
+
+    private func resizeRightEventStream(by translation: CGFloat) {
+        let start = dragStartWidth ?? Double(currentEventStreamWidth)
+        dragStartWidth = start
+        engine.setEventStreamRightWidth(min(max(start - Double(translation), Self.minEventStreamWidth), maxEventStreamWidth))
     }
 
     private nonisolated static func maxSidePanelWidth(forDetailWidth detailWidth: CGFloat) -> CGFloat {
@@ -331,31 +373,25 @@ private struct ProjectContentView: View {
 
     @ViewBuilder
     private var eventStreamBottomBar: some View {
-        Group {
-            if engine.projectUIState.isEventStreamCollapsed {
-                VStack(spacing: 0) {
-                    Divider()
-                    CollapsedEventStreamBar(engine: engine)
-                        .frame(height: Self.collapsedEventStreamHeight)
-                }
-            } else {
-                VStack(spacing: 0) {
-                    eventStreamResizeHandle
-                    EventStreamView(
-                        engine: engine,
-                        selection: selection,
-                        onCollapseRequested: {
-                            engine.setEventStreamCollapsed(true)
-                        }
-                    )
-                    .equatable()
-                    .clipped()
-                }
-                .frame(height: currentEventStreamHeight)
+        switch eventStreamPlacement {
+        case .collapsed:
+            VStack(spacing: 0) {
+                Divider()
+                CollapsedEventStreamBar(engine: engine)
+                    .frame(height: Self.collapsedEventStreamHeight)
             }
+            .frame(maxWidth: .infinity)
+            .background(eventStreamBackground)
+        case .bottom:
+            VStack(spacing: 0) {
+                ResizeHandle(axis: .vertical, onDrag: resizeBottomEventStream, onEnd: { dragStartHeight = nil })
+                EventStreamSlot(pane: eventStreamDock.pane(showing: engine))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: currentEventStreamHeight)
+        case .right, .window:
+            EmptyView()
         }
-        .frame(maxWidth: .infinity)
-        .background(eventStreamBackground)
     }
 
     private var eventStreamBackground: Color {
@@ -371,27 +407,12 @@ private struct ProjectContentView: View {
         return CGFloat(min(max(engine.projectUIState.eventStreamBottomHeight, Self.minEventStreamHeight), maxHeight))
     }
 
-    private var eventStreamResizeHandle: some View {
-        Divider()
-            .overlay {
-                Rectangle()
-                    .fill(.clear)
-                    .frame(height: 11)
-                    .contentShape(Rectangle())
-                    .platformPointer(.rowResize)
-                    .gesture(
-                        DragGesture(coordinateSpace: .global)
-                            .onChanged { value in
-                                let start = dragStartHeight ?? engine.projectUIState.eventStreamBottomHeight
-                                dragStartHeight = start
-                                let maxHeight = max(Self.minEventStreamHeight, Double(availableHeight - Self.minMainContentHeight))
-                                let proposed = start - Double(value.translation.height)
-                                engine.setEventStreamBottomHeight(min(max(proposed, Self.minEventStreamHeight), maxHeight))
-                            }
-                            .onEnded { _ in dragStartHeight = nil }
-                    )
-            }
-            .zIndex(1)
+    private func resizeBottomEventStream(by translation: CGFloat) {
+        let start = dragStartHeight ?? engine.projectUIState.eventStreamBottomHeight
+        dragStartHeight = start
+        let maxHeight = max(Self.minEventStreamHeight, Double(availableHeight - Self.minMainContentHeight))
+        let proposed = start - Double(translation)
+        engine.setEventStreamBottomHeight(min(max(proposed, Self.minEventStreamHeight), maxHeight))
     }
 }
 
