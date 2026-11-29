@@ -1,13 +1,8 @@
-import CAdw
 import CGtk
 import Gtk
 
 @MainActor
 enum StyleSheet {
-    private static let accentColor = adwaitaColor("accent")
-    private static let successColor = adwaitaColor("success")
-    private static let errorColor = adwaitaColor("error")
-
     static let css = """
     .luma-flush-sidebar-list {
         padding: 0;
@@ -47,7 +42,7 @@ enum StyleSheet {
         border-top: none;
     }
     .luma-live-dot {
-        color: \(successColor);
+        color: var(--success-color);
     }
     .luma-paused-dot {
         color: alpha(@theme_fg_color, 0.45);
@@ -328,7 +323,7 @@ enum StyleSheet {
         box-shadow: none;
         padding: 0;
         min-height: 0;
-        color: \(accentColor);
+        color: var(--accent-color);
     }
     button.luma-link:hover {
         background: none;
@@ -366,7 +361,7 @@ enum StyleSheet {
     .luma-event-warning { color: #c64600; }
 
     .luma-traffic-sent { color: mix(#5e7ea8, @theme_fg_color, 0.2); font-weight: bold; }
-    .luma-traffic-received { color: \(successColor); font-weight: bold; }
+    .luma-traffic-received { color: var(--success-color); font-weight: bold; }
     .luma-traffic-control { color: alpha(@theme_fg_color, 0.45); }
 
     listview.luma-event-detail {
@@ -395,17 +390,17 @@ enum StyleSheet {
     }
 
     popover button.luma-menu-destructive {
-        color: \(errorColor);
+        color: var(--error-color);
         font-weight: normal;
         padding: 6px 12px;
         min-height: 0;
         margin: 0;
     }
     popover button.luma-menu-destructive:hover {
-        background-color: alpha(\(errorColor), 0.12);
+        background-color: alpha(var(--error-color), 0.12);
     }
     popover button.luma-menu-destructive:active {
-        background-color: alpha(\(errorColor), 0.22);
+        background-color: alpha(var(--error-color), 0.22);
     }
     popover button.luma-menu-destructive label {
         padding-left: 0;
@@ -595,7 +590,7 @@ enum StyleSheet {
         font-size: 0.8em;
     }
     .luma-member-owner-badge {
-        color: \(accentColor);
+        color: var(--accent-color);
         min-width: 12px;
         min-height: 12px;
         background-color: @theme_base_color;
@@ -675,7 +670,7 @@ enum StyleSheet {
     }
     button.luma-itrace-pill.luma-itrace-pill-on {
         background-color: alpha(@accent_bg_color, 0.18);
-        color: \(accentColor);
+        color: var(--accent-color);
     }
     button.luma-itrace-pill.luma-itrace-pill-on:hover {
         background-color: alpha(@accent_bg_color, 0.28);
@@ -807,11 +802,11 @@ enum StyleSheet {
         padding: 20px;
     }
     box.luma-drop-zone {
-        border: 2px dashed \(accentColor);
+        border: 2px dashed var(--accent-color);
         border-radius: 12px;
         background-color: alpha(@window_bg_color, 0.92);
         background-image: linear-gradient(alpha(@accent_bg_color, 0.12), alpha(@accent_bg_color, 0.12));
-        color: \(accentColor);
+        color: var(--accent-color);
     }
     """
 
@@ -824,9 +819,5 @@ enum StyleSheet {
             provider.styleProvider.style_provider_ptr,
             UInt32(GTK_STYLE_PROVIDER_PRIORITY_APPLICATION)
         )
-    }
-
-    private static func adwaitaColor(_ name: String) -> String {
-        adw_get_minor_version() >= 6 ? "var(--\(name)-color)" : "@\(name)_color"
     }
 }

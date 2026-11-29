@@ -1,3 +1,4 @@
+import Adw
 import Gtk
 
 @MainActor
@@ -19,7 +20,7 @@ final class ConversationInputBar {
     private let primaryButton: Button
     private let primaryIcon: Gtk.Image
     private let cancelIcon: Gtk.Image
-    private let spinner: Spinner
+    private let spinner: Adw.Spinner
     private var primary: Action
     private var secondary: Action?
     private var isSending = false
@@ -76,7 +77,7 @@ final class ConversationInputBar {
         cancelIcon = Gtk.Image(iconName: "media-playback-stop-symbolic")
         cancelIcon.pixelSize = 14
         cancelIcon.visible = false
-        spinner = makeSpinner()
+        spinner = Adw.Spinner()
         spinner.visible = false
         let primaryContent = Box(orientation: .horizontal, spacing: 0)
         primaryContent.append(child: primaryIcon)

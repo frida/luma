@@ -12,7 +12,7 @@ final class StorePublishDialog {
     private let dialog: Adw.Dialog
     private let cancelButton: Button
     private let publishButton: Button
-    private let publishSpinner: Spinner
+    private let publishSpinner: Adw.Spinner
     private let failureLabel: Label
     private let scroll: ScrolledWindow
     private let publishesAsLabel: Label
@@ -66,7 +66,7 @@ final class StorePublishDialog {
         publishButton.add(cssClass: "suggested-action")
         publishButton.sensitive = false
         header.packEnd(child: publishButton)
-        publishSpinner = makeSpinner()
+        publishSpinner = Adw.Spinner()
         publishSpinner.visible = false
         header.packEnd(child: publishSpinner)
 
@@ -155,7 +155,7 @@ final class StorePublishDialog {
         page.valign = .center
         page.marginTop = 48
         page.marginBottom = 48
-        page.append(child: makeSpinner())
+        page.append(child: Adw.Spinner())
         let label = Label(str: "Connecting to the Store\u{2026}")
         label.add(cssClass: "dim-label")
         page.append(child: label)

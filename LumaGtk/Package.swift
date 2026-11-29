@@ -119,7 +119,7 @@ let package = Package(
                 .swiftLanguageMode(.v6),
                 // The GL widget is Swift, so CLuma's headers reach epoxy.
                 .unsafeFlags(pkgConfigFlags(["epoxy"]).flatMap { ["-Xcc", $0] }),
-            ] + adwaitaFeatureDefines(),
+            ],
             linkerSettings: lumaGtkLinkerSettings
         ),
     ]
@@ -144,23 +144,6 @@ func compileWindowsExecutableIcon() -> String? {
     return FileManager.default.fileExists(atPath: resFile) ? resFile : nil
 }
 #endif
-
-func adwaitaFeatureDefines() -> [SwiftSetting] {
-    var defines: [SwiftSetting] = []
-    if pkgConfigAtLeast("libadwaita-1", "1.6") {
-        defines.append(.define("HAS_ADW_SPINNER"))
-    }
-    if pkgConfigAtLeast("libadwaita-1", "1.8") {
-        defines.append(.define("HAS_ADW_SHORTCUTS_DIALOG"))
-    }
-    if pkgConfigAtLeast("gtk4", "4.16") {
-        defines.append(.define("HAS_GDK_MEMORY_TEXTURE_BUILDER"))
-    }
-    if pkgConfigAtLeast("gtk4", "4.20") {
-        defines.append(.define("HAS_GTK_CALENDAR_SET_DATE"))
-    }
-    return defines
-}
 
 // The image looks these up by name and nothing in Swift calls them, so on
 // Windows they reach the export table only by being named here.
@@ -198,18 +181,6 @@ func pkgConfigFlags(_ packages: [String], libs: Bool = false) -> [String] {
         .map(String.init) ?? []
     var seen = Set<String>()
     return tokens.filter { seen.insert($0).inserted }
-}
-
-func pkgConfigAtLeast(_ package: String, _ version: String) -> Bool {
-    guard let pkgConfigPath = findOnPath("pkg-config") else { return false }
-    let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: pkgConfigPath)
-    proc.arguments = ["--atleast-version=\(version)", package]
-    proc.standardOutput = FileHandle.nullDevice
-    proc.standardError = FileHandle.nullDevice
-    try? proc.run()
-    proc.waitUntilExit()
-    return proc.terminationStatus == 0
 }
 
 func findOnPath(_ name: String) -> String? {

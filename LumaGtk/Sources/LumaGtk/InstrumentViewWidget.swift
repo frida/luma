@@ -1,3 +1,4 @@
+import Adw
 import CGtk
 import Foundation
 import Gtk
@@ -129,7 +130,7 @@ final class InstrumentViewWidget {
         pages = nil
         switch phase {
         case .idle, .checking, .starting:
-            let spinner = makeSpinner()
+            let spinner = Adw.Spinner()
             spinner.halign = .center
             spinner.valign = .center
             spinner.vexpand = true

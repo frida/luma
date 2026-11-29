@@ -19,7 +19,7 @@ final class SessionRowIndicators {
     var onReestablish: () -> Void = {}
 
     private let hostAvatar: Adw.Avatar
-    private let spinner: Spinner
+    private let spinner: Adw.Spinner
     private let reestablishButton: Button
     private let reestablishIcon: Gtk.Image
     private var hostID: String?
@@ -34,7 +34,7 @@ final class SessionRowIndicators {
         hostAvatar.visible = false
         widget.append(child: hostAvatar)
 
-        spinner = makeSpinner()
+        spinner = Adw.Spinner()
         spinner.visible = false
         widget.append(child: spinner)
 

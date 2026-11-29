@@ -86,7 +86,7 @@ final class StoreUpdateBanner {
 
         progressRow = Box(orientation: .horizontal, spacing: 8)
         progressRow.valign = .center
-        progressRow.append(child: makeSpinner())
+        progressRow.append(child: Adw.Spinner())
         let progressLabel = Label(str: "Updating\u{2026}")
         progressLabel.add(cssClass: "dim-label")
         progressRow.append(child: progressLabel)
@@ -276,7 +276,7 @@ final class StoreUpdateBanner {
 
     private static func makeLoadingRow() -> Box {
         let row = Box(orientation: .horizontal, spacing: 8)
-        row.append(child: makeSpinner())
+        row.append(child: Adw.Spinner())
         let label = Label(str: "Loading what\u{2019}s new\u{2026}")
         label.add(cssClass: "dim-label")
         row.append(child: label)

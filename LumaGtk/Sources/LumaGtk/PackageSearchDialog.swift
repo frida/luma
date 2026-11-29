@@ -15,7 +15,7 @@ final class PackageSearchDialog {
 
     private let widget: Box
     private let searchEntry: Entry
-    private let searchSpinner: Spinner
+    private let searchSpinner: Adw.Spinner
     private let listBox: ListBox
     private let statusLabel: Label
     private let errorLabel: Label
@@ -24,7 +24,7 @@ final class PackageSearchDialog {
     private let aliasRow: Box
     private let aliasEntry: Entry
     private let installButton: Button
-    private let installSpinner: Spinner
+    private let installSpinner: Adw.Spinner
 
     private let manager = PackageManager()
 
@@ -55,7 +55,7 @@ final class PackageSearchDialog {
         searchEntry.maxWidthChars = 48
         searchRow.append(child: searchEntry)
 
-        searchSpinner = makeSpinner()
+        searchSpinner = Adw.Spinner()
         searchSpinner.visible = false
         searchSpinner.setSizeRequest(width: 16, height: 16)
         searchRow.append(child: searchSpinner)
@@ -124,7 +124,7 @@ final class PackageSearchDialog {
         let spacer = Label(str: "")
         spacer.hexpand = true
         installRow.append(child: spacer)
-        installSpinner = makeSpinner()
+        installSpinner = Adw.Spinner()
         installSpinner.visible = false
         installRow.append(child: installSpinner)
         installButton = Button(label: "Add Package")

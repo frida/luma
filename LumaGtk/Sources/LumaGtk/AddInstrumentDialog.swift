@@ -588,7 +588,7 @@ final class AddInstrumentDialog {
         row.sensitive = false
         row.selectable = false
         let rowBox = makeStoreStatusBox()
-        rowBox.append(child: makeSpinner())
+        rowBox.append(child: Adw.Spinner())
         rowBox.append(child: makeStoreStatusLabel("Loading\u{2026}"))
         row.set(child: rowBox)
         return row

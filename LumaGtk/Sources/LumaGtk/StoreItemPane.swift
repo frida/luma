@@ -91,7 +91,7 @@ final class StoreItemPane {
         uninstallButton = Button(label: "Uninstall")
         actions.append(child: uninstallButton)
         progressRow = Box(orientation: .horizontal, spacing: 8)
-        progressRow.append(child: makeSpinner())
+        progressRow.append(child: Adw.Spinner())
         let progressLabel = Label(str: "Installing\u{2026}")
         progressLabel.add(cssClass: "dim-label")
         progressRow.append(child: progressLabel)
@@ -104,7 +104,7 @@ final class StoreItemPane {
 
         detailHost = Box(orientation: .vertical, spacing: 12)
         detailLoadingRow = Box(orientation: .horizontal, spacing: 8)
-        detailLoadingRow.append(child: makeSpinner())
+        detailLoadingRow.append(child: Adw.Spinner())
         let loadingLabel = Label(str: "Loading the description\u{2026}")
         loadingLabel.add(cssClass: "dim-label")
         detailLoadingRow.append(child: loadingLabel)

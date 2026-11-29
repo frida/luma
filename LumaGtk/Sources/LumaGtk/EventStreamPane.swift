@@ -1538,7 +1538,7 @@ final class EventStreamPane {
         title.add(cssClass: "heading")
         title.halign = .start
         header.append(child: title)
-        let spinner = makeSpinner()
+        let spinner = Adw.Spinner()
         spinner.valign = .center
         header.append(child: spinner)
         column.append(child: header)

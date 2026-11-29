@@ -515,7 +515,7 @@ private final class TracerHookSearch {
 
     private let entry: Entry
     private let scopeDropdown: DropDown
-    private let spinner: Spinner
+    private let spinner: Adw.Spinner
     private let statusRow: Box
     private let status: Label
     private let addAllButton: Button
@@ -618,7 +618,7 @@ private final class TracerHookSearch {
         scopeDropdown.tooltipText = "Target scope"
         queryRow.append(child: scopeDropdown)
 
-        spinner = makeSpinner()
+        spinner = Adw.Spinner()
         spinner.visible = false
         spinner.valign = .center
         queryRow.append(child: spinner)

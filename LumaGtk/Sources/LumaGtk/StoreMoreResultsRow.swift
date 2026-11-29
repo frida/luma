@@ -1,3 +1,4 @@
+import Adw
 import Foundation
 import Gtk
 import LumaCore
@@ -8,7 +9,7 @@ final class StoreMoreResultsRow {
 
     private let titleLabel: Label
     private let remainingLabel: Label
-    private let spinner: Spinner
+    private let spinner: Adw.Spinner
     private let retryButton: Button
 
     init(onLoadMore: @escaping () -> Void) {
@@ -33,7 +34,7 @@ final class StoreMoreResultsRow {
         remainingLabel.add(cssClass: "dim-label")
         rowBox.append(child: remainingLabel)
 
-        spinner = makeSpinner()
+        spinner = Adw.Spinner()
         rowBox.append(child: spinner)
 
         retryButton = Button(label: "Retry")

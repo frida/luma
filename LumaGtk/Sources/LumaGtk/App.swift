@@ -623,7 +623,6 @@ final class LumaApplication {
     }
 
     private func presentShortcutsDialog() {
-        #if HAS_ADW_SHORTCUTS_DIALOG
         let dialog = Adw.ShortcutsDialog()
         for group in Self.shortcutGroups {
             let section = Adw.ShortcutsSection(title: group.title)
@@ -634,67 +633,7 @@ final class LumaApplication {
         }
         let parent = activeWindow()?.window
         dialog.present(parent: parent)
-        #else
-        presentLegacyShortcutsDialog()
-        #endif
     }
-
-    #if !HAS_ADW_SHORTCUTS_DIALOG
-    private func presentLegacyShortcutsDialog() {
-        let dialog = Adw.Dialog()
-        dialog.set(title: "Keyboard Shortcuts")
-        dialog.set(contentWidth: 480)
-        dialog.set(contentHeight: 560)
-
-        let content = Box(orientation: .vertical, spacing: 16)
-        content.marginStart = 24
-        content.marginEnd = 24
-        content.marginTop = 12
-        content.marginBottom = 24
-
-        for group in Self.shortcutGroups {
-            let title = Label(str: group.title)
-            title.add(cssClass: "heading")
-            title.halign = .start
-            content.append(child: title)
-
-            let list = ListBox()
-            list.selectionMode = .none
-            list.add(cssClass: "boxed-list")
-            for item in group.items {
-                let row = Adw.ActionRow()
-                row.set(title: item.title)
-                let label = Label(str: Self.humanReadableAccel(item.accel))
-                label.add(cssClass: "dim-label")
-                row.addSuffix(widget: label)
-                list.append(child: row)
-            }
-            content.append(child: list)
-        }
-
-        let scroll = ScrolledWindow()
-        scroll.hexpand = true
-        scroll.vexpand = true
-        scroll.set(child: content)
-
-        let header = Adw.HeaderBar()
-        let toolbarView = Adw.ToolbarView()
-        toolbarView.addTopBar(widget: header)
-        toolbarView.set(content: scroll)
-        dialog.set(child: toolbarView)
-
-        let parent = activeWindow()?.window
-        dialog.present(parent: parent)
-    }
-
-    private static func humanReadableAccel(_ accel: String) -> String {
-        var keyval: guint = 0
-        var rawMods = GdkModifierType(rawValue: 0)
-        _ = Gtk.acceleratorParse(accelerator: accel, acceleratorKey: &keyval, acceleratorMods: &rawMods)
-        let mods = Gdk.ModifierType(rawValue: UInt32(rawMods.rawValue))
-        return Gtk.acceleratorGetLabel(acceleratorKey: Int(keyval), acceleratorMods: mods)
-    }
-    #endif
 
     private struct ShortcutEntry {
         let title: String

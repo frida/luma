@@ -1,3 +1,4 @@
+import Adw
 import CCairo
 import CGtk
 import Cairo
@@ -109,11 +110,7 @@ final class PatternVisualizationWidget {
         let row = Box(orientation: .horizontal, spacing: 24)
         let month = Gtk.Calendar()
         let day = g_date_time_new_utc(gint(parts.year!), gint(parts.month!), gint(parts.day!), 0, 0, 0)
-        #if HAS_GTK_CALENDAR_SET_DATE
         gtk_calendar_set_date(month.calendar_ptr, day)
-        #else
-        gtk_calendar_select_day(month.calendar_ptr, day)
-        #endif
         g_date_time_unref(day)
         month.canTarget = false
         row.append(child: month)
@@ -129,7 +126,7 @@ final class PatternVisualizationWidget {
     }
 
     private func appendDisassembly(_ disassembly: PatternVisualization.Disassembly, to box: Box) {
-        let spinner = makeSpinner()
+        let spinner = Adw.Spinner()
         box.append(child: spinner)
         Task { @MainActor [weak box] in
             let listing: Widget

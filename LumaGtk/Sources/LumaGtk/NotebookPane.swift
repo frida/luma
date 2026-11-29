@@ -666,7 +666,7 @@ final class NotebookPane {
         stack.marginTop = 24
         stack.marginBottom = 24
 
-        let spinner = makeSpinner()
+        let spinner = Adw.Spinner()
         spinner.halign = .center
         spinner.setSizeRequest(width: 32, height: 32)
         stack.append(child: spinner)

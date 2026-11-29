@@ -1,3 +1,4 @@
+import Adw
 import Foundation
 import Gtk
 import LumaCore
@@ -7,7 +8,7 @@ final class StoreSectionHeaderRow {
     let row: ListBoxRow
 
     private let rowBox: Box
-    private let reloadSpinner: Spinner
+    private let reloadSpinner: Adw.Spinner
     private let onChooseCategory: (StoreCategory.ID?) -> Void
     private var categoryFilter: CategoryFilter?
 
@@ -37,7 +38,7 @@ final class StoreSectionHeaderRow {
         title.add(cssClass: "dim-label")
         rowBox.append(child: title)
 
-        reloadSpinner = makeSpinner()
+        reloadSpinner = Adw.Spinner()
         reloadSpinner.valign = .center
         reloadSpinner.visible = false
         rowBox.append(child: reloadSpinner)

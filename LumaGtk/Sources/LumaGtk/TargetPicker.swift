@@ -25,7 +25,7 @@ final class TargetPicker {
     private let processList: ListBox
     private let processStatus: Label
     private let processLoading: Box
-    private let processLoadingSpinner: Spinner
+    private let processLoadingSpinner: Adw.Spinner
     private let processLoadingLabel: Label
     private let processConnectingLabel: Label
     private let processConnectingBar: ProgressBar
@@ -57,7 +57,7 @@ final class TargetPicker {
     private let appSearchEntry: SearchEntry
     private let appStatus: Label
     private let appLoading: Box
-    private let appLoadingSpinner: Spinner
+    private let appLoadingSpinner: Adw.Spinner
     private let appLoadingLabel: Label
     private let appConnectingLabel: Label
     private let appConnectingBar: ProgressBar
@@ -151,7 +151,7 @@ final class TargetPicker {
         processList = ListBox()
         processStatus = Label(str: "Select a device to list processes\u{2026}")
         processLoading = Box(orientation: .vertical, spacing: 8)
-        processLoadingSpinner = makeSpinner()
+        processLoadingSpinner = Adw.Spinner()
         processLoadingLabel = Label(str: "Enumerating processes\u{2026}")
         processConnectingLabel = Label(str: "")
         processConnectingBar = ProgressBar()
@@ -183,7 +183,7 @@ final class TargetPicker {
         appSearchEntry = SearchEntry()
         appStatus = Label(str: "Select a device to list applications\u{2026}")
         appLoading = Box(orientation: .vertical, spacing: 8)
-        appLoadingSpinner = makeSpinner()
+        appLoadingSpinner = Adw.Spinner()
         appLoadingLabel = Label(str: "Enumerating applications\u{2026}")
         appConnectingLabel = Label(str: "")
         appConnectingBar = ProgressBar()

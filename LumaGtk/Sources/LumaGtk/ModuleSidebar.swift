@@ -1,3 +1,4 @@
+import Adw
 import CGtk
 import Foundation
 import Gtk
@@ -158,7 +159,7 @@ enum ModuleSidebar {
         case .notAnalyzed:
             return nil
         case .analyzing:
-            let spinner = makeSpinner()
+            let spinner = Adw.Spinner()
             spinner.tooltipText = "Analyzing\u{2026}"
             return spinner
         case .analyzed:

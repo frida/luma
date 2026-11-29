@@ -159,7 +159,7 @@ final class PharoChatToolCallCard {
             }
         case .running:
             let row = Box(orientation: .horizontal, spacing: 6)
-            row.append(child: makeSpinner())
+            row.append(child: Adw.Spinner())
             row.append(child: caption("Running…", classes: ["dim-label"], selectable: false))
             inner.append(child: row)
         case .succeeded:
