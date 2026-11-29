@@ -38,6 +38,9 @@ final class PatternDecodeView {
     private let problemLabel: Label
 
     private var data: Data
+    private let continuedBy: Data
+    private let continuation: FrameContinuation?
+    private let onOpenEvent: (RuntimeEvent.ID) -> Void
     private var baseAddress: UInt64?
     private var placements: [PatternPlacement]
     private var summaries: [String: PatternSummary] = [:]
@@ -85,11 +88,17 @@ final class PatternDecodeView {
         baseAddress: UInt64?,
         placements: [PatternPlacement],
         sizing: PatternDecodeSizing,
+        continuedBy: Data = Data(),
+        continuation: FrameContinuation? = nil,
+        onOpenEvent: @escaping (RuntimeEvent.ID) -> Void = { _ in },
         onPlacementsChanged: @escaping ([PatternPlacement]) -> Void
     ) {
         self.engine = engine
         self.sessionID = sessionID
         self.data = data
+        self.continuedBy = continuedBy
+        self.continuation = continuation
+        self.onOpenEvent = onOpenEvent
         self.baseAddress = baseAddress
         self.placements = placements
         self.onPlacementsChanged = onPlacementsChanged
@@ -98,6 +107,7 @@ final class PatternDecodeView {
         hexView = HexView(bytes: data, baseAddress: baseAddress ?? 0, fitsWidth: sizing != .fill)
         hexView.widget.vexpand = false
         hexView.widget.valign = .start
+        hexView.dashedAnnotations = continuation.map { [Self.continuationMarking(spanning: $0)] } ?? []
 
         hexScroller = ScrolledWindow()
         hexScroller.setPolicy(hscrollbarPolicy: sizing == .card ? .automatic : .never, vscrollbarPolicy: .automatic)
@@ -234,6 +244,9 @@ final class PatternDecodeView {
     private func selectNode(at index: Int) {
         let hits = locations.values.filter { $0.range.contains(index) }
         guard let innermost = hits.min(by: { ($0.range.count, -$0.ancestors.count) < ($1.range.count, -$1.ancestors.count) }) else {
+            if let continuation, index < continuation.length {
+                select(Self.continuationRowID, revealingHex: false)
+            }
             return
         }
         let hidden = innermost.ancestors.filter { !expanded.contains($0) }
@@ -430,7 +443,8 @@ final class PatternDecodeView {
             let output: Label
             do {
                 let printed = try await engine.call(
-                    function, on: visualization.nodeID, of: visualization.placement, in: data, at: baseAddress, forSession: sessionID)
+                    function, on: visualization.nodeID, of: visualization.placement, in: data + continuedBy, at: baseAddress,
+                    forSession: sessionID)
                 output = Label(str: printed.isEmpty ? "No output." : printed)
             } catch {
                 output = Label(str: error.localizedDescription)
@@ -521,7 +535,7 @@ final class PatternDecodeView {
 
     private func select(_ id: UUID, revealingHex: Bool) {
         selectedID = id
-        hexView.emphasis = locations[id]?.annotation
+        hexView.emphasis = emphasis(of: id)
         if revealingHex, let location = locations[id] {
             reveal(hexView.rowSpan(containing: location.range.lowerBound), in: hexScroller)
         }
@@ -542,8 +556,13 @@ final class PatternDecodeView {
         }
     }
 
+    private func emphasis(of id: UUID) -> HexAnnotation? {
+        guard id == Self.continuationRowID else { return locations[id]?.annotation }
+        return continuation.map(Self.continuationMarking(spanning:))
+    }
+
     private func showTree() {
-        treeScroller.visible = !placements.isEmpty
+        treeScroller.visible = !placements.isEmpty || continuation != nil
     }
 
     private func decodeAsPatternsChange() {
@@ -561,6 +580,7 @@ final class PatternDecodeView {
         decodeTask?.cancel()
         guard let baseAddress else { return }
         let placements = placements
+        let data = data + continuedBy
         decodeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var results: [UUID: PlacementResult] = [:]
@@ -604,7 +624,7 @@ final class PatternDecodeView {
         }
         edits = memoryWriter == nil ? [:] : Self.edits(of: located, in: data)
         hexView.annotations = located.values.filter(\.isLeaf).map(\.annotation)
-        hexView.emphasis = selectedID.flatMap { located[$0] }?.annotation
+        hexView.emphasis = selectedID.flatMap(emphasis(of:))
         rebuildRows()
     }
 
@@ -661,6 +681,9 @@ final class PatternDecodeView {
 
     private var visibleRows: [TreeRow] {
         var rows: [TreeRow] = []
+        if let continuation {
+            rows.append(TreeRow(id: Self.continuationRowID, parent: nil, depth: 0, isExpandable: false, kind: .continuation(continuation)))
+        }
         for placement in placements {
             guard case .decoded(let root) = results[placement.id] else {
                 rows.append(TreeRow(id: placement.id, parent: nil, depth: 0, isExpandable: false, kind: .placement(placement)))
@@ -695,6 +718,8 @@ final class PatternDecodeView {
             fillPlacementRow(content, placement: placement)
         case .node(let node):
             fillNodeRow(content, node: node)
+        case .continuation(let continuation):
+            fillContinuationRow(content, continuation: continuation)
         }
         let listRow = ListBoxRow()
         listRow.set(child: content)
@@ -725,6 +750,9 @@ final class PatternDecodeView {
             failure.ellipsize = .end
             failure.tooltipText = message
             content.append(child: failure)
+        }
+        if case .decoded(let root) = results[placement.id], root.truncated {
+            content.append(child: Self.label("truncated", classes: ["error"]))
         }
         content.append(child: Self.spacer())
         if case .decoded(let root) = results[placement.id], let visualization = visualizations[placement.id] {
@@ -758,6 +786,31 @@ final class PatternDecodeView {
             appendSummary(of: node, to: content)
         }
         content.tooltipText = node.comment ?? String(format: "0x%llx", node.address)
+    }
+
+    private func fillContinuationRow(_ content: Box, continuation: FrameContinuation) {
+        content.append(child: Self.swatch(Self.continuationColor))
+        let title = Self.label("", classes: ["luma-pattern-name"])
+        if let origin = continuation.origin {
+            title.setMarkup(str: "Continuation of <a href=\"#\">#\(origin.index)</a>")
+            title.tooltipText = "Show the event this frame starts in"
+            title.onActivateLink { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.onOpenEvent(origin.id) }
+                return true
+            }
+        } else {
+            title.setText(str: "Continuation of an earlier frame")
+        }
+        content.append(child: title)
+        content.append(child: Self.label(continuation.length == 1 ? "1 byte" : "\(continuation.length) bytes", classes: ["dim-label"]))
+        content.append(child: Self.spacer())
+    }
+
+    private static let continuationRowID = UUID()
+    private static let continuationColor = GdkRGBA(red: 0.6, green: 0.6, blue: 0.6, alpha: 1)
+
+    private static func continuationMarking(spanning continuation: FrameContinuation) -> HexAnnotation {
+        HexAnnotation(id: continuationRowID, range: 0..<continuation.length, color: continuationColor)
     }
 
     private func appendVisualization(_ visualization: NodeVisualization, of node: DecodedPattern, rowID: UUID, to content: Box) {
@@ -914,6 +967,7 @@ private struct TreeRow {
     enum Kind {
         case placement(PatternPlacement)
         case node(DecodedPattern)
+        case continuation(FrameContinuation)
     }
 }
 

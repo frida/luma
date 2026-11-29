@@ -1325,7 +1325,7 @@ final class EventStreamPane {
         if let details = event.trafficDetails {
             cell.append(child: makeExpandablePayload(for: event) ?? makeTextPayload(details.summaryText))
         }
-        if event.placements.isEmpty, let text = event.trafficText {
+        if event.placements.isEmpty, event.traffic?.continuation == nil, let text = event.trafficText {
             cell.append(child: makeTextPayload(text))
         } else if let dataView = makeDataView(for: event) {
             cell.append(child: dataView)
@@ -1559,11 +1559,19 @@ final class EventStreamPane {
         let eventID = event.id
         let decode = PatternDecodeView(
             engine: engine, sessionID: event.sessionID, data: Data(data), baseAddress: 0,
-            placements: event.placements.placed(at: nil), sizing: .capped
+            placements: event.placements.placed(at: nil), sizing: .capped,
+            continuedBy: Data(engine.eventLog.bytesContinuingFrames(placedIn: event)),
+            continuation: engine.eventLog.continuation(of: event),
+            onOpenEvent: { [weak self] id in self?.reveal(eventWithID: id) }
         ) { [weak engine] placements in
             engine?.setPlacements(placements, at: nil, in: .event(eventID))
         }
         builtOwners.append(decode)
         return decode.widget
+    }
+
+    private func reveal(eventWithID id: RuntimeEvent.ID) {
+        guard let position = rows.lastIndex(where: { $0.id == id }) else { return }
+        eventTable.scrollTo(pos: position, flags: .select)
     }
 }

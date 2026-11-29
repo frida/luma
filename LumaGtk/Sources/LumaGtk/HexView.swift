@@ -18,6 +18,9 @@ public final class HexView {
     var annotations: [HexAnnotation] = [] {
         didSet { annotationsArea.queueDraw() }
     }
+    var dashedAnnotations: [HexAnnotation] = [] {
+        didSet { annotationsArea.queueDraw() }
+    }
     var emphasis: HexAnnotation? {
         didSet { emphasisArea.queueDraw() }
     }
@@ -186,7 +189,15 @@ public final class HexView {
             annotation.color.scalingAlpha(by: 0.7).setSource(on: cr)
             cairo_stroke(cr)
         }
+        cairo_set_dash(cr, Self.dashPattern, Int32(Self.dashPattern.count), 0)
+        for annotation in dashedAnnotations {
+            layout.appendOutline(of: annotation.range, byteCount: bytes.count, to: cr)
+            annotation.color.setSource(on: cr)
+            cairo_stroke(cr)
+        }
     }
+
+    private static let dashPattern: [Double] = [3, 2]
 
     private func drawEmphasis(ctx: Cairo.ContextRef) {
         guard let emphasis else { return }
