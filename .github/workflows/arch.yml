@@ -1,0 +1,235 @@
+name: Arch package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      ref:
+        type: string
+        default: ''
+      pkgrel:
+        type: string
+        default: '1'
+
+jobs:
+  refs:
+    runs-on: ubuntu-latest
+    outputs:
+      frida_core_ref: ${{ steps.refs.outputs.FRIDA_CORE_REF }}
+      radare2_ref: ${{ steps.refs.outputs.RADARE2_REF }}
+      swifty_pharo_ref: ${{ steps.refs.outputs.SWIFTY_PHARO_REF }}
+      swift_version: ${{ steps.refs.outputs.SWIFT_VERSION }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Read the pinned dependency revisions
+        id: refs
+        run: grep -E '^[A-Z0-9_]+=' .github/dependency-refs.env >> $GITHUB_OUTPUT
+
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    needs: refs
+    env:
+      LUMA_VERSION: ${{ inputs.version }}
+      LUMA_PKGREL: ${{ inputs.pkgrel }}
+      FRIDA_CORE_REF: ${{ needs.refs.outputs.frida_core_ref }}
+      RADARE2_REF: ${{ needs.refs.outputs.radare2_ref }}
+      SWIFTY_PHARO_REF: ${{ needs.refs.outputs.swifty_pharo_ref }}
+      SWIFT_VERSION: ${{ needs.refs.outputs.swift_version }}
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            gtk4 \
+            libadwaita \
+            gtksourceview5 \
+            glib2 \
+            pango \
+            cairo \
+            harfbuzz \
+            gdk-pixbuf2 \
+            graphene \
+            libepoxy \
+            librsvg \
+            libsoup3 \
+            xz \
+            gobject-introspection \
+            at-spi2-core \
+            libxml2 \
+            libxml2-legacy \
+            libzip \
+            zlib \
+            libgee \
+            json-glib \
+            libunwind \
+            libdwarf \
+            libelf \
+            libnice \
+            libngtcp2 \
+            openssl \
+            util-linux-libs \
+            libffi \
+            ncurses \
+            sqlite \
+            cmake \
+            unzip \
+            wget \
+            vala \
+            meson \
+            ninja \
+            nodejs \
+            npm \
+            git \
+            curl \
+            python-pip \
+            python-setuptools \
+            go \
+            patchelf \
+            rsync \
+            zstd
+
+      - name: Install Swift
+        run: |
+          ln -s libncursesw.so.6 /usr/lib/libncurses.so.6
+          curl -sSfLO "https://download.swift.org/swift-${SWIFT_VERSION}-release/ubuntu2404/swift-${SWIFT_VERSION}-RELEASE/swift-${SWIFT_VERSION}-RELEASE-ubuntu24.04.tar.gz"
+          tar xzf swift-*.tar.gz -C /usr/local --strip-components=2
+          rm swift-*.tar.gz
+          swift --version
+
+      - name: Fingerprint the system libraries
+        id: sonames
+        run: |
+          digest=$(find /usr/lib -maxdepth 1 -name '*.so.*' -printf '%f\n' \
+              | sed 's/\(\.so\.[0-9]*\).*/\1/' | sort -u | sha256sum | cut -c 1-16)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Restore frida-core cache
+        id: frida-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: /tmp/frida-destdir
+          key: ${{ runner.os }}-arch-frida-core-${{ env.FRIDA_CORE_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Build frida-core (shared)
+        if: steps.frida-cache.outputs.cache-hit != 'true'
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          git clone https://github.com/frida/frida-core.git /tmp/frida-core
+          cd /tmp/frida-core
+          git checkout $FRIDA_CORE_REF
+          ./configure --enable-shared --enable-compiler-backend --without-prebuilds=sdk --prefix=/usr \
+            -- -Dfrida-gum:v8=disabled
+          make -j$(nproc)
+          DESTDIR=/tmp/frida-destdir make install
+
+      - name: Save frida-core cache
+        if: steps.frida-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: /tmp/frida-destdir
+          key: ${{ runner.os }}-arch-frida-core-${{ env.FRIDA_CORE_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Install frida-core
+        run: |
+          cp -a /tmp/frida-destdir/usr/. /usr/
+          ldconfig
+
+      - name: Restore radare2 cache
+        id: r2-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: /tmp/r2-destdir
+          key: ${{ runner.os }}-arch-radare2-${{ env.RADARE2_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Build radare2 (static)
+        if: steps.r2-cache.outputs.cache-hit != 'true'
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          git clone https://github.com/radareorg/radare2.git /tmp/radare2
+          cd /tmp/radare2
+          git checkout $RADARE2_REF
+          meson setup build --prefix=/usr --default-library=static -Dstatic_runtime=true -Dcli=disabled -Duse_sys_zip=true
+          DESTDIR=/tmp/r2-destdir ninja -C build install
+
+      - name: Save radare2 cache
+        if: steps.r2-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: /tmp/r2-destdir
+          key: ${{ runner.os }}-arch-radare2-${{ env.RADARE2_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Install radare2
+        run: |
+          cp -a /tmp/r2-destdir/usr/. /usr/
+          ldconfig
+
+      - name: Restore Pharo VM cache
+        id: pharo-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: /tmp/pharo-destdir
+          key: ${{ runner.os }}-arch-pharo-vm-${{ env.SWIFTY_PHARO_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Build Pharo VM
+        if: steps.pharo-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/frida/SwiftyPharo.git /tmp/SwiftyPharo
+          cd /tmp/SwiftyPharo
+          git checkout $SWIFTY_PHARO_REF
+          PLATFORM=linux PREFIX=/opt/pharo-vm tools/build-vm.sh
+          mv artifacts/destdir/linux-* /tmp/pharo-destdir
+
+      - name: Save Pharo VM cache
+        if: steps.pharo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: /tmp/pharo-destdir
+          key: ${{ runner.os }}-arch-pharo-vm-${{ env.SWIFTY_PHARO_REF }}-${{ steps.sonames.outputs.digest }}-v1
+
+      - name: Install Pharo VM
+        run: |
+          cp -a /tmp/pharo-destdir/. /
+          echo /opt/pharo-vm/lib > /etc/ld.so.conf.d/pharo-vm.conf
+          ldconfig
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Build
+        env:
+          PKG_CONFIG_PATH: /opt/pharo-vm/lib/pkgconfig
+        run: cd LumaGtk && make build SWIFT_BUILD_FLAGS="-c release"
+
+      - name: Package as .pkg.tar.zst
+        run: |
+          PKG=$PWD/archpkg
+          install -d "$PKG"
+          cp LumaGtk/build-aux/arch/PKGBUILD LumaGtk/build-aux/arch/luma.install LICENSE.md "$PKG/"
+          LumaGtk/build-aux/linux/stage.sh \
+              "$PKG/stage" \
+              LumaGtk/.build/x86_64-unknown-linux-gnu/release/LumaGtk \
+              /usr/lib \
+              /opt/pharo-vm/lib \
+              /usr/local/lib/swift/linux
+          LUMA_LINKED_DEPENDS=$(LumaGtk/build-aux/arch/linked-depends.sh "$PKG/stage")
+          export LUMA_LINKED_DEPENDS
+          useradd --system builder
+          chown -R builder "$PKG"
+          cd "$PKG"
+          runuser -u builder -- makepkg --nodeps
+          mv luma-*.pkg.tar.zst "../luma-${LUMA_VERSION}-arch-x86_64.pkg.tar.zst"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: luma-${{ env.LUMA_VERSION }}-arch-x86_64.pkg.tar.zst
+          path: luma-${{ env.LUMA_VERSION }}-arch-x86_64.pkg.tar.zst

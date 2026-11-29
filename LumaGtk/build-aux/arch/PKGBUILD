@@ -1,0 +1,28 @@
+pkgname=luma
+pkgver=${LUMA_VERSION//-/}
+pkgrel=$LUMA_PKGREL
+pkgdesc='The official Frida GUI'
+arch=('x86_64')
+url='https://luma.frida.re/'
+license=('MIT')
+depends=(
+  glib-networking
+  hicolor-icon-theme
+  qemu-img
+  qemu-system-aarch64
+  qemu-system-arm
+  qemu-system-x86
+  $LUMA_LINKED_DEPENDS
+)
+optdepends=(
+  'alsa-lib: ALSA audio backend'
+  'jack: JACK audio backend'
+  'libpulse: PulseAudio audio backend'
+)
+options=('!strip' '!debug')
+install=luma.install
+
+package() {
+  cp -a "$startdir/stage/." "$pkgdir/"
+  install -Dm644 "$startdir/LICENSE.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

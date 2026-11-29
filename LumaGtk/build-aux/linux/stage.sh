@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage a /usr tree ready for rpmbuild/dpkg-deb.
+# Stage a /usr tree ready for rpmbuild, dpkg-deb and makepkg.
 #
 # usage: stage.sh STAGE_DIR BINARY FRIDA_LIBDIR PHARO_LIBDIR [SWIFT_LIBDIR LIBXML2]
 #

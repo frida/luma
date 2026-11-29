@@ -1165,6 +1165,12 @@ jobs:
           name: luma-${{ env.LUMA_VERSION }}-ubuntu-26.04-x86_64.deb
           path: luma-${{ env.LUMA_VERSION }}-ubuntu-26.04-x86_64.deb
 
+  arch:
+    needs: version
+    uses: ./.github/workflows/arch.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
   appimage:
     runs-on: ubuntu-latest
     container: ghcr.io/pkgforge-dev/archlinux:latest
@@ -1743,7 +1749,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [macos, ios, fedora, ubuntu, appimage, flatpak, snap, windows]
+    needs: [macos, ios, fedora, ubuntu, arch, appimage, flatpak, snap, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1764,6 +1770,7 @@ jobs:
             artifacts/Luma-*.ipa
             artifacts/luma-*.deb
             artifacts/luma-*.rpm
+            artifacts/luma-*.pkg.tar.zst
             artifacts/luma-*.snap
             artifacts/luma-*.flatpak
             artifacts/Luma-*.AppImage
