@@ -1279,7 +1279,7 @@ final class EventStreamPane {
         clicks.propagationPhase = .capture
         clicks.onEvent { [weak self] _, event in
             MainActor.assumeIsolated {
-                self?.follow(gdk_event_get_event_type(event.event_ptr))
+                self?.follow(event.eventType)
             }
             return false
         }
@@ -1302,12 +1302,12 @@ final class EventStreamPane {
         }
     }
 
-    private func follow(_ type: GdkEventType) {
+    private func follow(_ type: Gdk.EventType) {
         switch type {
-        case GDK_BUTTON_PRESS:
+        case .buttonPress:
             isPointerDown = true
             streamClickedOpen = nil
-        case GDK_BUTTON_RELEASE:
+        case .buttonRelease:
             isPointerDown = false
             guard let position = streamClickedOpen else { return }
             streamClickedOpen = nil
