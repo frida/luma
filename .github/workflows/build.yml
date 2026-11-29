@@ -819,7 +819,8 @@ jobs:
             swiftlang \
             golang \
             patchelf \
-            rsync
+            rsync \
+            zstd
           swift --version
 
       - name: Restore frida-core cache
