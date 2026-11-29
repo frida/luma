@@ -176,6 +176,7 @@ public enum CustomInstrumentTypings {
             emit(value: unknown): void;
             widget<K extends keyof CustomInstrumentWidgetMap>(id: K): CustomInstrumentWidgetMap[K];
             children<T extends keyof CustomInstrumentChildMap>(template: T): CustomInstrumentChildren<T>;
+            openStream(options: { label: string; details?: unknown }): CustomInstrumentStream;
         }
 
         declare interface CustomInstrumentChildMap {
@@ -203,6 +204,18 @@ public enum CustomInstrumentTypings {
             update(row: Partial<CustomInstrumentChildRow>): void;
             widget<K extends keyof CustomInstrumentChildMap[T]>(id: K): CustomInstrumentChildMap[T][K];
             remove(): void;
+        }
+
+        declare interface CustomInstrumentStream {
+            sent(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: CustomInstrumentPlacement[]): void;
+            received(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: CustomInstrumentPlacement[]): void;
+            close(): void;
+        }
+
+        declare interface CustomInstrumentPlacement {
+            pattern: string;
+            type: string;
+            offset: number;
         }
 
         declare interface CustomInstrumentCounterWidget {

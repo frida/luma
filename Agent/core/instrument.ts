@@ -17,6 +17,7 @@ export interface InstrumentContext {
     post(type: string, payload: object, data?: ArrayBuffer | ArrayBufferView | number[] | null): void;
     widget(id: string): WidgetHandle;
     children(template: string): ChildrenHandle;
+    openStream(options: StreamOptions): StreamHandle;
 }
 
 export interface ChildrenHandle {
@@ -48,6 +49,28 @@ export interface ChildHandle {
 export interface ChildRef {
     template: string;
     id: string;
+}
+
+export interface StreamOptions {
+    label: string;
+    details?: unknown;
+}
+
+export interface StreamHandle {
+    sent(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: StreamPlacement[]): void;
+    received(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: StreamPlacement[]): void;
+    close(): void;
+}
+
+export interface StreamPlacement {
+    pattern: string;
+    type: string;
+    offset: number;
+}
+
+export interface InstrumentPatterns {
+    folder: string;
+    sources: { [path: string]: string };
 }
 
 export interface WidgetHandle {
@@ -208,6 +231,7 @@ const fileLimits = {
 
 const fileStreams = new StreamController();
 const openFileStreams = new Map<string, Set<OfferedFileStream>>();
+const openInstrumentStreams = new Map<string, Set<StreamHandle>>();
 
 fileStreams.events.on("send", ({ stanza, data }) => {
     sendNow({ type: "luma:stream", stanza }, data === null ? null : new Uint8Array(data).buffer);
@@ -254,19 +278,20 @@ function receiveViewMessages(): void {
 
 receiveViewMessages();
 
-export async function loadInstrument({ instanceId, moduleName, source, config, restored, childTemplates, marker }: {
+export async function loadInstrument({ instanceId, moduleName, source, config, restored, childTemplates, patterns, marker }: {
     instanceId: string,
     moduleName: string,
     source: string,
     config: unknown,
     restored: { children?: { [template: string]: { [id: string]: ChildRow } } },
     childTemplates: string[],
+    patterns: InstrumentPatterns,
     marker: string,
 }): Promise<void> {
     try {
         const instrument = await loadInstrumentModule(moduleName, source);
         liveInstances.add(instanceId);
-        const ctx = makeInstrumentContext(instanceId, childTemplates, restored.children ?? {});
+        const ctx = makeInstrumentContext(instanceId, childTemplates, patterns, restored.children ?? {});
 
         ctx.post("instrument-actions-reset", {});
         let handle: InstrumentHandle;
@@ -328,6 +353,10 @@ export async function disposeInstrument({ instanceId, marker }: { instanceId: st
 }
 
 function forgetInstance(instanceId: string): void {
+    for (const stream of openInstrumentStreams.get(instanceId) ?? []) {
+        stream.close();
+    }
+    openInstrumentStreams.delete(instanceId);
     flushBatches();
     liveInstances.delete(instanceId);
     budgets.delete(instanceId);
@@ -667,6 +696,7 @@ function parseInstrumentModule(ns: unknown, name: string): Instrument {
 function makeInstrumentContext(
     instanceId: string,
     childTemplates: string[],
+    patterns: InstrumentPatterns,
     restoredChildren: { [template: string]: { [id: string]: ChildRow } }
 ): InstrumentContext {
     const post = (type: string, payload: object, data?: ArrayBuffer | ArrayBufferView | number[] | null) => {
@@ -691,6 +721,7 @@ function makeInstrumentContext(
             return makeWidgetHandle(post, id);
         },
         children: makeChildren(post, childTemplates, restoredChildren),
+        openStream: makeStreamOpener(instanceId, patterns, post),
     };
 }
 
@@ -832,6 +863,72 @@ function postChild(post: Post, child: ChildRef, row: ChildRow): void {
         subtitle: row.subtitle,
         badge: row.badge === undefined || row.badge === null ? undefined : { text: row.badge.text, tone: row.badge.tone ?? "neutral" },
     });
+}
+
+function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post: Post): (options: StreamOptions) => StreamHandle {
+    let lastStream = 0;
+    return ({ label, details }) => {
+        const stream = ++lastStream;
+        let isOpen = true;
+        const checkOpen = () => {
+            if (!isOpen) {
+                throw new Error(`stream ${JSON.stringify(label)} was already closed`);
+            }
+        };
+        const transfer = (direction: "sent" | "received") => (
+            bytes: ArrayBuffer | ArrayBufferView,
+            details?: unknown,
+            placements: StreamPlacement[] = [],
+        ) => {
+            checkOpen();
+            const placed = placements.map(placement => placedPattern(placement, patterns));
+            const [tree, blob] = encodeValue(details);
+            const packet = bytesOf(bytes);
+            const detailsSize = blob?.byteLength ?? 0;
+            const data = new Uint8Array(detailsSize + packet.byteLength);
+            if (blob !== null) {
+                data.set(new Uint8Array(blob));
+            }
+            data.set(packet, detailsSize);
+            post("instrument-stream-data", { stream, direction, details: tree, size: packet.byteLength, placements: placed }, data);
+        };
+        const [tree, blob] = encodeValue(details);
+        post("instrument-stream-open", { stream, label, details: tree }, blob);
+        const instanceStreams = openInstrumentStreams.get(instanceId) ?? new Set();
+        openInstrumentStreams.set(instanceId, instanceStreams);
+        const handle: StreamHandle = {
+            sent: transfer("sent"),
+            received: transfer("received"),
+            close() {
+                checkOpen();
+                isOpen = false;
+                instanceStreams.delete(handle);
+                post("instrument-stream-close", { stream });
+            },
+        };
+        instanceStreams.add(handle);
+        return handle;
+    };
+}
+
+function placedPattern({ pattern, type, offset }: StreamPlacement, patterns: InstrumentPatterns): object {
+    const source = patterns.sources[resolvedPath(patterns.folder + pattern)];
+    if (source === undefined) {
+        throw new TypeError(`stream placement: ${JSON.stringify(pattern)} is not one of this instrument's pattern files`);
+    }
+    return { source_id: source, type_name: type, offset };
+}
+
+function resolvedPath(path: string): string {
+    const parts: string[] = [];
+    for (const part of path.split("/")) {
+        if (part === "..") {
+            parts.pop();
+        } else if (part !== "." && part !== "") {
+            parts.push(part);
+        }
+    }
+    return parts.join("/");
 }
 
 function makeWidgetHandle(post: Post, id: string): WidgetHandle {
@@ -1081,7 +1178,7 @@ function admitted(instanceId: string, message: Message): boolean {
         budget.events = 0;
         budget.widgetUpdates = 0;
     }
-    if (message.type === "instrument-event") {
+    if (message.type === "instrument-event" || message.type === "instrument-stream-data") {
         if (budget.events >= sourceBudget.eventsPerSecond) {
             budget.droppedEvents++;
             return false;

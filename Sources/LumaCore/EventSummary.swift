@@ -13,6 +13,7 @@ extension Engine {
         return EventSummary(
             revision: event.revision,
             index: event.index,
+            traffic: event.traffic?.kind,
             time: time,
             caption: caption(of: event, time: time, size: size),
             process: origin?.name,
@@ -61,7 +62,7 @@ extension Engine {
     }
 
     private func caption(of event: RuntimeEvent, time: String, size: Int?) -> String {
-        let parts = [time, size.map { $0 == 1 ? "1 byte" : "\($0) bytes" }]
+        let parts = [time, size.map { $0 == 1 ? "1 byte" : "\($0) bytes" }, event.trafficDetails.map { singleLine($0.summaryText) }]
         return parts.compactMap { $0 }.joined(separator: "  ")
     }
 
@@ -74,6 +75,7 @@ extension Engine {
     }
 
     private func summaryText(of event: RuntimeEvent) -> String {
+        guard event.traffic == nil else { return event.summaryText }
         switch event.source {
         case .instrument:
             return instrument(forEvent: event).map { descriptor(for: $0).summarizeEvent(event) } ?? event.summaryText
@@ -94,6 +96,7 @@ extension Engine {
 public struct EventSummary: Sendable {
     let revision: Int
     public let index: Int
+    public let traffic: RuntimeEvent.Traffic.Kind?
     public let time: String
     public let caption: String
     public let process: String?
@@ -106,7 +109,8 @@ public struct EventSummary: Sendable {
     public let searchText: String
 
     public var heading: String {
-        "#\(index)"
+        guard let traffic else { return "#\(index)" }
+        return "\(traffic.marker) #\(index)"
     }
 
     public func matches(_ query: String) -> Bool {
@@ -165,6 +169,9 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
 
 extension RuntimeEvent {
     public var summaryText: String {
+        if let traffic {
+            return trafficSummary(of: traffic)
+        }
         switch payload {
         case .consoleMessage(let message):
             return Self.summaryText(ofArguments: message.values)
@@ -177,6 +184,35 @@ extension RuntimeEvent {
         }
     }
 
+    private func trafficSummary(of traffic: Traffic) -> String {
+        switch traffic.kind {
+        case .opened, .closed:
+            let headline = "\(traffic.label) \(traffic.kind.rawValue)"
+            return trafficDetails.map { "\(headline) — \($0.summaryText)" } ?? headline
+        case .sent, .received:
+            return "\(traffic.label) — \(trafficPreview)"
+        }
+    }
+
+    private var trafficPreview: String {
+        if let line = trafficText?.split(whereSeparator: \.isNewline).first {
+            return String(line)
+        }
+        if let details = trafficDetails {
+            return details.summaryText
+        }
+        return hexPreview(Data(data ?? []))
+    }
+
+    public var trafficDetails: JSInspectValue? {
+        guard traffic != nil, case .jsValue(let details) = payload, details != .undefined else { return nil }
+        return details
+    }
+
+    public var trafficText: String? {
+        printableText(Data(data ?? [])).map { String($0.withoutTrailingNewlines) }
+    }
+
     public static func summaryText(ofArguments arguments: [JSInspectValue]) -> String {
         arguments.map(\.summaryText).joined(separator: " ")
     }
@@ -187,6 +223,9 @@ extension RuntimeEvent {
     }
 
     var byteCount: Int? {
+        if traffic != nil {
+            return data?.count
+        }
         switch payload {
         case .consoleMessage(let message):
             let counts = message.values.compactMap(\.byteCount)
@@ -208,3 +247,13 @@ private let eventTimeFormatter: DateFormatter = {
     formatter.dateFormat = "HH:mm:ss.SSS"
     return formatter
 }()
+
+private extension String {
+    var withoutTrailingNewlines: Substring {
+        var trimmed = self[...]
+        while trimmed.last?.isNewline == true {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+}

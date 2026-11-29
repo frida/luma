@@ -26,4 +26,22 @@ public func hexPreview(_ data: Data, count: Int = 16) -> String {
     return data.count > count ? shown + " …" : shown
 }
 
+public func printableText(_ data: Data) -> String? {
+    guard !data.isEmpty else { return nil }
+    let text = String(decoding: data, as: UTF8.self)
+    let unprintable = text.unicodeScalars.count(where: isUnprintable)
+    return unprintable * 20 <= text.unicodeScalars.count ? text : nil
+}
+
+private func isUnprintable(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar {
+    case "\n", "\r", "\t":
+        return false
+    case "\u{FFFD}":
+        return true
+    default:
+        return scalar.properties.generalCategory == .control
+    }
+}
+
 private let hexDigits: [String] = (0...255).map { String(format: "%02x", $0) }

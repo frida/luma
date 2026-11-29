@@ -51,6 +51,10 @@ public final class EventLog {
         arrived.last { $0.id == id } ?? events.last { $0.id == id }
     }
 
+    public func events(inStream streamID: UUID) -> [RuntimeEvent] {
+        events.filter { $0.traffic?.streamID == streamID }
+    }
+
     func summary(of event: RuntimeEvent, making summarize: (RuntimeEvent) -> EventSummary) -> EventSummary {
         if let cached = summaries[event.id], cached.revision == event.revision {
             return cached

@@ -4624,9 +4624,19 @@ public final class Engine {
             source: compiledSource,
             config: config.toAgentJSON(def: def),
             restored: restored,
-            childTemplates: def.children.map(\.id)
+            childTemplates: def.children.map(\.id),
+            patterns: instrumentPatterns(of: bundle)
         )
         return true
+    }
+
+    private func instrumentPatterns(of bundle: CustomInstrumentBundle) -> ProcessNode.InstrumentPatterns {
+        let sourceIDPrefix = PatternLibrary.instrumentSourceIDPrefix(defID: bundle.def.id)
+        let patternPaths = bundle.files.map(\.path).filter { PatternSource.Kind(path: $0) != nil }
+        let mainFolder = (bundle.def.entrypoint as NSString).deletingLastPathComponent
+        return ProcessNode.InstrumentPatterns(
+            folder: mainFolder.isEmpty ? "" : mainFolder + "/",
+            sources: Dictionary(uniqueKeysWithValues: patternPaths.map { ($0, sourceIDPrefix + $0) }))
     }
 
     private func hydrateRestoredState(instanceID: UUID, def: CustomInstrumentDef) -> [String: Any] {

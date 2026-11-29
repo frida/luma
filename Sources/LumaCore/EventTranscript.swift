@@ -33,6 +33,9 @@ extension Engine {
     }
 
     func transcriptBody(for event: RuntimeEvent, bytes bytesPresentation: JSInspectValue.BytesPresentation) -> String {
+        if let traffic = event.traffic {
+            return trafficTranscript(of: event, traffic: traffic, bytes: bytesPresentation)
+        }
         switch event.payload {
         case .consoleMessage(let message):
             return "\(message.level.rawValue.uppercased()) \(transcriptText(ofArguments: message.values, bytes: bytesPresentation))"
@@ -49,6 +52,16 @@ extension Engine {
         case .raw(let message, _):
             return RuntimeEvent.text(ofRawMessage: message)
         }
+    }
+
+    private func trafficTranscript(
+        of event: RuntimeEvent, traffic: RuntimeEvent.Traffic, bytes bytesPresentation: JSInspectValue.BytesPresentation
+    ) -> String {
+        let data = Data(event.data ?? [])
+        let content = data.isEmpty ? nil : event.trafficText ?? (bytesPresentation == .hexDump ? hexDump(data) : hexPreview(data))
+        return ["\(traffic.kind.marker) \(traffic.label)", event.trafficDetails?.prettyDescription(bytes: bytesPresentation), content]
+            .compactMap { $0 }
+            .joined(separator: "\n")
     }
 
     private func transcriptText(ofArguments arguments: [JSInspectValue], bytes bytesPresentation: JSInspectValue.BytesPresentation) -> String {

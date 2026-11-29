@@ -72,12 +72,20 @@ public final class ProcessNode: Identifiable {
         }
     }
 
+    public struct InstrumentPatterns: Sendable {
+        public static let empty = InstrumentPatterns(folder: "", sources: [:])
+
+        public let folder: String
+        public let sources: [String: String]
+    }
+
     public private(set) var instruments: [InstrumentRef] = []
 
     public var loadedPackageNames = Set<String>()
     public private(set) var fileTransfers: [RemoteFileTransfer] = []
     private var fileTransferChannels: [Int: AsyncThrowingStream<FileTransferEvent, Swift.Error>.Continuation] = [:]
     private var nextFileTransferID = 1
+    private var openStreams: [AgentStream: RuntimeEvent.Traffic] = [:]
 
     private let _events = AsyncEventSource<RuntimeEvent>()
     private let _replResults = AsyncEventSource<REPLResult>()
@@ -457,6 +465,33 @@ public final class ProcessNode: Identifiable {
                     payload: .jsValue(payload)
                 ))
 
+                return true
+
+            case "instrument-stream-open":
+                guard let found = agentStream(in: dict), let label = dict["label"] as? String, let tree = dict["details"],
+                    let details = try? JSInspectValue.decodePacked(tree: tree, blobBytes: data)
+                else { return false }
+                let opened = RuntimeEvent.Traffic(streamID: UUID(), label: label, kind: .opened)
+                openStreams[found.stream] = opened
+                yieldTraffic(.opened, on: opened, of: found.instrument, details: details, data: nil, placements: [])
+                return true
+
+            case "instrument-stream-data":
+                guard let found = agentStream(in: dict), let opened = openStreams[found.stream],
+                    let kind = (dict["direction"] as? String).flatMap(RuntimeEvent.Traffic.Kind.init(rawValue:)),
+                    let size = dict["size"] as? Int, let tree = dict["details"],
+                    let bytes = data, size <= bytes.count,
+                    let details = try? JSInspectValue.decodePacked(tree: tree, blobBytes: Array(bytes.dropLast(size))),
+                    let placements = dict["placements"] as? [[String: Any]]
+                else { return false }
+                yieldTraffic(
+                    kind, on: opened, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
+                    placements: placements.compactMap(Self.streamPlacement))
+                return true
+
+            case "instrument-stream-close":
+                guard let found = agentStream(in: dict), let opened = openStreams.removeValue(forKey: found.stream) else { return false }
+                yieldTraffic(.closed, on: opened, of: found.instrument, details: .undefined, data: nil, placements: [])
                 return true
 
             case "widget-counter-set":
@@ -853,10 +888,44 @@ public final class ProcessNode: Identifiable {
         guard let offset = offset as? Int, let size = size as? Int, offset >= 0, size >= 0 else {
             return .failure(BatchItemProblem(reason: "its data offset and size are not both non-negative integers"))
         }
-        guard let data, offset <= data.count, size <= data.count - offset else {
-            return .failure(BatchItemProblem(reason: "its \(size) bytes at \(offset) lie outside the batch's \(data?.count ?? 0) bytes"))
+        let bytes = data ?? []
+        guard offset <= bytes.count, size <= bytes.count - offset else {
+            return .failure(BatchItemProblem(reason: "its \(size) bytes at \(offset) lie outside the batch's \(bytes.count) bytes"))
         }
-        return .success(Array(data[offset..<offset + size]))
+        return .success(Array(bytes[offset..<offset + size]))
+    }
+
+    private struct AgentStream: Hashable {
+        let instanceID: UUID
+        let number: Int
+    }
+
+    private func agentStream(in dict: [String: Any]) -> (instrument: InstrumentRef, stream: AgentStream)? {
+        guard let instanceID = (dict["instance_id"] as? String).flatMap(UUID.init(uuidString:)),
+            let instrument = instruments.first(where: { $0.id == instanceID }),
+            let number = dict["stream"] as? Int
+        else { return nil }
+        return (instrument, AgentStream(instanceID: instanceID, number: number))
+    }
+
+    private func yieldTraffic(
+        _ kind: RuntimeEvent.Traffic.Kind, on opened: RuntimeEvent.Traffic, of instrument: InstrumentRef, details: JSInspectValue,
+        data: [UInt8]?, placements: [PatternPlacement]
+    ) {
+        _events.yield(RuntimeEvent(
+            source: .instrument(id: instrument.id, name: instrument.sourceIdentifier, displayName: instrument.displayName),
+            payload: .jsValue(details),
+            data: data,
+            traffic: RuntimeEvent.Traffic(streamID: opened.streamID, label: opened.label, kind: kind),
+            placements: placements
+        ))
+    }
+
+    private static func streamPlacement(_ placement: [String: Any]) -> PatternPlacement? {
+        guard let sourceID = placement["source_id"] as? String, let typeName = placement["type_name"] as? String,
+            let offset = placement["offset"] as? Int
+        else { return nil }
+        return PatternPlacement(sourceID: sourceID, typeName: typeName, offset: offset)
     }
 
     private func decodeWidgetContext(_ dict: [String: Any]) -> (instanceID: UUID, widget: String)? {
@@ -1734,7 +1803,8 @@ public final class ProcessNode: Identifiable {
         source: String,
         config: Any,
         restored: [String: Any] = [:],
-        childTemplates: [String] = []
+        childTemplates: [String] = [],
+        patterns: InstrumentPatterns = .empty
     ) async throws {
         try await marked { marker in
             try await script.exports.loadInstrument(JSValue([
@@ -1744,6 +1814,7 @@ public final class ProcessNode: Identifiable {
                 "config": config,
                 "restored": restored,
                 "childTemplates": childTemplates,
+                "patterns": ["folder": patterns.folder, "sources": patterns.sources],
                 "marker": marker,
             ]))
         }

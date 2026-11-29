@@ -7,6 +7,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
     public let source: Source
     public let payload: Payload
     public let data: [UInt8]?
+    public let traffic: Traffic?
     public internal(set) var index = 0
     public var placements: [PatternPlacement] = []
     public internal(set) var revision = 0
@@ -26,6 +27,34 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case released
     }
 
+    public struct Traffic: Hashable, Sendable {
+        public let streamID: UUID
+        public let label: String
+        public let kind: Kind
+
+        public enum Kind: String, Sendable {
+            case opened
+            case sent
+            case received
+            case closed
+
+            public var marker: String {
+                switch self {
+                case .opened: return "++"
+                case .sent: return ">>"
+                case .received: return "<<"
+                case .closed: return "--"
+                }
+            }
+        }
+
+        public init(streamID: UUID, label: String, kind: Kind) {
+            self.streamID = streamID
+            self.label = label
+            self.kind = kind
+        }
+    }
+
     public enum Payload: @unchecked Sendable {
         case consoleMessage(ConsoleMessage)
         case jsError(JSError)
@@ -39,7 +68,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         sessionID: UUID? = nil,
         source: Source,
         payload: Payload,
-        data: [UInt8]? = nil
+        data: [UInt8]? = nil,
+        traffic: Traffic? = nil,
+        placements: [PatternPlacement] = []
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -47,6 +78,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
         self.source = source
         self.payload = payload
         self.data = data
+        self.traffic = traffic
+        self.placements = placements
     }
 
     public func recordingMemory(_ written: [UInt8], at address: UInt64) -> RuntimeEvent {
@@ -60,8 +93,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case .jsError, .raw:
             return self
         }
-        var recorded = RuntimeEvent(id: id, timestamp: timestamp, sessionID: sessionID, source: source, payload: updated, data: data)
-        recorded.placements = placements
+        var recorded = RuntimeEvent(
+            id: id, timestamp: timestamp, sessionID: sessionID, source: source, payload: updated, data: data, traffic: traffic,
+            placements: placements)
         recorded.index = index
         return recorded
     }
@@ -85,6 +119,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         if let data {
             obj["data"] = Data(data).base64EncodedString()
         }
+        if let traffic {
+            obj["traffic"] = Self.encodeTraffic(traffic)
+        }
         if !placements.isEmpty {
             obj["placements"] = placements.wireJSON
         }
@@ -107,12 +144,11 @@ public struct RuntimeEvent: Identifiable, Sendable {
         } else {
             data = nil
         }
-        var event = RuntimeEvent(
+        return RuntimeEvent(
             id: id, timestamp: timestamp, source: source,
-            payload: payload, data: data
+            payload: payload, data: data, traffic: decodeTraffic(obj["traffic"]),
+            placements: [PatternPlacement](wireJSON: obj["placements"] as? [[String: Any]] ?? [])
         )
-        event.placements = [PatternPlacement](wireJSON: obj["placements"] as? [[String: Any]] ?? [])
-        return event
     }
 
     public var logPayload: [String: Any] {
@@ -133,6 +169,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         }
         if let data {
             obj["data"] = Data(data).base64EncodedString()
+        }
+        if let traffic {
+            obj["traffic"] = Self.encodeTraffic(traffic)
         }
         if !placements.isEmpty {
             obj["placements"] = placements.wireJSON
@@ -159,9 +198,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         }
         var event = RuntimeEvent(
             id: id, timestamp: timestamp, sessionID: sessionID,
-            source: source, payload: payload, data: data
+            source: source, payload: payload, data: data, traffic: decodeTraffic(obj["traffic"]),
+            placements: [PatternPlacement](wireJSON: obj["placements"] as? [[String: Any]] ?? [])
         )
-        event.placements = [PatternPlacement](wireJSON: obj["placements"] as? [[String: Any]] ?? [])
         event.index = obj["index"] as? Int ?? 0
         return event
     }
@@ -294,6 +333,19 @@ public struct RuntimeEvent: Identifiable, Sendable {
         guard let kind = obj["kind"] as? String, kind == "raw" else { return nil }
         let message = obj["value"] ?? ""
         return .raw(message: message, data: nil)
+    }
+
+    private static func encodeTraffic(_ traffic: Traffic) -> [String: Any] {
+        ["stream_id": traffic.streamID.uuidString, "label": traffic.label, "kind": traffic.kind.rawValue]
+    }
+
+    private static func decodeTraffic(_ raw: Any?) -> Traffic? {
+        guard let obj = raw as? [String: Any],
+            let streamID = (obj["stream_id"] as? String).flatMap(UUID.init(uuidString:)),
+            let label = obj["label"] as? String,
+            let kind = (obj["kind"] as? String).flatMap(Traffic.Kind.init(rawValue:))
+        else { return nil }
+        return Traffic(streamID: streamID, label: label, kind: kind)
     }
 
     public static func text(ofRawMessage message: Any) -> String {
