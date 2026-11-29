@@ -104,8 +104,13 @@ extension DecodedPattern {
         if let comment {
             object["comment"] = comment
         }
-        if truncated {
+        switch status {
+        case .complete:
+            break
+        case .truncated:
             object["truncated"] = true
+        case .failed(let message):
+            object["error"] = message
         }
         if let visualizer {
             object["visualizer"] = visualizer.name

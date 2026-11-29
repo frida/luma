@@ -748,19 +748,20 @@ final class PatternDecodeView {
     }
 
     private func fillPlacementRow(_ content: Box, placement: PatternPlacement) {
-        content.append(child: Self.label(title(of: placement), classes: ["luma-pattern-name"]))
+        let root: DecodedPattern? = if case .decoded(let root) = results[placement.id] { root } else { nil }
+        content.append(child: Self.label(title(of: placement), classes: Self.nameClasses(for: root?.status)))
         content.append(child: Self.label(String(format: "@ 0x%llx", (baseAddress ?? 0) &+ UInt64(placement.offset)), classes: ["dim-label"]))
         if case .failed(let message) = results[placement.id] {
-            let failure = Self.label(message, classes: ["error"])
-            failure.ellipsize = .end
-            failure.tooltipText = message
-            content.append(child: failure)
+            content.append(child: Self.failureLabel(message))
         }
-        if case .decoded(let root) = results[placement.id], root.truncated {
+        if let message = root?.originatedFailure {
+            content.append(child: Self.failureLabel(message))
+        }
+        if root?.status == .truncated {
             content.append(child: Self.label("truncated", classes: ["error"]))
         }
         content.append(child: Self.spacer())
-        if case .decoded(let root) = results[placement.id], let visualization = visualizations[placement.id] {
+        if let root, let visualization = visualizations[placement.id] {
             appendVisualization(visualization, of: root, rowID: placement.id, to: content)
         }
         let remove = Button(iconName: "window-close-symbolic")
@@ -782,8 +783,11 @@ final class PatternDecodeView {
 
     private func fillNodeRow(_ content: Box, node: DecodedPattern) {
         content.append(child: Self.swatch(locations[node.id]?.color))
-        content.append(child: Self.label(node.title, classes: ["luma-pattern-name"]))
+        content.append(child: Self.label(node.title, classes: Self.nameClasses(for: node.status)))
         content.append(child: Self.label(node.typeName, classes: ["dim-label"]))
+        if let message = node.originatedFailure {
+            content.append(child: Self.failureLabel(message))
+        }
         content.append(child: Self.spacer())
         if let visualization = visualizations[node.id] {
             appendVisualization(visualization, of: node, rowID: node.id, to: content)
@@ -844,7 +848,7 @@ final class PatternDecodeView {
     }
 
     private func appendSummary(of node: DecodedPattern, to content: Box) {
-        let value = Self.label(node.summary, classes: node.truncated ? ["error"] : [])
+        let value = Self.label(node.summary, classes: node.status == .truncated ? ["error"] : [])
         value.ellipsize = .end
         content.append(child: value)
         guard edits[node.id] != nil else { return }
@@ -872,6 +876,20 @@ final class PatternDecodeView {
             label.add(cssClass: name)
         }
         return label
+    }
+
+    private static func nameClasses(for status: DecodedStatus?) -> [String] {
+        if case .failed? = status {
+            return ["luma-pattern-name", "error"]
+        }
+        return ["luma-pattern-name"]
+    }
+
+    private static func failureLabel(_ message: String) -> Label {
+        let failure = label(message, classes: ["error"])
+        failure.ellipsize = .end
+        failure.tooltipText = message
+        return failure
     }
 
     private static func spacer() -> Box {
@@ -913,7 +931,7 @@ private enum PlacementResult {
 
     var isTruncated: Bool {
         guard case .decoded(let root) = self else { return false }
-        return root.truncated
+        return root.status == .truncated
     }
 }
 

@@ -95,8 +95,8 @@ public final class PatternDecoder {
     }
 
     public func callFunction(
-        _ function: String,
-        on nodeID: UInt,
+        pattern nodeID: UInt,
+        function: String,
         of source: PatternSource,
         typeName: String,
         data: Data,
@@ -105,13 +105,13 @@ public final class PatternDecoder {
         arch: String? = nil
     ) async throws -> String {
         try await Self.callFunction(
-            function, on: nodeID, of: source.workspacePath, in: projectRoot, typeName: typeName, data: Array(data), address: address,
-            platform: platform, arch: arch, defines: defines, using: compiler)
+            pattern: nodeID, function: function, of: source.workspacePath, in: projectRoot, typeName: typeName, data: Array(data),
+            address: address, platform: platform, arch: arch, defines: defines, using: compiler)
     }
 
     public func callFunction(
-        _ function: String,
-        on nodeID: UInt,
+        pattern nodeID: UInt,
+        function: String,
         ofText text: String,
         typeName: String,
         data: Data,
@@ -121,14 +121,14 @@ public final class PatternDecoder {
     ) async throws -> String {
         try await Self.withDraft(text, in: draftDirectory, of: projectRoot) { [projectRoot, defines, compiler] entrypoint in
             try await Self.callFunction(
-                function, on: nodeID, of: entrypoint, in: projectRoot, typeName: typeName, data: Array(data), address: address,
-                platform: platform, arch: arch, defines: defines, using: compiler)
+                pattern: nodeID, function: function, of: entrypoint, in: projectRoot, typeName: typeName, data: Array(data),
+                address: address, platform: platform, arch: arch, defines: defines, using: compiler)
         }
     }
 
     private nonisolated static func callFunction(
-        _ function: String,
-        on nodeID: UInt,
+        pattern nodeID: UInt,
+        function: String,
         of entrypoint: String,
         in projectRoot: URL,
         typeName: String,
@@ -140,7 +140,7 @@ public final class PatternDecoder {
         using compiler: PatternCompiler
     ) async throws -> String {
         let module = try await compile(entrypoint, in: projectRoot, platform: platform, arch: arch, defines: defines, using: compiler)
-        return try await module.callFunction(typeName: typeName, data: data, address: address, pattern: nodeID, function: function)
+        return try await module.callFunction(pattern: nodeID, function: function, typeName: typeName, data: data, address: address)
     }
 
     private nonisolated static func compile(
@@ -309,7 +309,7 @@ public struct DecodedPattern: Identifiable, Sendable {
     public let bits: Int
     public let fields: [DecodedPattern]
     public let elements: [DecodedPattern]
-    public let truncated: Bool
+    public let status: DecodedStatus
     public let visualizer: DecodedVisualizer?
     public let indexInArray: Int?
 
@@ -334,12 +334,17 @@ public struct DecodedPattern: Identifiable, Sendable {
         bits = Int(value.bits)
         fields = value.fields.map { DecodedPattern(value: $0) }
         elements = value.elements.enumerated().map { DecodedPattern(value: $0.element, indexInArray: $0.offset) }
-        truncated = value.truncated
+        status = DecodedStatus(value)
         visualizer = value.visualizer.map(DecodedVisualizer.init)
     }
 
     public var children: [DecodedPattern] {
         fields.isEmpty ? elements : fields
+    }
+
+    public var originatedFailure: String? {
+        guard case .failed(let message) = status, !visibleChildren.contains(where: { $0.status == status }) else { return nil }
+        return message
     }
 
     public var title: String {
@@ -385,6 +390,23 @@ public struct DecodedPattern: Identifiable, Sendable {
             text.unicodeScalars.flatMap { scalar -> [Character] in
                 scalar.properties.generalCategory == .control ? Array(String(format: "\\x%02X", scalar.value)) : [Character(scalar)]
             })
+    }
+}
+
+public enum DecodedStatus: Sendable, Hashable {
+    case complete
+    case truncated
+    case failed(String)
+
+    init(_ value: PatternValue) {
+        switch value.status {
+        case .complete:
+            self = .complete
+        case .truncated:
+            self = .truncated
+        case .failed:
+            self = .failed(value.error!)
+        }
     }
 }
 

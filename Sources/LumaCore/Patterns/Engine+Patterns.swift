@@ -56,7 +56,7 @@ extension Engine {
         while true {
             let value = try await patternDecoder.decode(
                 text: text, typeName: typeName, data: data, address: address, platform: target.platform, arch: target.arch)
-            guard value.truncated, data.count < Self.largestPatternRead,
+            guard value.status == .truncated, data.count < Self.largestPatternRead,
                 let more = try? await node.readRemoteMemory(at: address, count: min(data.count * 2, Self.largestPatternRead))
             else {
                 return PatternMemoryDecoding(value: value, data: data)
@@ -85,7 +85,7 @@ extension Engine {
     ) async throws -> String {
         let target = patternTarget(forSession: sessionID)
         return try await patternDecoder.callFunction(
-            function, on: nodeID, of: try source(of: placement), typeName: placement.typeName,
+            pattern: nodeID, function: function, of: try source(of: placement), typeName: placement.typeName,
             data: Self.bytes(of: data, at: placement), address: baseAddress &+ UInt64(placement.offset), platform: target?.platform,
             arch: target?.arch)
     }

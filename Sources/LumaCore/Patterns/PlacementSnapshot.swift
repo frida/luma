@@ -69,7 +69,7 @@ public struct PlacementSnapshot: Codable, Sendable {
                 kept.append(Node(child, base: base, budget: &budget))
             }
             children = kept
-            truncated = node.truncated || kept.count < node.visibleChildren.count
+            truncated = node.status == .truncated || kept.count < node.visibleChildren.count
         }
     }
 }

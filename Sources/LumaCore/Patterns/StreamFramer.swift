@@ -134,10 +134,12 @@ struct FrameWalk: Sendable {
     }
 
     private func measure(_ data: [UInt8]) async -> Measure {
-        guard let value = try? await module.decode(typeName: frames.typeName, data: data, address: 0) else { return .malformed }
+        guard let value = try? await module.measure(typeName: frames.typeName, data: data, address: 0), value.status != .failed else {
+            return .malformed
+        }
         if value.size > 0 {
             return .sized(Int(value.size))
         }
-        return value.truncated ? .short : .malformed
+        return value.status == .truncated ? .short : .malformed
     }
 }

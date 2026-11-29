@@ -730,7 +730,7 @@ private enum PlacementResult {
 
     var isTruncated: Bool {
         guard case .decoded(let root) = self else { return false }
-        return root.truncated
+        return root.status == .truncated
     }
 }
 
@@ -817,16 +817,17 @@ private struct PlacementRow: View, Equatable {
             DisclosureChevron(isExpanded: isExpanded, isVisible: failure == nil, toggle: actions.toggle)
             Text(title)
                 .fontWeight(.semibold)
+                .foregroundStyle(failureStyle(of: root?.status))
             Text(String(format: "@ 0x%llx", address))
                 .foregroundStyle(.secondary)
-            if let failure {
+            if let failure = failure ?? root?.originatedFailure {
                 Text(failure)
                     .foregroundStyle(.red)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(failure)
             }
-            if root?.truncated == true {
+            if root?.status == .truncated {
                 Text("truncated")
                     .foregroundStyle(.red)
             }
@@ -876,8 +877,16 @@ private struct NodeRow: View, Equatable {
                 .frame(width: 8, height: 8)
             Text(node.title)
                 .fontWeight(.semibold)
+                .foregroundStyle(failureStyle(of: node.status))
             Text(node.typeName)
                 .foregroundStyle(.secondary)
+            if let failure = node.originatedFailure {
+                Text(failure)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(failure)
+            }
             Spacer(minLength: 12)
             value
         }
@@ -912,9 +921,16 @@ private struct NodeRow: View, Equatable {
 
     private var summaryText: some View {
         Text(node.summary)
-            .foregroundStyle(node.truncated ? AnyShapeStyle(.red) : AnyShapeStyle(.foreground))
+            .foregroundStyle(node.status == .truncated ? AnyShapeStyle(.red) : AnyShapeStyle(.foreground))
             .lineLimit(1)
     }
+}
+
+private func failureStyle(of status: DecodedStatus?) -> AnyShapeStyle {
+    if case .failed? = status {
+        return AnyShapeStyle(.red)
+    }
+    return AnyShapeStyle(.foreground)
 }
 
 private struct VisualizationControl<Summary: View>: View {
