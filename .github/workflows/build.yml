@@ -1010,6 +1010,7 @@ jobs:
             ninja-build \
             pkg-config \
             dpkg-dev \
+            file \
             nodejs \
             npm \
             curl \
@@ -1154,7 +1155,8 @@ jobs:
               /usr/local/lib/swift/linux \
               /usr/lib/x86_64-linux-gnu/libxml2.so.16
           mkdir -p $PKG/DEBIAN
-          printf 'Package: luma\nVersion: %s\nSection: devel\nPriority: optional\nArchitecture: amd64\nDepends: libadwaita-1-0, libepoxy0, libzip5, libnice10, libgtksourceview-5-0, librsvg2-2, qemu-system-arm, qemu-system-x86, qemu-utils\nMaintainer: Ole Andre Vadla Ravnas <oleavr@frida.re>\nHomepage: https://luma.frida.re/\nDescription: the official Frida GUI\n Luma is a native app for interactive dynamic instrumentation,\n built on Frida. Persistent sessions, a live REPL, pluggable\n instruments, and real-time collaboration in a workspace that\n remembers where you left off.\n' "$NATIVE_VERSION" > $PKG/DEBIAN/control
+          LINKED_DEPENDS=$(LumaGtk/build-aux/linux/deb-depends.sh $PKG)
+          printf 'Package: luma\nVersion: %s\nSection: devel\nPriority: optional\nArchitecture: amd64\nDepends: glib-networking, hicolor-icon-theme, qemu-system-arm, qemu-system-x86, qemu-utils, %s\nSuggests: libasound2t64, libjack-jackd2-0 | libjack0, libpulse0\nMaintainer: Ole Andre Vadla Ravnas <oleavr@frida.re>\nHomepage: https://luma.frida.re/\nDescription: the official Frida GUI\n Luma is a native app for interactive dynamic instrumentation,\n built on Frida. Persistent sessions, a live REPL, pluggable\n instruments, and real-time collaboration in a workspace that\n remembers where you left off.\n' "$NATIVE_VERSION" "$LINKED_DEPENDS" > $PKG/DEBIAN/control
           install -m0755 LumaGtk/build-aux/linux/deb-postinst $PKG/DEBIAN/postinst
           install -m0755 LumaGtk/build-aux/linux/deb-postrm   $PKG/DEBIAN/postrm
           dpkg-deb --build $PKG
