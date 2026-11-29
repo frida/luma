@@ -1777,7 +1777,7 @@ jobs:
             artifacts/Luma-*.AppImage.zsync
           fail_on_unmatched_files: true
 
-      - name: Check out main for package.nix bump
+      - name: Check out main
         uses: actions/checkout@v6
         with:
           ref: main
@@ -1811,30 +1811,9 @@ jobs:
           VERSION: ${{ github.ref_name }}
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
-          set -euo pipefail
-          sha256=$(sha256sum "artifacts/luma-${VERSION}-ubuntu-26.04-x86_64.deb" | cut -d ' ' -f 1)
-          install -d -m 700 ~/.ssh
-          install -m 600 /dev/null ~/.ssh/aur
-          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
-          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > ~/.ssh/known_hosts
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes"
-          git clone ssh://aur@aur.archlinux.org/luma-bin.git aur
-          cd aur
-          sed -i \
-            -e "s|^pkgver=.*|pkgver=${VERSION}|" \
-            -e "s|^pkgrel=.*|pkgrel=1|" \
-            -e "s|^sha256sums=.*|sha256sums=('${sha256}')|" \
-            PKGBUILD
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/pkg" -w /pkg archlinux:latest \
-            makepkg --printsrcinfo > .SRCINFO
-          if git diff --quiet; then
-            echo "luma-bin already at ${VERSION}"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Update luma package to ${VERSION}"
-          git push
+          repo/LumaGtk/build-aux/arch/publish-luma-bin.sh \
+              "artifacts/luma-${VERSION}-arch-x86_64.pkg.tar.zst" \
+              "$VERSION"
 
       - name: Notify luma-website
         env:

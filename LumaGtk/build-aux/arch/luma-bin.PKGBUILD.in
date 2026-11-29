@@ -1,0 +1,28 @@
+# Maintainer: Kozika <kozikakkozika+aur at gmail dot com>
+
+pkgname=luma-bin
+pkgver=@PKGVER@
+pkgrel=@PKGREL@
+pkgdesc='Official Frida GUI for interactive dynamic instrumentation (prebuilt binary)'
+arch=('x86_64')
+url='https://luma.frida.re/'
+license=('MIT')
+depends=(
+@DEPENDS@
+)
+optdepends=(
+  'alsa-lib: ALSA audio backend'
+  'jack: JACK audio backend'
+  'libpulse: PulseAudio audio backend'
+)
+provides=('luma')
+conflicts=('luma')
+options=('!strip')
+install=luma.install
+source=("${pkgname}-${pkgver}.pkg.tar.zst::https://github.com/frida/luma/releases/download/${pkgver}/luma-${pkgver}-arch-x86_64.pkg.tar.zst")
+noextract=("${pkgname}-${pkgver}.pkg.tar.zst")
+sha256sums=('@SHA256@')
+
+package() {
+  bsdtar -xf "${srcdir}/${pkgname}-${pkgver}.pkg.tar.zst" -C "${pkgdir}" usr
+}
