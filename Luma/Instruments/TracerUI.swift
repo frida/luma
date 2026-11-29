@@ -79,7 +79,7 @@ struct TracerUI: InstrumentUI {
         engine: Engine,
         selection: Binding<SidebarItemID?>
     ) -> [InstrumentEventMenuItem] {
-        guard case .instrument(let instrumentID, _) = event.source,
+        guard case .instrument(let instrumentID, _, _) = event.source,
             case .jsValue(let v) = event.payload,
             let ev = Engine.parseTracerEvent(from: v),
             let sessionID = event.sessionID

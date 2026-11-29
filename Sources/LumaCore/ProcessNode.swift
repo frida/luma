@@ -42,6 +42,7 @@ public final class ProcessNode: Identifiable {
         public let id: UUID
         public let kind: InstrumentKind
         public let sourceIdentifier: String
+        public var displayName: String
         public var configJSON: Data
         public var state: InstrumentState
         public var attachment: AttachmentState
@@ -52,6 +53,7 @@ public final class ProcessNode: Identifiable {
             id: UUID,
             kind: InstrumentKind,
             sourceIdentifier: String,
+            displayName: String,
             configJSON: Data,
             state: InstrumentState = .enabled,
             attachment: AttachmentState = .detached,
@@ -61,6 +63,7 @@ public final class ProcessNode: Identifiable {
             self.id = id
             self.kind = kind
             self.sourceIdentifier = sourceIdentifier
+            self.displayName = displayName
             self.configJSON = configJSON
             self.state = state
             self.attachment = attachment
@@ -450,7 +453,7 @@ public final class ProcessNode: Identifiable {
                 }
 
                 _events.yield(RuntimeEvent(
-                    source: .instrument(id: instrument.id, name: instrument.sourceIdentifier),
+                    source: .instrument(id: instrument.id, name: instrument.sourceIdentifier, displayName: instrument.displayName),
                     payload: .jsValue(payload)
                 ))
 
@@ -1716,6 +1719,12 @@ public final class ProcessNode: Identifiable {
     public func updateInstrumentConfig(id: UUID, configJSON: Data) {
         if let i = instruments.firstIndex(where: { $0.id == id }) {
             instruments[i].configJSON = configJSON
+        }
+    }
+
+    public func renameInstrument(id: UUID, displayName: String) {
+        if let i = instruments.firstIndex(where: { $0.id == id }) {
+            instruments[i].displayName = displayName
         }
     }
 

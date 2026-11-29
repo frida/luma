@@ -15,7 +15,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case script
         case console
         case repl
-        case instrument(id: UUID, name: String)
+        case instrument(id: UUID, name: String, displayName: String)
         case spawnGating(deviceID: String, deviceName: String, identifier: String?, pid: UInt, outcome: SpawnGatingOutcome)
         case engine(subsystem: String)
     }
@@ -94,7 +94,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             let timestampStr = obj["timestamp"] as? String,
             let timestamp = wireFormatter.date(from: timestampStr),
             let sourceObj = obj["source"] as? [String: Any],
-            let source = decodeSource(sourceObj),
+            let source = decodeSource(sourceObj, absentDisplayName: "Instrument"),
             let payloadObj = obj["payload"] as? [String: Any],
             let payload = decodePayload(payloadObj)
         else { return nil }
@@ -142,7 +142,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             let timestampStr = obj["timestamp"] as? String,
             let timestamp = wireFormatter.date(from: timestampStr),
             let sourceObj = obj["source"] as? [String: Any],
-            let source = decodeSource(sourceObj),
+            let source = decodeSource(sourceObj, absentDisplayName: nil),
             let payloadObj = obj["payload"] as? [String: Any],
             let payload = decodePayloadForLog(payloadObj)
         else { return nil }
@@ -172,8 +172,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
             return ["kind": "console"]
         case .repl:
             return ["kind": "repl"]
-        case .instrument(let id, let name):
-            return ["kind": "instrument", "id": id.uuidString, "name": name]
+        case .instrument(let id, let name, let displayName):
+            return ["kind": "instrument", "id": id.uuidString, "name": name, "display_name": displayName]
         case .spawnGating(let deviceID, let deviceName, let identifier, let pid, let outcome):
             var dict: [String: Any] = [
                 "kind": "spawn-gating",
@@ -189,7 +189,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         }
     }
 
-    private static func decodeSource(_ obj: [String: Any]) -> Source? {
+    private static func decodeSource(_ obj: [String: Any], absentDisplayName: String?) -> Source? {
         guard let kind = obj["kind"] as? String else { return nil }
         switch kind {
         case "process-output":
@@ -204,9 +204,10 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case "instrument":
             guard let idStr = obj["id"] as? String,
                 let id = UUID(uuidString: idStr),
-                let name = obj["name"] as? String
+                let name = obj["name"] as? String,
+                let displayName = obj["display_name"] as? String ?? absentDisplayName
             else { return nil }
-            return .instrument(id: id, name: name)
+            return .instrument(id: id, name: name, displayName: displayName)
         case "spawn-gating":
             guard let deviceID = obj["device_id"] as? String,
                 let deviceName = obj["device_name"] as? String,

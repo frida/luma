@@ -907,7 +907,7 @@ public enum MissionTools {
     }
 
     private static func isTracerEvent(_ event: RuntimeEvent) -> Bool {
-        if case .instrument(_, let name) = event.source, name == "tracer" { return true }
+        if case .instrument(_, let name, _) = event.source, name == "tracer" { return true }
         return false
     }
 
@@ -4404,7 +4404,7 @@ public enum MissionTools {
         case .script: return "script"
         case .console: return "console"
         case .repl: return "repl"
-        case .instrument(_, let name): return "instrument:\(name)"
+        case .instrument(_, let name, _): return "instrument:\(name)"
         case .spawnGating: return "spawn_gating"
         case .engine(let subsystem): return "engine:\(subsystem)"
         }

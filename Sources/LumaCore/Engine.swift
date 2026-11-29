@@ -2151,6 +2151,7 @@ public final class Engine {
                 ProcessNode.InstrumentRef(
                     id: $0.id, kind: $0.kind,
                     sourceIdentifier: $0.sourceIdentifier,
+                    displayName: descriptor(for: $0).displayName,
                     configJSON: $0.configJSON,
                     state: $0.state
                 )
@@ -2555,7 +2556,7 @@ public final class Engine {
     }
 
     public func instrument(forEvent event: RuntimeEvent) -> InstrumentInstance? {
-        guard case .instrument(let id, _) = event.source,
+        guard case .instrument(let id, _, _) = event.source,
               let sessionID = event.sessionID
         else { return nil }
         return instrument(id: id, sessionID: sessionID)
@@ -3724,6 +3725,7 @@ public final class Engine {
             node.addInstrument(ProcessNode.InstrumentRef(
                 id: instance.id, kind: instance.kind,
                 sourceIdentifier: instance.sourceIdentifier,
+                displayName: descriptor(for: instance).displayName,
                 configJSON: instance.configJSON,
                 state: instance.state
             ))
@@ -5779,6 +5781,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
         for (sessionID, instances) in instrumentsBySession {
             for inst in instances where inst.kind == .custom && inst.sourceIdentifier == key && inst.state == .enabled {
                 guard let node = node(forSessionID: sessionID) else { continue }
+                node.renameInstrument(id: inst.id, displayName: def.name)
                 let wasAttached = node.instruments.first(where: { $0.id == inst.id })?.attachment == .attached
                 let originalCfg = (try? CustomInstrumentConfig.decode(from: inst.configJSON))
                     ?? CustomInstrumentConfig(defID: defID)
@@ -6049,7 +6052,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
     }
 
     private func routeTracerError(_ event: RuntimeEvent, node: ProcessNode) -> Bool {
-        guard case .instrument(let instrumentID, _) = event.source,
+        guard case .instrument(let instrumentID, _, _) = event.source,
             tracerInstanceIDBySession[node.sessionID] == instrumentID,
             case .jsValue(let value) = event.payload,
             case .object(_, let properties) = value,
