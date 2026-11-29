@@ -17,6 +17,7 @@ public final class EventLog {
     @ObservationIgnored public var onEventsCleared: ((@MainActor () -> Void))?
     @ObservationIgnored public var onEventsToPersist: ((@MainActor ([RuntimeEvent]) -> Void))?
     @ObservationIgnored private var summaries: [RuntimeEvent.ID: EventSummary] = [:]
+    @ObservationIgnored private var transfers = TransferIndex()
     @ObservationIgnored private var arrived: [RuntimeEvent] = []
     @ObservationIgnored private var pendingPersist: [RuntimeEvent] = []
     @ObservationIgnored private var isFlushScheduled = false
@@ -55,6 +56,40 @@ public final class EventLog {
         events.filter { $0.traffic?.streamID == streamID }
     }
 
+    public func bytesContinuingFrames(placedIn event: RuntimeEvent) -> [UInt8] {
+        guard let traffic = event.traffic, let data = event.data, data.count == traffic.length,
+            let later = transfers.transfers(after: event)
+        else { return [] }
+        let frameStarts = Set(event.placements.map { traffic.position + $0.offset })
+        var bytes: [UInt8] = []
+        var frameStart: Int?
+        var expectedPosition = traffic.position + traffic.length
+        for transfer in later {
+            let piece = events[transfers.offset(of: transfer)]
+            guard let pieceTraffic = piece.traffic, let continuation = pieceTraffic.continuation,
+                frameStart.map({ $0 == continuation.frameStart }) ?? frameStarts.contains(continuation.frameStart),
+                pieceTraffic.position == expectedPosition, let pieceData = piece.data
+            else { break }
+            frameStart = continuation.frameStart
+            bytes += pieceData[..<continuation.length]
+            guard pieceData.count == pieceTraffic.length else { break }
+            expectedPosition += pieceTraffic.length
+        }
+        return bytes
+    }
+
+    public func continuation(of event: RuntimeEvent) -> FrameContinuation? {
+        guard let traffic = event.traffic, let continuation = traffic.continuation else { return nil }
+        return FrameContinuation(length: continuation.length, origin: origin(ofFrameAt: continuation.frameStart, in: traffic.direction))
+    }
+
+    private func origin(ofFrameAt frameStart: Int, in direction: RuntimeEvent.Traffic.Direction) -> FrameContinuation.Origin? {
+        guard let transfer = transfers.transfer(holding: frameStart, in: direction) else { return nil }
+        let origin = events[transfers.offset(of: transfer)]
+        guard let traffic = origin.traffic, frameStart < traffic.position + traffic.length else { return nil }
+        return FrameContinuation.Origin(id: origin.id, index: origin.index)
+    }
+
     func summary(of event: RuntimeEvent, making summarize: (RuntimeEvent) -> EventSummary) -> EventSummary {
         if let cached = summaries[event.id], cached.revision == event.revision {
             return cached
@@ -87,6 +122,8 @@ public final class EventLog {
     public func restore(_ events: [RuntimeEvent]) {
         self.events = Array(events.suffix(maxInMemory))
         summaries.removeAll()
+        transfers = TransferIndex()
+        transfers.note(self.events)
         totalReceived = events.count
         nextIndex = (events.last?.index ?? 0) + 1
         flushVersion &+= 1
@@ -96,6 +133,7 @@ public final class EventLog {
         arrived.removeAll()
         events.removeAll()
         summaries.removeAll()
+        transfers = TransferIndex()
         pendingPersist.removeAll()
         totalReceived = 0
         nextIndex = 1
@@ -125,11 +163,13 @@ public final class EventLog {
             let batch = arrived
             arrived.removeAll(keepingCapacity: true)
             events.append(contentsOf: batch)
+            transfers.note(batch)
             if events.count > maxInMemory {
                 let excess = events.count - maxInMemory
                 for evicted in events.prefix(excess) {
                     summaries.removeValue(forKey: evicted.id)
                 }
+                transfers.evict(events.prefix(excess))
                 events.removeFirst(excess)
             }
             pendingPersist.append(contentsOf: batch)
@@ -149,5 +189,91 @@ public final class EventLog {
         let batch = pendingPersist
         pendingPersist.removeAll(keepingCapacity: true)
         onEventsToPersist?(batch)
+    }
+}
+
+public struct FrameContinuation: Equatable, Sendable {
+    public let length: Int
+    public let origin: Origin?
+
+    public struct Origin: Equatable, Sendable {
+        public let id: RuntimeEvent.ID
+        public let index: Int
+    }
+}
+
+private struct TransferIndex {
+    private var directions: [RuntimeEvent.Traffic.Direction: [Transfer]] = [:]
+    private var appended = 0
+    private var evicted = 0
+
+    struct Transfer {
+        let sequence: Int
+        let index: Int
+        let position: Int
+    }
+
+    mutating func note(_ events: [RuntimeEvent]) {
+        for event in events {
+            if let traffic = event.traffic, traffic.carriesBytes {
+                directions[traffic.direction, default: []].append(Transfer(sequence: appended, index: event.index, position: traffic.position))
+            }
+            appended += 1
+        }
+    }
+
+    mutating func evict(_ events: ArraySlice<RuntimeEvent>) {
+        var counts: [RuntimeEvent.Traffic.Direction: Int] = [:]
+        for traffic in events.compactMap(\.traffic) where traffic.carriesBytes {
+            counts[traffic.direction, default: 0] += 1
+        }
+        for (direction, count) in counts {
+            directions[direction]!.removeFirst(count)
+            if directions[direction]!.isEmpty {
+                directions[direction] = nil
+            }
+        }
+        evicted += events.count
+    }
+
+    func offset(of transfer: Transfer) -> Int {
+        transfer.sequence - evicted
+    }
+
+    func transfers(after event: RuntimeEvent) -> ArraySlice<Transfer>? {
+        guard let transfers = directions[event.traffic!.direction] else { return nil }
+        let slot = transfers.partitioningIndex { $0.index >= event.index }
+        guard slot < transfers.endIndex, transfers[slot].index == event.index else { return nil }
+        return transfers[(slot + 1)...]
+    }
+
+    func transfer(holding position: Int, in direction: RuntimeEvent.Traffic.Direction) -> Transfer? {
+        guard let transfers = directions[direction] else { return nil }
+        let slot = transfers.partitioningIndex { $0.position > position }
+        return slot > transfers.startIndex ? transfers[slot - 1] : nil
+    }
+}
+
+extension RuntimeEvent.Traffic {
+    fileprivate var carriesBytes: Bool {
+        kind == .sent || kind == .received
+    }
+}
+
+extension RandomAccessCollection {
+    fileprivate func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Index {
+        var low = startIndex
+        var count = distance(from: low, to: endIndex)
+        while count > 0 {
+            let half = count / 2
+            let middle = index(low, offsetBy: half)
+            if belongsInSecondPartition(self[middle]) {
+                count = half
+            } else {
+                low = index(after: middle)
+                count -= half + 1
+            }
+        }
+        return low
     }
 }
