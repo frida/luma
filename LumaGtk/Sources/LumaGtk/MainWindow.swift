@@ -331,7 +331,7 @@ final class MainWindow: InstrumentUIHost {
         self.splitView = splitView
         header.packStart(child: Self.makeSidebarToggle(for: splitView))
         window.add(breakpoint: Self.collapsingBreakpoint(for: splitView))
-        window.setSizeRequest(width: Self.minimumWidth, height: -1)
+        window.setSizeRequest(width: Self.minimumWidth, height: Self.minimumHeight)
 
         outerPaned.position = state.collaborationSashPosition
         outerPaned.resizeStartChild = true
@@ -888,7 +888,8 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private static let collapsingWidth = 600
-    private static let minimumWidth = 480
+    private static let minimumWidth = 540
+    private static let minimumHeight = 360
 
     private static func makeSidebarToggle(for splitView: Adw.NavigationSplitView) -> Button {
         let toggle = Button()
