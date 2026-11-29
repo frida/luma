@@ -766,7 +766,7 @@ final class EventStreamPane {
     private func select(_ positions: [Int]) {
         let selected = Bitset.newEmpty()!
         for position in positions {
-            selected.add(value: position)
+            _ = selected.add(value: position)
         }
         _ = eventSelection.setSelection(selected: selected, mask: Bitset(range: 0, nItems: rows.count))
     }
