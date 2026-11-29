@@ -1,0 +1,58 @@
+name: Rebuild Arch package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release whose Arch package to rebuild against today's Arch
+        type: string
+        required: true
+
+jobs:
+  pkgrel:
+    runs-on: ubuntu-latest
+    outputs:
+      pkgrel: ${{ steps.next.outputs.pkgrel }}
+    steps:
+      - name: Count the builds the release has had
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --pattern "luma-$TAG-arch-x86_64.pkg.tar.zst" --output published.pkg.tar.zst
+          published=$(tar --zstd -xOf published.pkg.tar.zst .PKGINFO | sed -n 's/^pkgver = .*-//p')
+          echo "pkgrel=$((published + 1))" >> "$GITHUB_OUTPUT"
+
+  arch:
+    needs: pkgrel
+    uses: ./.github/workflows/arch.yml
+    with:
+      version: ${{ inputs.tag }}
+      ref: ${{ inputs.tag }}
+      pkgrel: ${{ needs.pkgrel.outputs.pkgrel }}
+
+  republish:
+    needs: arch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: luma-${{ inputs.tag }}-arch-x86_64.pkg.tar.zst
+
+      - name: Replace the Arch package on ${{ inputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$VERSION" "luma-${VERSION}-arch-x86_64.pkg.tar.zst" --clobber
+
+      - name: Publish luma-bin ${{ inputs.tag }} to the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: LumaGtk/build-aux/arch/publish-luma-bin.sh "luma-${VERSION}-arch-x86_64.pkg.tar.zst" "$VERSION"
