@@ -91,9 +91,7 @@ public final class ProjectStore: Sendable {
         StoreObservation(
             ValueObservation
                 .tracking { db in
-                    try ProcessSession
-                        .order(Column("created_at").desc)
-                        .fetchAll(db)
+                    try ProcessSession.fetchAll(db)
                 }
                 .start(in: db, scheduling: .async(onQueue: .main), onError: { _ in }, onChange: onChange)
         )
@@ -187,9 +185,7 @@ public final class ProjectStore: Sendable {
 
     public func fetchSessions() throws -> [ProcessSession] {
         try db.read { db in
-            try ProcessSession
-                .order(Column("created_at").desc)
-                .fetchAll(db)
+            try ProcessSession.fetchAll(db)
         }
     }
 

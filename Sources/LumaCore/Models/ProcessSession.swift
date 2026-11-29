@@ -232,3 +232,20 @@ public struct ProcessSession: Codable, Identifiable, Sendable, FetchableRecord, 
         }
     }
 }
+
+extension Array where Element == ProcessSession {
+    public func sidebarIndex(for session: ProcessSession) -> Int {
+        firstIndex { session.listsBefore($0) } ?? endIndex
+    }
+}
+
+extension ProcessSession {
+    public func listsBefore(_ other: ProcessSession) -> Bool {
+        let byName = processName.localizedStandardCompare(other.processName)
+        if byName != .orderedSame { return byName == .orderedAscending }
+        let byDevice = deviceName.localizedStandardCompare(other.deviceName)
+        if byDevice != .orderedSame { return byDevice == .orderedAscending }
+        if createdAt != other.createdAt { return createdAt > other.createdAt }
+        return id.uuidString < other.id.uuidString
+    }
+}

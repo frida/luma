@@ -1474,7 +1474,7 @@ public final class Engine {
             record.lastKnownThreads = session.threads
             record.processInfo = session.processInfo
             try? store.save(record)
-            sessions.insert(record, at: 0)
+            sessions.insert(record, at: sessions.sidebarIndex(for: record))
             rebuildAddressAnnotations(sessionID: record.id)
             onSessionListChanged?(.sessionAdded(record))
         }
@@ -1607,7 +1607,7 @@ public final class Engine {
         definitionsKeptForLabLimits = Set(subjectsKeptFromLab.filter { $0.family == .definition && overLabLimits($0.id) }.map(\.id))
         objectChats.load()
         widgetPlacements = (try? store.fetchWidgetPlacements()) ?? [:]
-        sessions = (try? store.fetchSessions()) ?? []
+        sessions = ((try? store.fetchSessions()) ?? []).sorted { $0.listsBefore($1) }
         for session in sessions {
             rebuildAddressAnnotations(sessionID: session.id)
         }
@@ -1617,7 +1617,7 @@ public final class Engine {
 
         sessionsObservation = store.observeSessions { [weak self] sessions in
             Task { @MainActor in
-                self?.sessions = sessions
+                self?.sessions = sessions.sorted { $0.listsBefore($1) }
             }
         }
         notebookObservation = store.observeNotebookEntries { [weak self] entries in
@@ -3261,7 +3261,7 @@ public final class Engine {
 
     func createSession(_ session: ProcessSession) {
         try? store.save(session)
-        sessions.insert(session, at: 0)
+        sessions.insert(session, at: sessions.sidebarIndex(for: session))
         onSessionListChanged?(.sessionAdded(session))
     }
 
@@ -3492,7 +3492,8 @@ public final class Engine {
                 objectChats.discardDrafts(ofSession: session.id)
             }
             let modulesChanged = sessions[i].lastKnownModules != session.lastKnownModules
-            sessions[i] = session
+            sessions.remove(at: i)
+            sessions.insert(session, at: sessions.sidebarIndex(for: session))
             if modulesChanged {
                 rebuildAddressAnnotations(sessionID: session.id)
             }
