@@ -133,9 +133,12 @@ final class MainWindow: InstrumentUIHost {
     private var virtualMachinePanel: VirtualMachinePanel?
     private let outerPaned: Paned
     private var splitView: Adw.NavigationSplitView!
-    private var eventStreamPaned: Paned!
-    private var eventStreamHost: Box!
-    private var detailHost: Widget!
+    private let eventStreamPaned = Paned(orientation: .vertical)
+    private let eventStreamSidePaned = Paned(orientation: .horizontal)
+    private let eventStreamHost = Box(orientation: .vertical, spacing: 0)
+    private var eventStreamWindow: EventStreamWindow?
+    private var eventStreamPlacement: EventStreamPlacement?
+    private var pendingEventStreamDock: (paned: Paned, extent: Int)?
     private var toastOverlay: ToastOverlay!
     private var offeredFileSaver: OfferedFileSaver?
     private var pendingActionsObservation: LumaCore.StoreObservation?
@@ -339,28 +342,35 @@ final class MainWindow: InstrumentUIHost {
         outerPaned.hexpand = true
         outerPaned.vexpand = true
 
-        let eventStreamPaned = Paned(orientation: .vertical)
+        eventStreamSidePaned.resizeStartChild = true
+        eventStreamSidePaned.resizeEndChild = false
+        eventStreamSidePaned.shrinkStartChild = false
+        eventStreamSidePaned.shrinkEndChild = false
+        eventStreamSidePaned.startChild = WidgetRef(outerPaned)
+
         eventStreamPaned.resizeStartChild = true
-        eventStreamPaned.resizeEndChild = true
+        eventStreamPaned.resizeEndChild = false
         eventStreamPaned.shrinkStartChild = true
         eventStreamPaned.shrinkEndChild = false
         eventStreamPaned.hexpand = true
         eventStreamPaned.vexpand = true
-        self.eventStreamPaned = eventStreamPaned
-        self.detailHost = outerPaned
+        eventStreamPaned.startChild = WidgetRef(eventStreamSidePaned)
 
-        let column = Box(orientation: .vertical, spacing: 0)
-        column.hexpand = true
-        column.vexpand = true
-        self.eventStreamHost = column
-        applyEventStreamLayout()
+        eventStreamHost.hexpand = true
+        eventStreamHost.vexpand = true
+        eventStreamHost.append(child: eventStreamPaned)
+        moveEventStream(to: .collapsed)
+        followEventStreamDocks()
 
         eventStreamPane.onCollapsedChanged = { [weak self] collapsed in
             guard let self else { return }
             self.applyEventStreamLayout()
             self.engine?.setEventStreamCollapsed(collapsed)
         }
-        let toastOverlay = ToastOverlay(content: column)
+        eventStreamPane.onPositionChosen = { position in
+            LumaAppState.shared.eventStreamPosition = position
+        }
+        let toastOverlay = ToastOverlay(content: eventStreamHost)
         self.toastOverlay = toastOverlay
 
         registerInstrumentUIs()
@@ -518,6 +528,7 @@ final class MainWindow: InstrumentUIHost {
         }
         recordsSnapshot?.cancel()
         persistWindowState()
+        eventStreamWindow?.close()
         application?.beginWindowClose(self, persist: persist, keepingWorkingCopy: keepingWorkingCopy)
     }
 
@@ -546,6 +557,7 @@ final class MainWindow: InstrumentUIHost {
 
     private func refreshTitle() {
         window.title = MainWindow.makeTitle(for: document, dirty: isDirty)
+        eventStreamWindow?.setTitle(document.displayName)
     }
 
     func destroyWindow() {
@@ -577,44 +589,116 @@ final class MainWindow: InstrumentUIHost {
             height: Int(height),
             maximized: window.isMaximized
         )
-        let eventStreamSash: Int? = eventStreamPane.collapsed ? nil : Int(eventStreamPaned.position)
-        state.saveSashes(
-            collaboration: Int(outerPaned.position),
-            eventStream: eventStreamSash
-        )
+        state.saveSashes(collaboration: Int(outerPaned.position))
+        recordEventStreamExtent()
+    }
+
+    private func followEventStreamDocks() {
+        for paned in [eventStreamPaned, eventStreamSidePaned] {
+            paned.onNotifyMaxPosition { [weak self] _, _ in
+                Task { @MainActor in self?.dockPendingEventStream() }
+            }
+        }
+    }
+
+    private func followEventStreamPosition() {
+        let position = withObservationTracking {
+            LumaAppState.shared.eventStreamPosition
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followEventStreamPosition() }
+        }
+        if position == .window {
+            eventStreamPane.setCollapsed(false)
+        }
+        eventStreamPane.show(position: position)
+        applyEventStreamLayout()
     }
 
     private func applyEventStreamLayout() {
-        let host = eventStreamHost!
-        if eventStreamPaned.startChild == nil {
-            eventStreamPaned.startChild = WidgetRef(detailHost!)
+        moveEventStream(
+            to: EventStreamPlacement(position: LumaAppState.shared.eventStreamPosition, isCollapsed: eventStreamPane.collapsed))
+    }
+
+    private func moveEventStream(to placement: EventStreamPlacement) {
+        guard placement != eventStreamPlacement else { return }
+        recordEventStreamExtent()
+        detachEventStream()
+        eventStreamPlacement = placement
+        let state = engine?.projectUIState
+        switch placement {
+        case .collapsed:
+            eventStreamHost.append(child: eventStreamPane.widget)
+        case .bottom:
+            dockEventStream(in: eventStreamPaned, extent: Self.extent(state?.eventStreamBottomHeight, otherwise: 240))
+        case .right:
+            dockEventStream(in: eventStreamSidePaned, extent: Self.extent(state?.eventStreamRightWidth, otherwise: Int(EventStreamShape.rightDockMinimumWidth)))
+        case .window:
+            eventStreamWindow = EventStreamWindow(
+                showing: eventStreamPane.widget,
+                projectName: document.displayName,
+                width: Self.extent(state?.eventStreamWindowWidth, otherwise: 900),
+                height: Self.extent(state?.eventStreamWindowHeight, otherwise: 600)
+            ) { [weak self] in
+                self?.eventStreamWindowClosed()
+            }
         }
-        if host.firstChild == nil {
-            host.append(child: eventStreamPaned)
+    }
+
+    private func recordEventStreamExtent() {
+        guard let engine, pendingEventStreamDock == nil else { return }
+        switch eventStreamPlacement {
+        case .bottom:
+            engine.setEventStreamBottomHeight(Double(eventStreamPaned.height - eventStreamPaned.position))
+        case .right:
+            engine.setEventStreamRightWidth(Double(eventStreamSidePaned.width - eventStreamSidePaned.position))
+        case .window:
+            if let size = eventStreamWindow?.size {
+                engine.setEventStreamWindowSize(width: Double(size.width), height: Double(size.height))
+            }
+        case .collapsed, nil:
+            break
         }
-        let stream = eventStreamPane.widget
-        if eventStreamPane.collapsed {
-            if eventStreamPaned.endChild != nil {
-                eventStreamPaned.endChild = nil
-            }
-            if stream.parent == nil {
-                host.append(child: stream)
-            }
-        } else {
-            if stream.parent != nil {
-                host.remove(child: stream)
-            }
-            if eventStreamPaned.endChild == nil {
-                eventStreamPaned.endChild = WidgetRef(stream)
-            }
-            var totalHeight = Int(eventStreamPaned.height)
-            if totalHeight <= 0 {
-                totalHeight = LumaState.shared.windowHeight
-            }
-            let saved = LumaState.shared.eventStreamSashPosition
-            let defaultPosition = max(0, (totalHeight * 3) / 4)
-            eventStreamPaned.position = Int(saved ?? defaultPosition)
+    }
+
+    private func detachEventStream() {
+        pendingEventStreamDock = nil
+        switch eventStreamPlacement {
+        case .collapsed:
+            eventStreamHost.remove(child: eventStreamPane.widget)
+        case .bottom:
+            eventStreamPaned.endChild = nil
+        case .right:
+            eventStreamSidePaned.endChild = nil
+        case .window:
+            eventStreamWindow?.close()
+            eventStreamWindow = nil
+        case nil:
+            break
         }
+    }
+
+    private func dockEventStream(in paned: Paned, extent: Int) {
+        paned.endChild = WidgetRef(eventStreamPane.widget)
+        pendingEventStreamDock = (paned, extent)
+        dockPendingEventStream()
+    }
+
+    private func dockPendingEventStream() {
+        guard let (paned, extent) = pendingEventStreamDock else { return }
+        let length = paned.orientation == .vertical ? paned.height : paned.width
+        guard length > 0 else { return }
+        pendingEventStreamDock = nil
+        paned.position = length - extent
+    }
+
+    private static func extent(_ saved: Double?, otherwise fallback: Int) -> Int {
+        saved.flatMap { $0 > 0 ? Int($0) : nil } ?? fallback
+    }
+
+    private func eventStreamWindowClosed() {
+        recordEventStreamExtent()
+        eventStreamWindow = nil
+        LumaAppState.shared.dockEventStream()
     }
 
     func attach(engine: Engine) {
@@ -624,7 +708,7 @@ final class MainWindow: InstrumentUIHost {
         showPartnerContactQuestion(for: engine.storefront)
 
         eventStreamPane.setInitialCollapsed(engine.projectUIState.isEventStreamCollapsed)
-        applyEventStreamLayout()
+        followEventStreamPosition()
         engine.onSessionListChanged = { [weak self] change in self?.handleSessionListChange(change) }
         observeModuleAnalysis()
         observeLoadedPackages()

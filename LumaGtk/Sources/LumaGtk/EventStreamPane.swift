@@ -1,6 +1,7 @@
 import Adw
 import CGtk
 import Foundation
+import GLibObject
 import Gdk
 import Gtk
 import LumaCore
@@ -8,14 +9,15 @@ import Observation
 
 @MainActor
 final class EventStreamPane {
-    let widget: Box
+    let widget = Adw.BreakpointBin()
 
     private weak var engine: Engine?
+    private let column: Box
     private let toggleButton: Button
     private let collapseCaretButton: Button
     private let collapsedBar: Box
     private let statusLabel: Label
-    private let filterBar: Box
+    private let filterBar = Adw.WrapBox()
     private let headerSeparator: Separator
     private let sourceFilterButton: MenuButton
     private let processFilterButton: MenuButton
@@ -25,12 +27,14 @@ final class EventStreamPane {
     private let copyEventsButton: Button
     private let clearEventsButton: Button
     private let soundEventsToggle: CheckButton
+    private var positionChecks: [EventStreamPosition: CheckButton] = [:]
     private let liveIndicatorBox: Box
     private let liveDot: Label
     private let liveLabel: Label
     private let content: Paned
     private let scroll: ScrolledWindow
     private let listOverlay: Overlay
+    private let listBin = Adw.BreakpointBin()
     private let notShownLabel = Label(str: "")
     private let eventTable: ColumnView
     private let eventModel = StringList(strings: nil)
@@ -47,6 +51,9 @@ final class EventStreamPane {
     private var itemOwners: [UnsafeMutableRawPointer: [AnyObject]] = [:]
     private var builtOwners: [AnyObject] = []
     private var isDetailPlaced = false
+    private var dividerPositionToRestore: Int?
+    private var otherOrientationDividerPosition: Int?
+    private var columnsHiddenWhenNarrow: [ColumnViewColumn] = []
     private let emptyStateBox: Box
     private let emptyStateTitle: Label
     private let emptyStateSubtitle: Label
@@ -54,6 +61,7 @@ final class EventStreamPane {
 
     var onNavigateToHook: ((UUID, UUID, UUID) -> Void)?
     var onCollapsedChanged: ((Bool) -> Void)?
+    var onPositionChosen: ((EventStreamPosition) -> Void)?
 
     var collapsed: Bool { isCollapsed }
 
@@ -65,7 +73,8 @@ final class EventStreamPane {
     private var activityStrip: ShaderEffect?
     private var activityThemeToken: gulong = 0
     private let collapsedHeightRequest: Int = 36
-    private let expandedHeightRequest: Int = 320
+    private let expandedHeightRequest: Int = 160
+    private var minimumWidth: Int = 320
 
     private var displayedEvents: [RuntimeEvent] = []
     private var rows: [RuntimeEvent] = []
@@ -75,9 +84,10 @@ final class EventStreamPane {
     private var searchText: String = ""
 
     init() {
-        widget = Box(orientation: .vertical, spacing: 0)
-        widget.add(cssClass: "event-stream-pane")
-        widget.setSizeRequest(width: -1, height: 36)
+        column = Box(orientation: .vertical, spacing: 0)
+        column.add(cssClass: "event-stream-pane")
+        widget.set(child: WidgetRef(column))
+        widget.setSizeRequest(width: minimumWidth, height: collapsedHeightRequest)
 
         collapsedBar = Box(orientation: .horizontal, spacing: 8)
         collapsedBar.marginStart = 4
@@ -85,7 +95,7 @@ final class EventStreamPane {
         collapsedBar.marginTop = 4
         collapsedBar.marginBottom = 4
         collapsedBar.setSizeRequest(width: -1, height: 28)
-        widget.append(child: collapsedBar)
+        column.append(child: collapsedBar)
 
         toggleButton = Button()
         toggleButton.label = "▲  Show Event Stream"
@@ -98,32 +108,35 @@ final class EventStreamPane {
         statusLabel.hexpand = true
         collapsedBar.append(child: statusLabel)
 
-        filterBar = Box(orientation: .horizontal, spacing: 6)
+        filterBar.childSpacing = 6
+        filterBar.lineSpacing = 4
+        filterBar.justify = .spread
         filterBar.marginStart = 12
         filterBar.marginEnd = 12
         filterBar.marginTop = 4
         filterBar.marginBottom = 4
         filterBar.visible = false
-        widget.append(child: filterBar)
+        column.append(child: filterBar)
 
         sourceFilterButton = MenuButton()
         sourceFilterButton.label = "All Sources"
         sourceFilterButton.add(cssClass: "flat")
-        filterBar.append(child: sourceFilterButton)
+        let filters = Box(orientation: .horizontal, spacing: 6)
+        filters.append(child: sourceFilterButton)
+        filterBar.append(child: filters)
 
         processFilterButton = MenuButton()
         processFilterButton.label = "All Processes"
         processFilterButton.add(cssClass: "flat")
-        filterBar.append(child: processFilterButton)
+        filters.append(child: processFilterButton)
 
-        let spacer = Box(orientation: .horizontal, spacing: 0)
-        spacer.hexpand = true
-        filterBar.append(child: spacer)
+        let controls = Box(orientation: .horizontal, spacing: 6)
+        filterBar.append(child: controls)
 
         searchEntry = Entry()
         searchEntry.placeholderText = "Search\u{2026}"
         searchEntry.setSizeRequest(width: 200, height: -1)
-        filterBar.append(child: searchEntry)
+        controls.append(child: searchEntry)
 
         liveIndicatorBox = Box(orientation: .horizontal, spacing: 6)
         liveIndicatorBox.valign = .center
@@ -135,12 +148,12 @@ final class EventStreamPane {
         liveLabel.add(cssClass: "caption")
         liveIndicatorBox.append(child: liveDot)
         liveIndicatorBox.append(child: liveLabel)
-        filterBar.append(child: liveIndicatorBox)
+        controls.append(child: liveIndicatorBox)
 
         pauseButton = ToggleButton()
         pauseButton.label = "Pause"
         pauseButton.add(cssClass: "flat")
-        filterBar.append(child: pauseButton)
+        controls.append(child: pauseButton)
 
         copyEventsButton = Button(label: "Copy Events")
         copyEventsButton.add(cssClass: "flat")
@@ -173,13 +186,13 @@ final class EventStreamPane {
         overflowMenuButton.add(cssClass: "flat")
         overflowMenuButton.tooltipText = "More actions"
         overflowMenuButton.set(popover: overflowPopover)
-        filterBar.append(child: overflowMenuButton)
+        controls.append(child: overflowMenuButton)
 
         collapseCaretButton = Button()
         collapseCaretButton.set(iconName: "go-down-symbolic")
         collapseCaretButton.add(cssClass: "flat")
         collapseCaretButton.tooltipText = "Hide the event stream"
-        filterBar.append(child: collapseCaretButton)
+        controls.append(child: collapseCaretButton)
 
         eventSelection = MultiSelection(model: eventModel)
         eventTable = ColumnView(model: eventSelection)
@@ -219,20 +232,20 @@ final class EventStreamPane {
 
         headerSeparator = Separator(orientation: .horizontal)
         headerSeparator.visible = false
-        widget.append(child: headerSeparator)
+        column.append(child: headerSeparator)
 
         let strip = ShaderEffect(fragmentSource: ShaderEffects.eventField, pacing: .slowerWhenSettled)
         activityStrip = strip
         strip.widget.hexpand = true
         strip.widget.setSizeRequest(width: -1, height: 3)
-        widget.append(child: strip.widget)
+        column.append(child: strip.widget)
 
         notShownLabel.add(cssClass: "dim-label")
         notShownLabel.add(cssClass: "caption")
         notShownLabel.halign = .start
         notShownLabel.marginStart = 8
         notShownLabel.visible = false
-        widget.append(child: notShownLabel)
+        column.append(child: notShownLabel)
 
         listOverlay = Overlay()
         listOverlay.hexpand = true
@@ -276,7 +289,9 @@ final class EventStreamPane {
         detailPane.visible = false
 
         content = Paned(orientation: .horizontal)
-        content.startChild = WidgetRef(listOverlay)
+        listBin.set(child: WidgetRef(listOverlay))
+        listBin.setSizeRequest(width: Self.minimumListWidth, height: Self.minimumListHeight)
+        content.startChild = WidgetRef(listBin)
         content.endChild = WidgetRef(detailPane)
         content.resizeStartChild = true
         content.resizeEndChild = true
@@ -284,7 +299,7 @@ final class EventStreamPane {
         content.shrinkEndChild = false
         content.vexpand = true
         content.visible = false
-        widget.append(child: content)
+        column.append(child: content)
 
         toggleButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated {
@@ -356,6 +371,10 @@ final class EventStreamPane {
             }
         }
 
+        overflowBox.append(child: Separator(orientation: .horizontal))
+        appendPositionChoices(to: overflowBox)
+        adaptToShape()
+
         rebuildSourceFilterMenu()
         rebuildProcessFilterMenu()
 
@@ -371,6 +390,87 @@ final class EventStreamPane {
 
     deinit {
         ThemeWatcher.unsubscribe(handlerID: activityThemeToken)
+    }
+
+    private func appendPositionChoices(to box: Box) {
+        let heading = Label(str: "Position")
+        heading.add(cssClass: "dim-label")
+        heading.add(cssClass: "caption")
+        heading.halign = .start
+        heading.marginStart = 6
+        heading.marginTop = 4
+        box.append(child: heading)
+
+        var group: CheckButton?
+        for position in EventStreamPosition.allCases {
+            let check = CheckButton(label: position.menuTitle)
+            check.add(cssClass: "flat")
+            if let group {
+                check.set(group: CheckButtonRef(group))
+            }
+            group = group ?? check
+            check.onToggled { [weak self] button in
+                MainActor.assumeIsolated {
+                    guard let self, button.active else { return }
+                    self.overflowMenuButton.popdown()
+                    self.onPositionChosen?(position)
+                }
+            }
+            positionChecks[position] = check
+            box.append(child: check)
+        }
+    }
+
+    private func adaptToShape() {
+        let stacked = Adw.Breakpoint(condition: Self.stackedCondition)
+        stackDetail(when: stacked)
+
+        let narrow = Adw.Breakpoint(condition: Self.narrowCondition)
+        stackDetail(when: narrow)
+        narrow.addSetter(object: liveIndicatorBox, property: "visible", value: GLibObject.Value(false))
+        narrow.addSetter(object: searchEntry, property: "width-request", value: GLibObject.Value(Self.narrowSearchWidth))
+
+        widget.add(breakpoint: stacked)
+        widget.add(breakpoint: narrow)
+
+        let cramped = Adw.Breakpoint(condition: Self.narrowCondition)
+        for column in columnsHiddenWhenNarrow {
+            cramped.addSetter(object: column, property: "visible", value: GLibObject.Value(false))
+        }
+        listBin.add(breakpoint: cramped)
+
+        content.onNotifyOrientation { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.swapDividerPositions() }
+        }
+    }
+
+    private static let narrowSearchWidth = 80
+    private static let minimumListWidth = 200
+    private static let minimumListHeight = 80
+
+    private static var stackedCondition: Adw.BreakpointCondition {
+        let ratio = Int(EventStreamShape.stackedAspectRatio * 100)
+        return Adw.BreakpointCondition.parse(
+            str: "max-width: \(Int(EventStreamShape.sideBySideWidth) - 1)px or max-aspect-ratio: \(ratio)/100")
+    }
+
+    private static var narrowCondition: Adw.BreakpointCondition {
+        Adw.BreakpointCondition.parse(str: "max-width: \(Int(EventStreamShape.comfortableListWidth) - 1)px")
+    }
+
+    private func stackDetail(when breakpoint: Adw.Breakpoint) {
+        let vertical = GLibObject.Value()
+        _ = vertical.init_(gType: gtk_orientation_get_type())
+        vertical.setEnum(vEnum: Int(GTK_ORIENTATION_VERTICAL.rawValue))
+        breakpoint.addSetter(object: content, property: "orientation", value: vertical)
+    }
+
+    private func swapDividerPositions() {
+        let previous = isDetailPlaced ? content.position : dividerPositionToRestore
+        dividerPositionToRestore = otherOrientationDividerPosition
+        otherOrientationDividerPosition = previous
+        isDetailPlaced = false
+        Task { @MainActor [weak self] in self?.placeDetail() }
     }
 
     private func applyStripAppearance(_ strip: ShaderEffect) {
@@ -418,6 +518,26 @@ final class EventStreamPane {
         updatePendingPill()
     }
 
+    func setCollapsed(_ value: Bool) {
+        guard isCollapsed != value else { return }
+        toggleCollapsed()
+    }
+
+    func show(position: EventStreamPosition) {
+        positionChecks[position]!.active = true
+        collapseCaretButton.visible = position != .window
+        for other in EventStreamPosition.allCases {
+            column.remove(cssClass: Self.positionClass(other))
+        }
+        column.add(cssClass: Self.positionClass(position))
+        minimumWidth = position == .right ? Int(EventStreamShape.rightDockMinimumWidth) : 320
+        requestSize()
+    }
+
+    private static func positionClass(_ position: EventStreamPosition) -> String {
+        "at-\(position.rawValue)"
+    }
+
     private func setPaused(_ paused: Bool) {
         guard isPaused != paused else { return }
         isPaused = paused
@@ -460,20 +580,21 @@ final class EventStreamPane {
     }
 
     private func applyCollapsedState() {
-        widget.setSizeRequest(
-            width: -1,
-            height: isCollapsed ? collapsedHeightRequest : -1
-        )
+        requestSize()
         collapsedBar.visible = isCollapsed
         filterBar.visible = !isCollapsed
         headerSeparator.visible = !isCollapsed
         content.visible = !isCollapsed
         showNotShown()
         if isCollapsed {
-            widget.remove(cssClass: "is-expanded")
+            column.remove(cssClass: "is-expanded")
         } else {
-            widget.add(cssClass: "is-expanded")
+            column.add(cssClass: "is-expanded")
         }
+    }
+
+    private func requestSize() {
+        widget.setSizeRequest(width: minimumWidth, height: isCollapsed ? collapsedHeightRequest : expandedHeightRequest)
     }
 
     private func handleEventsAppended(_ newEvents: ArraySlice<RuntimeEvent>) {
@@ -664,13 +785,13 @@ final class EventStreamPane {
         if isCollapsed {
             if pendingNewEvents > 0 {
                 toggleButton.label = "▲  Show Event Stream (\(pendingNewEvents) new)"
-                widget.add(cssClass: "has-pending-events")
+                column.add(cssClass: "has-pending-events")
             } else {
                 toggleButton.label = "▲  Show Event Stream"
-                widget.remove(cssClass: "has-pending-events")
+                column.remove(cssClass: "has-pending-events")
             }
         } else {
-            widget.remove(cssClass: "has-pending-events")
+            column.remove(cssClass: "has-pending-events")
         }
         updateLiveIndicator()
     }
@@ -801,12 +922,12 @@ final class EventStreamPane {
             guard let self else { return }
             LabelRef(raw: cell.ptr).setText(str: self.summary(at: position).time)
         }
-        addColumn("\u{0394}", width: Self.width(of: Self.makeDimText("+99.9 s")), cell: { Self.makeDelta() }) {
+        let delta = addColumn("\u{0394}", width: Self.width(of: Self.makeDimText("+99.9 s")), cell: { Self.makeDelta() }) {
             [weak self] cell, position in
             guard let self else { return }
             LabelRef(raw: cell.ptr).setText(str: self.delta(at: position) ?? "")
         }
-        addColumn("Process", width: Self.width(of: Self.makeProcessCell(name: "process", pid: "1234567")), cell: {
+        let process = addColumn("Process", width: Self.width(of: Self.makeProcessCell(name: "process", pid: "1234567")), cell: {
             Self.makeProcessCell(name: "", pid: "")
         }) { [weak self] cell, position in
             guard let self else { return }
@@ -815,7 +936,7 @@ final class EventStreamPane {
             name.setText(str: summary.process ?? "")
             LabelRef(raw: name.nextSibling!.ptr).setText(str: summary.pid.map(String.init) ?? "")
         }
-        addColumn("Source", width: Self.width(of: Self.makeSourceBadge()), cell: { Self.makeSourceCell() }) {
+        let source = addColumn("Source", width: Self.width(of: Self.makeSourceBadge()), cell: { Self.makeSourceCell() }) {
             [weak self] cell, position in
             guard let self else { return }
             Self.show(self.summary(at: position), inSourceBadge: LabelRef(raw: cell.firstChild!.ptr))
@@ -824,18 +945,21 @@ final class EventStreamPane {
             guard let self else { return }
             Self.show(self.rows[position], self.summary(at: position), inSummaryCell: cell)
         }
-        addColumn("Size", width: Self.width(of: Self.makeNumber("000000")), cell: { Self.makeNumber("") }) { [weak self] cell, position in
+        let size = addColumn("Size", width: Self.width(of: Self.makeNumber("000000")), cell: { Self.makeNumber("") }) {
+            [weak self] cell, position in
             guard let self else { return }
             LabelRef(raw: cell.ptr).setText(str: self.summary(at: position).size.map(String.init) ?? "")
         }
+        columnsHiddenWhenNarrow = [delta, process, source, size]
     }
 
+    @discardableResult
     private func addColumn(
         _ title: String,
         width: Int?,
         cell makeCell: @escaping () -> Widget,
         show: @escaping (WidgetRef, Int) -> Void
-    ) {
+    ) -> ColumnViewColumn {
         let factory = SignalListItemFactory()
         factory.onSetup { [weak self] _, object in
             MainActor.assumeIsolated {
@@ -860,6 +984,7 @@ final class EventStreamPane {
             column.expand = true
         }
         eventTable.append(column: column)
+        return column
     }
 
     private static let cellPadding = 16
@@ -1220,9 +1345,17 @@ final class EventStreamPane {
     }
 
     private func placeDetail() {
-        guard !isDetailPlaced, content.width > 0 else { return }
+        guard !isDetailPlaced, detailPane.visible, content.width > 0 else { return }
         isDetailPlaced = true
-        content.position = content.width * 2 / 3
+        content.position = dividerPositionToRestore ?? defaultDividerPosition
+        dividerPositionToRestore = nil
+    }
+
+    private var defaultDividerPosition: Int {
+        if content.orientation == .horizontal {
+            return content.width - max(content.width / 3, Int(EventStreamShape.detailWidth))
+        }
+        return content.height / 2
     }
 
     private func showDetailSummary() {

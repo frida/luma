@@ -43,6 +43,9 @@ enum StyleSheet {
     .event-stream-pane.is-expanded {
         background-color: @theme_base_color;
     }
+    .event-stream-pane.at-right.is-expanded, .event-stream-pane.at-window {
+        border-top: none;
+    }
     .luma-live-dot {
         color: \(successColor);
     }

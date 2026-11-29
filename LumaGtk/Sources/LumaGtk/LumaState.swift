@@ -25,11 +25,6 @@ final class LumaState {
         set { stored.collaborationSashPosition = newValue; persist() }
     }
 
-    var eventStreamSashPosition: Int? {
-        get { stored.eventStreamSashPosition }
-        set { stored.eventStreamSashPosition = newValue; persist() }
-    }
-
     func saveWindowGeometry(width: Int, height: Int, maximized: Bool) {
         stored.windowWidth = width
         stored.windowHeight = height
@@ -37,11 +32,8 @@ final class LumaState {
         persist()
     }
 
-    func saveSashes(collaboration: Int, eventStream: Int? = nil) {
+    func saveSashes(collaboration: Int) {
         stored.collaborationSashPosition = collaboration
-        if let eventStream {
-            stored.eventStreamSashPosition = eventStream
-        }
         persist()
     }
 
@@ -50,7 +42,6 @@ final class LumaState {
         var windowHeight: Int?
         var windowMaximized: Bool?
         var collaborationSashPosition: Int?
-        var eventStreamSashPosition: Int?
     }
 
     private var stored: Stored
