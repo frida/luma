@@ -47,13 +47,14 @@ public final class PatternDecoder {
         typeName: String,
         data: Data,
         address: UInt64,
+        offset: Int = 0,
         platform: String? = nil,
         arch: String? = nil,
         inputs: [String: PatternInputValue] = [:]
     ) async throws -> DecodedPattern {
         try await Self.decode(
-            source.workspacePath, in: projectRoot, typeName: typeName, data: Array(data), address: address, platform: platform,
-            arch: arch, defines: defines, inputs: inputs, using: compiler)
+            source.workspacePath, in: projectRoot, typeName: typeName, data: Array(data), address: address, offset: offset,
+            platform: platform, arch: arch, defines: defines, inputs: inputs, using: compiler)
     }
 
     public func decode(
@@ -67,8 +68,8 @@ public final class PatternDecoder {
     ) async throws -> DecodedPattern {
         try await Self.withDraft(text, in: draftDirectory, of: projectRoot) { [projectRoot, defines, compiler] entrypoint in
             try await Self.decode(
-                entrypoint, in: projectRoot, typeName: typeName, data: Array(data), address: address, platform: platform, arch: arch,
-                defines: defines, inputs: inputs, using: compiler)
+                entrypoint, in: projectRoot, typeName: typeName, data: Array(data), address: address, offset: 0, platform: platform,
+                arch: arch, defines: defines, inputs: inputs, using: compiler)
         }
     }
 
@@ -78,6 +79,7 @@ public final class PatternDecoder {
         typeName: String,
         data: [UInt8],
         address: UInt64,
+        offset: Int,
         platform: String?,
         arch: String?,
         defines: [String: String],
@@ -86,7 +88,8 @@ public final class PatternDecoder {
     ) async throws -> DecodedPattern {
         let module = try await compile(entrypoint, in: projectRoot, platform: platform, arch: arch, defines: defines, using: compiler)
         let value = try await module.decode(
-            typeName: typeName, data: data, address: address, inputs: inputs.isEmpty ? nil : inputs.mapValues(\.rawValue))
+            typeName: typeName, data: data, address: address, offset: UInt64(offset),
+            inputs: inputs.isEmpty ? nil : inputs.mapValues(\.rawValue))
         return DecodedPattern(value: value)
     }
 
@@ -101,12 +104,13 @@ public final class PatternDecoder {
         typeName: String,
         data: Data,
         address: UInt64,
+        offset: Int = 0,
         platform: String? = nil,
         arch: String? = nil
     ) async throws -> String {
         try await Self.callFunction(
             pattern: nodeID, function: function, of: source.workspacePath, in: projectRoot, typeName: typeName, data: Array(data),
-            address: address, platform: platform, arch: arch, defines: defines, using: compiler)
+            address: address, offset: offset, platform: platform, arch: arch, defines: defines, using: compiler)
     }
 
     public func callFunction(
@@ -122,7 +126,7 @@ public final class PatternDecoder {
         try await Self.withDraft(text, in: draftDirectory, of: projectRoot) { [projectRoot, defines, compiler] entrypoint in
             try await Self.callFunction(
                 pattern: nodeID, function: function, of: entrypoint, in: projectRoot, typeName: typeName, data: Array(data),
-                address: address, platform: platform, arch: arch, defines: defines, using: compiler)
+                address: address, offset: 0, platform: platform, arch: arch, defines: defines, using: compiler)
         }
     }
 
@@ -134,13 +138,15 @@ public final class PatternDecoder {
         typeName: String,
         data: [UInt8],
         address: UInt64,
+        offset: Int,
         platform: String?,
         arch: String?,
         defines: [String: String],
         using compiler: PatternCompiler
     ) async throws -> String {
         let module = try await compile(entrypoint, in: projectRoot, platform: platform, arch: arch, defines: defines, using: compiler)
-        return try await module.callFunction(pattern: nodeID, function: function, typeName: typeName, data: data, address: address)
+        return try await module.callFunction(
+            pattern: nodeID, function: function, typeName: typeName, data: data, address: address, offset: UInt64(offset))
     }
 
     private nonisolated static func compile(

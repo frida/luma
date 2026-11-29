@@ -75,8 +75,8 @@ extension Engine {
     ) async throws -> DecodedPattern {
         let target = patternTarget(forSession: sessionID)
         return try await patternDecoder.decode(
-            try source(of: placement), typeName: placement.typeName, data: Self.bytes(of: data, at: placement),
-            address: baseAddress &+ UInt64(placement.offset), platform: target?.platform, arch: target?.arch)
+            try source(of: placement), typeName: placement.typeName, data: data, address: baseAddress, offset: placement.offset,
+            platform: target?.platform, arch: target?.arch)
     }
 
     public func call(
@@ -85,9 +85,8 @@ extension Engine {
     ) async throws -> String {
         let target = patternTarget(forSession: sessionID)
         return try await patternDecoder.callFunction(
-            pattern: nodeID, function: function, of: try source(of: placement), typeName: placement.typeName,
-            data: Self.bytes(of: data, at: placement), address: baseAddress &+ UInt64(placement.offset), platform: target?.platform,
-            arch: target?.arch)
+            pattern: nodeID, function: function, of: try source(of: placement), typeName: placement.typeName, data: data,
+            address: baseAddress, offset: placement.offset, platform: target?.platform, arch: target?.arch)
     }
 
     func framingModule(for frames: PatternPlacement, forSession sessionID: UUID) async -> PatternModule? {
@@ -105,10 +104,6 @@ extension Engine {
             throw PatternMemoryError.patternMissing
         }
         return source
-    }
-
-    private static func bytes(of data: Data, at placement: PatternPlacement) -> Data {
-        data.suffix(from: data.startIndex + min(placement.offset, data.count))
     }
 }
 
