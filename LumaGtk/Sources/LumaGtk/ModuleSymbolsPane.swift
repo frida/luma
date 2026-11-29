@@ -99,10 +99,6 @@ final class ModuleSymbolsPane {
         symbolFactory = SignalListItemFactory()
         symbolList = ListView(model: symbolSelection, factory: symbolFactory)
 
-        // gtk_no_selection_new / gtk_list_view_new take the model (transfer
-        // full) without the binding adding a ref, so balance the ref we keep.
-        _ = g_object_ref(symbolModel.ptr)
-        _ = g_object_ref(symbolSelection.ptr)
         symbolList.add(cssClass: "boxed-list")
 
         symbolScroll = ScrolledWindow()

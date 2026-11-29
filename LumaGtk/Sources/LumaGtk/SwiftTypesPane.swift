@@ -104,8 +104,6 @@ final class SwiftTypesPane {
         let selection = NoSelection(model: rowModel)
         let factory = SignalListItemFactory()
         let listView = ListView(model: selection, factory: factory)
-        _ = g_object_ref(rowModel.ptr)
-        _ = g_object_ref(selection.ptr)
         listView.singleClickActivate = true
         listView.add(cssClass: "navigation-sidebar")
         listView.onActivate { [weak self] _, position in

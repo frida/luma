@@ -199,8 +199,6 @@ final class EventStreamPane {
 
         eventSelection = MultiSelection(model: eventModel)
         eventTable = ColumnView(model: eventSelection)
-        _ = g_object_ref(eventModel.ptr)
-        _ = g_object_ref(eventSelection.ptr)
         eventTable.add(cssClass: "data-table")
         eventTable.reorderable = false
 
@@ -274,8 +272,6 @@ final class EventStreamPane {
 
         let detailFactory = SignalListItemFactory()
         detailList = ListView(model: NoSelection(model: detailModel), factory: detailFactory)
-        _ = g_object_ref(detailModel.ptr)
-        _ = g_object_ref(detailFactory.ptr)
         detailList.add(cssClass: "luma-event-detail")
         detailList.showSeparators = true
         detailList.vscrollPolicy = .natural
@@ -992,7 +988,6 @@ final class EventStreamPane {
             }
         }
         let column = ColumnViewColumn(title: title, factory: factory)
-        _ = g_object_ref(factory.ptr)
         column.resizable = true
         if let width {
             column.fixedWidth = width + Self.cellPadding

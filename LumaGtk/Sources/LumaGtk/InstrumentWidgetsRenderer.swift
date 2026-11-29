@@ -1067,8 +1067,6 @@ private final class WidgetRowList<Presenter: WidgetRowPresenter> {
         let factory = SignalListItemFactory()
         list = Gtk.ListView(model: selection, factory: factory)
         list.add(cssClass: "luma-widget-rows")
-        _ = g_object_ref(model.ptr)
-        _ = g_object_ref(selection.ptr)
 
         scroller = ScrolledWindow()
         scroller.add(cssClass: "luma-widget-rows")
