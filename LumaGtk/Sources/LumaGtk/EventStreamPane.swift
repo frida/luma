@@ -111,7 +111,8 @@ final class EventStreamPane {
 
         filterBar.childSpacing = 6
         filterBar.lineSpacing = 4
-        filterBar.justify = .spread
+        filterBar.justify = .fill
+        filterBar.justifyLastLine = true
         filterBar.marginStart = 12
         filterBar.marginEnd = 12
         filterBar.marginTop = 4
@@ -132,6 +133,7 @@ final class EventStreamPane {
         filters.append(child: processFilterButton)
 
         let controls = Box(orientation: .horizontal, spacing: 6)
+        controls.halign = .end
         filterBar.append(child: controls)
 
         searchEntry = Entry()
