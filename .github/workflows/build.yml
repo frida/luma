@@ -1176,7 +1176,7 @@ jobs:
   appimage:
     runs-on: ubuntu-latest
     container: ghcr.io/pkgforge-dev/archlinux:latest
-    needs: [version, ubuntu]
+    needs: [version, arch]
     env:
       LUMA_VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -1184,7 +1184,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: luma-${{ env.LUMA_VERSION }}-ubuntu-26.04-x86_64.deb
+          name: luma-${{ env.LUMA_VERSION }}-arch-x86_64.pkg.tar.zst
 
       - name: Prepare container
         uses: pkgforge-dev/anylinux-setup-action@v6
