@@ -92,6 +92,8 @@ final class MainWindow: InstrumentUIHost {
     private var sessionDetailViews: [UUID: SessionDetailView] = [:]
 
     private var sessions: [LumaCore.ProcessSession] = []
+    private var revealsAddedSessions = false
+    private let sidebarViewport = Viewport(hadjustment: nil as Adjustment?, vadjustment: nil)
     private var installedPackages: [LumaCore.InstalledPackage] = []
     private var instrumentsBySession: [UUID: [LumaCore.InstrumentInstance]] = [:]
     private var insightsBySession: [UUID: [LumaCore.AddressInsight]] = [:]
@@ -673,6 +675,7 @@ final class MainWindow: InstrumentUIHost {
             }
         }
         engine.populateSessionList()
+        revealsAddedSessions = true
         renderPackages(engine.installedPackages)
         let initialMissions = (try? engine.store.fetchMissions()) ?? []
         renderMissions(initialMissions)
@@ -960,7 +963,8 @@ final class MainWindow: InstrumentUIHost {
         let scroll = ScrolledWindow()
         scroll.hexpand = true
         scroll.vexpand = true
-        scroll.set(child: column)
+        sidebarViewport.set(child: column)
+        scroll.set(child: sidebarViewport)
         return scroll
     }
 
@@ -3063,11 +3067,22 @@ final class MainWindow: InstrumentUIHost {
     private func handleSessionListChange(_ change: LumaCore.SessionListChange) {
         switch change {
         case .sessionAdded(let session):
-            sessions.insert(session, at: 0)
-            insertSessionRows(session, at: 0)
+            let index = sessions.sidebarIndex(for: session)
+            sessions.insert(session, at: index)
+            insertSessionRows(session, at: index)
+            if revealsAddedSessions, engine?.sidebarExpansion(of: .sessions) == .expanded,
+                let row = sessionsList.getRowAt(index: rowPosition(ofSessionAt: index))
+            {
+                sidebarViewport.scrollTo(descendant: row)
+            }
         case .sessionUpdated(let session):
             if let i = sessions.firstIndex(where: { $0.id == session.id }) {
-                sessions[i] = session
+                sessions.remove(at: i)
+                let index = sessions.sidebarIndex(for: session)
+                sessions.insert(session, at: index)
+                if index != i {
+                    moveSessionRows(session.id, to: index)
+                }
             }
             sessionNameLabels[session.id]?.label = session.processName
             sessionDeviceLabels[session.id]?.label = deviceSubtitle(for: session)
@@ -3199,10 +3214,7 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func insertSessionRows(_ session: LumaCore.ProcessSession, at sessionIndex: Int) {
-        var pos = 0
-        for i in 0..<sessionIndex {
-            pos += rowCount(forSessionID: sessions[i].id)
-        }
+        let pos = rowPosition(ofSessionAt: sessionIndex)
 
         let headerRow = ListBoxRow()
         let headerBox = Box(orientation: .horizontal, spacing: 0)
@@ -3337,6 +3349,31 @@ final class MainWindow: InstrumentUIHost {
     private func applySessionExpansionVisibility(row: ListBoxRow, sessionID: UUID) {
         let expansion = engine?.sidebarExpansion(forSessionID: sessionID) ?? .expanded
         row.visible = expansion == .expanded
+    }
+
+    private func moveSessionRows(_ sessionID: UUID, to sessionIndex: Int) {
+        let wasGuarded = isReconcilingSidebar
+        isReconcilingSidebar = true
+        let indices = sessionsRowKinds.indices.filter { sessionsRowKinds[$0].sessionID == sessionID }
+        let kinds = indices.map { sessionsRowKinds[$0] }
+        let rows = indices.map { ListBoxRow(retaining: sessionsList.getRowAt(index: $0).list_box_row_ptr) }
+        for row in rows {
+            sessionsList.remove(child: row)
+        }
+        sessionsRowKinds.removeAll { $0.sessionID == sessionID }
+        let pos = rowPosition(ofSessionAt: sessionIndex)
+        for (offset, row) in rows.enumerated() {
+            sessionsList.insert(child: row, position: pos + offset)
+        }
+        sessionsRowKinds.insert(contentsOf: kinds, at: pos)
+        if !wasGuarded {
+            isReconcilingSidebar = false
+        }
+        selectCurrentSessionsRow()
+    }
+
+    private func rowPosition(ofSessionAt sessionIndex: Int) -> Int {
+        sessions[..<sessionIndex].reduce(0) { $0 + rowCount(forSessionID: $1.id) }
     }
 
     private func removeSessionRows(_ sessionID: UUID) {
