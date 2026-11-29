@@ -7,20 +7,20 @@ License:        MIT
 URL:            https://luma.frida.re/
 
 BuildArch:      x86_64
-AutoReq:        no
-AutoProv:       no
 
-Requires:       libadwaita
-Requires:       libepoxy
-Requires:       libzip
-Requires:       libnice
-Requires:       gtksourceview5
-Requires:       librsvg2
-Requires:       swift-lang
+%global bundled_libs %(cd %{_sourcedir}/stage/usr/lib/luma && ls *.so | paste -sd '|')
+%global __provides_exclude_from ^/usr/lib/luma/
+%global __requires_exclude ^(%{bundled_libs})
+
+Requires:       glib-networking
+Requires:       hicolor-icon-theme
+Requires:       qemu-img
 Requires:       qemu-system-aarch64-core
 Requires:       qemu-system-arm-core
 Requires:       qemu-system-x86-core
-Requires:       qemu-img
+Suggests:       alsa-lib
+Suggests:       pipewire-jack-audio-connection-kit-libs
+Suggests:       pulseaudio-libs
 
 %description
 Luma is a native app for interactive dynamic instrumentation,
