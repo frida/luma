@@ -60,7 +60,7 @@ public final class EventLog {
         guard let traffic = event.traffic, let data = event.data, data.count == traffic.length,
             let later = transfers.transfers(after: event)
         else { return [] }
-        let frameStarts = Set(event.placements.map { traffic.position + $0.offset })
+        let frameStarts = frameStarts(placedIn: event)
         var bytes: [UInt8] = []
         var frameStart: Int?
         var expectedPosition = traffic.position + traffic.length
@@ -76,6 +76,29 @@ public final class EventLog {
             expectedPosition += pieceTraffic.length
         }
         return bytes
+    }
+
+    public func mayContinueFrames(placedIn event: RuntimeEvent) -> Bool {
+        guard !event.placements.isEmpty, let traffic = event.traffic, let latest = transfers.latest(in: traffic.direction) else {
+            return false
+        }
+        let last = events[transfers.offset(of: latest)]
+        guard last.id != event.id else { return true }
+        guard let lastTraffic = last.traffic, let continuation = lastTraffic.continuation else { return false }
+        return continuation.length == lastTraffic.length && frameStarts(placedIn: event).contains(continuation.frameStart)
+    }
+
+    public func continuesFrames(placedIn event: RuntimeEvent, in arrivals: ArraySlice<RuntimeEvent>) -> Bool {
+        let direction = event.traffic!.direction
+        let frameStarts = frameStarts(placedIn: event)
+        return arrivals.contains { arrival in
+            guard let traffic = arrival.traffic, let continuation = traffic.continuation else { return false }
+            return traffic.direction == direction && frameStarts.contains(continuation.frameStart)
+        }
+    }
+
+    private func frameStarts(placedIn event: RuntimeEvent) -> Set<Int> {
+        Set(event.placements.map { event.traffic!.position + $0.offset })
     }
 
     public func continuation(of event: RuntimeEvent) -> FrameContinuation? {
@@ -245,6 +268,10 @@ private struct TransferIndex {
         let slot = transfers.partitioningIndex { $0.index >= event.index }
         guard slot < transfers.endIndex, transfers[slot].index == event.index else { return nil }
         return transfers[(slot + 1)...]
+    }
+
+    func latest(in direction: RuntimeEvent.Traffic.Direction) -> Transfer? {
+        directions[direction]?.last
     }
 
     func transfer(holding position: Int, in direction: RuntimeEvent.Traffic.Direction) -> Transfer? {

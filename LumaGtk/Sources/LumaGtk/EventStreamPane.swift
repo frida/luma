@@ -50,6 +50,7 @@ final class EventStreamPane {
     private var detailEvents: [RuntimeEvent] = []
     private var itemOwners: [UnsafeMutableRawPointer: [AnyObject]] = [:]
     private var builtOwners: [AnyObject] = []
+    private var awaitingContinuation: [UnsafeMutableRawPointer: (event: RuntimeEvent, decode: PatternDecodeView)] = [:]
     private var isDetailPlaced = false
     private var dividerPositionToRestore: Int?
     private var otherOrientationDividerPosition: Int?
@@ -600,6 +601,7 @@ final class EventStreamPane {
     private func handleEventsAppended(_ newEvents: ArraySlice<RuntimeEvent>) {
         guard let engine else { return }
         reportActivity(totalReceived: engine.eventLog.totalReceived)
+        continueDetail(with: newEvents)
 
         if isCollapsed || isPaused {
             pendingNewEvents += newEvents.count
@@ -629,6 +631,18 @@ final class EventStreamPane {
         }
         updateBar()
         updatePendingPill()
+    }
+
+    private func continueDetail(with arrivals: ArraySlice<RuntimeEvent>) {
+        let log = engine!.eventLog
+        for (item, awaiting) in awaitingContinuation {
+            if log.continuesFrames(placedIn: awaiting.event, in: arrivals) {
+                awaiting.decode.setContinuedBy(Data(log.bytesContinuingFrames(placedIn: awaiting.event)))
+            }
+            if !log.mayContinueFrames(placedIn: awaiting.event) {
+                awaitingContinuation[item] = nil
+            }
+        }
     }
 
     private var trimmedSearch: String {
@@ -1416,6 +1430,7 @@ final class EventStreamPane {
                 let item = ListItemRef(raw: object.ptr)
                 self?.clearChildren(of: BoxRef(raw: item.child!.ptr))
                 self?.itemOwners[item.ptr] = nil
+                self?.awaitingContinuation[item.ptr] = nil
             }
         }
     }
@@ -1426,11 +1441,11 @@ final class EventStreamPane {
             cell.append(child: makeItemHeader(for: event))
         }
         if event.traffic != nil {
-            appendTrafficBody(of: event, to: cell)
+            appendTrafficBody(of: event, to: cell, of: item)
         } else {
             cell.append(child: makePayload(for: event))
-            if let dataView = makeDataView(for: event) {
-                cell.append(child: dataView)
+            if let decode = makeDecodeView(for: event) {
+                cell.append(child: decode.widget)
             }
         }
         itemOwners[item.ptr] = builtOwners
@@ -1454,14 +1469,17 @@ final class EventStreamPane {
         return header
     }
 
-    private func appendTrafficBody(of event: RuntimeEvent, to cell: BoxRef) {
+    private func appendTrafficBody(of event: RuntimeEvent, to cell: BoxRef, of item: ListItemRef) {
         if let details = event.trafficDetails {
             cell.append(child: makeExpandablePayload(for: event) ?? makeTextPayload(details.summaryText))
         }
         if event.placements.isEmpty, event.traffic?.continuation == nil, let text = event.trafficText {
             cell.append(child: makeTextPayload(text))
-        } else if let dataView = makeDataView(for: event) {
-            cell.append(child: dataView)
+        } else if let decode = makeDecodeView(for: event) {
+            cell.append(child: decode.widget)
+            if engine!.eventLog.mayContinueFrames(placedIn: event) {
+                awaitingContinuation[item.ptr] = (event, decode)
+            }
         }
     }
 
@@ -1687,7 +1705,7 @@ final class EventStreamPane {
         return label
     }
 
-    private func makeDataView(for event: RuntimeEvent) -> Widget? {
+    private func makeDecodeView(for event: RuntimeEvent) -> PatternDecodeView? {
         guard let engine, let data = event.data, !data.isEmpty else { return nil }
         let eventID = event.id
         let decode = PatternDecodeView(
@@ -1700,7 +1718,7 @@ final class EventStreamPane {
             engine?.setPlacements(placements, at: nil, in: .event(eventID))
         }
         builtOwners.append(decode)
-        return decode.widget
+        return decode
     }
 
     private func reveal(eventWithID id: RuntimeEvent.ID) {

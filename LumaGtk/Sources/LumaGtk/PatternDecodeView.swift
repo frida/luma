@@ -38,7 +38,7 @@ final class PatternDecodeView {
     private let problemLabel: Label
 
     private var data: Data
-    private let continuedBy: Data
+    private var continuedBy: Data
     private let continuation: FrameContinuation?
     private let onOpenEvent: (RuntimeEvent.ID) -> Void
     private var baseAddress: UInt64?
@@ -208,6 +208,11 @@ final class PatternDecodeView {
         self.data = data
         self.baseAddress = baseAddress
         hexView.setBytes(data, baseAddress: baseAddress ?? 0)
+        decode()
+    }
+
+    func setContinuedBy(_ continuedBy: Data) {
+        self.continuedBy = continuedBy
         decode()
     }
 
