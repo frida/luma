@@ -57,9 +57,16 @@ export interface StreamOptions {
 }
 
 export interface StreamHandle {
-    sent(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: StreamPlacement[]): void;
-    received(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: StreamPlacement[]): void;
+    sent(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
+    received(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
     close(): void;
+}
+
+export interface StreamTransferOptions {
+    details?: unknown;
+    length?: number;
+    placements?: StreamPlacement[];
+    framing?: StreamPlacement | null;
 }
 
 export interface StreamPlacement {
@@ -875,22 +882,38 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
                 throw new Error(`stream ${JSON.stringify(label)} was already closed`);
             }
         };
+        const positions = { sent: 0, received: 0 };
         const transfer = (direction: "sent" | "received") => (
             bytes: ArrayBuffer | ArrayBufferView,
-            details?: unknown,
-            placements: StreamPlacement[] = [],
+            { details, length, placements = [], framing }: StreamTransferOptions = {},
         ) => {
             checkOpen();
-            const placed = placements.map(placement => placedPattern(placement, patterns));
-            const [tree, blob] = encodeValue(details);
             const packet = bytesOf(bytes);
+            const packetLength = length ?? packet.byteLength;
+            if (packetLength < packet.byteLength) {
+                throw new TypeError(`stream ${JSON.stringify(label)}: a length of ${packetLength} is less than the ${packet.byteLength} bytes given`);
+            }
+            const position = positions[direction];
+            positions[direction] += packetLength;
+            const placed = placements.map(placement => placedPattern(placement, patterns));
+            const framed = (framing === undefined || framing === null) ? framing : placedPattern(framing, patterns);
+            const [tree, blob] = encodeValue(details);
             const detailsSize = blob?.byteLength ?? 0;
             const data = new Uint8Array(detailsSize + packet.byteLength);
             if (blob !== null) {
                 data.set(new Uint8Array(blob));
             }
             data.set(packet, detailsSize);
-            post("instrument-stream-data", { stream, direction, details: tree, size: packet.byteLength, placements: placed }, data);
+            post("instrument-stream-data", {
+                stream,
+                direction,
+                details: tree,
+                size: packet.byteLength,
+                position,
+                length: packetLength,
+                placements: placed,
+                framing: framed,
+            }, data);
         };
         const [tree, blob] = encodeValue(details);
         post("instrument-stream-open", { stream, label, details: tree }, blob);

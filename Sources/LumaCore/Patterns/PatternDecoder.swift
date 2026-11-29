@@ -90,6 +90,10 @@ public final class PatternDecoder {
         return DecodedPattern(value: value)
     }
 
+    func module(of source: PatternSource, platform: String?, arch: String?) async throws -> PatternModule {
+        try await Self.compile(source.workspacePath, in: projectRoot, platform: platform, arch: arch, defines: defines, using: compiler)
+    }
+
     public func callFunction(
         _ function: String,
         on nodeID: UInt,

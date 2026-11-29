@@ -6116,11 +6116,13 @@ public func deleteCustomInstrument(_ defID: UUID) async {
 
         Task { @MainActor [weak self, weak node] in
             guard let node else { return }
+            let framer = StreamFramer { [weak self] frames in await self?.framingModule(for: frames, forSession: sessionID) }
             for await var event in node.events {
                 event.sessionID = sessionID
                 if self?.routeTracerError(event, node: node) == true {
                     continue
                 }
+                event = await framer.frame(event)
                 self?._events.yield(event)
                 if let sid = self?.collabSessionID(forNode: node) {
                     switch event.source {

@@ -7,7 +7,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
     public let source: Source
     public let payload: Payload
     public let data: [UInt8]?
-    public let traffic: Traffic?
+    public internal(set) var traffic: Traffic?
     public internal(set) var index = 0
     public var placements: [PatternPlacement] = []
     public internal(set) var revision = 0
@@ -31,6 +31,10 @@ public struct RuntimeEvent: Identifiable, Sendable {
         public let streamID: UUID
         public let label: String
         public let kind: Kind
+        public let position: Int
+        public let length: Int
+        public let framing: Framing?
+        public internal(set) var continuation: Continuation?
 
         public enum Kind: String, Sendable {
             case opened
@@ -48,10 +52,55 @@ public struct RuntimeEvent: Identifiable, Sendable {
             }
         }
 
-        public init(streamID: UUID, label: String, kind: Kind) {
+        public enum Framing: Hashable, Sendable {
+            case frames(PatternPlacement)
+            case ended
+
+            init?(json: Any?) {
+                if json is NSNull {
+                    self = .ended
+                } else if let placement = (json as? [String: Any]).flatMap(PatternPlacement.init(streamJSON:)) {
+                    self = .frames(placement)
+                } else {
+                    return nil
+                }
+            }
+
+            var json: Any {
+                switch self {
+                case .frames(let placement):
+                    return placement.streamJSON
+                case .ended:
+                    return NSNull()
+                }
+            }
+        }
+
+        public struct Continuation: Hashable, Sendable {
+            public let frameStart: Int
+            public let length: Int
+        }
+
+        struct Direction: Hashable {
+            let streamID: UUID
+            let kind: Kind
+        }
+
+        var direction: Direction {
+            Direction(streamID: streamID, kind: kind)
+        }
+
+        public init(
+            streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, framing: Framing? = nil,
+            continuation: Continuation? = nil
+        ) {
             self.streamID = streamID
             self.label = label
             self.kind = kind
+            self.position = position
+            self.length = length
+            self.framing = framing
+            self.continuation = continuation
         }
     }
 
@@ -336,16 +385,36 @@ public struct RuntimeEvent: Identifiable, Sendable {
     }
 
     private static func encodeTraffic(_ traffic: Traffic) -> [String: Any] {
-        ["stream_id": traffic.streamID.uuidString, "label": traffic.label, "kind": traffic.kind.rawValue]
+        var obj: [String: Any] = [
+            "stream_id": traffic.streamID.uuidString, "label": traffic.label, "kind": traffic.kind.rawValue,
+            "position": traffic.position, "length": traffic.length,
+        ]
+        if let framing = traffic.framing {
+            obj["framing"] = framing.json
+        }
+        if let continuation = traffic.continuation {
+            obj["continuation"] = ["frame_start": continuation.frameStart, "length": continuation.length]
+        }
+        return obj
     }
 
     private static func decodeTraffic(_ raw: Any?) -> Traffic? {
         guard let obj = raw as? [String: Any],
             let streamID = (obj["stream_id"] as? String).flatMap(UUID.init(uuidString:)),
             let label = obj["label"] as? String,
-            let kind = (obj["kind"] as? String).flatMap(Traffic.Kind.init(rawValue:))
+            let kind = (obj["kind"] as? String).flatMap(Traffic.Kind.init(rawValue:)),
+            let position = obj["position"] as? Int,
+            let length = obj["length"] as? Int
         else { return nil }
-        return Traffic(streamID: streamID, label: label, kind: kind)
+        return Traffic(
+            streamID: streamID, label: label, kind: kind, position: position, length: length,
+            framing: Traffic.Framing(json: obj["framing"]), continuation: decodeContinuation(obj["continuation"]))
+    }
+
+    private static func decodeContinuation(_ raw: Any?) -> Traffic.Continuation? {
+        guard let obj = raw as? [String: Any], let frameStart = obj["frame_start"] as? Int, let length = obj["length"] as? Int
+        else { return nil }
+        return Traffic.Continuation(frameStart: frameStart, length: length)
     }
 
     public static func text(ofRawMessage message: Any) -> String {

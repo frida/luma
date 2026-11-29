@@ -207,9 +207,16 @@ public enum CustomInstrumentTypings {
         }
 
         declare interface CustomInstrumentStream {
-            sent(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: CustomInstrumentPlacement[]): void;
-            received(bytes: ArrayBuffer | ArrayBufferView, details?: unknown, placements?: CustomInstrumentPlacement[]): void;
+            sent(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
+            received(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
             close(): void;
+        }
+
+        declare interface CustomInstrumentStreamTransfer {
+            details?: unknown;
+            length?: number;
+            placements?: CustomInstrumentPlacement[];
+            framing?: CustomInstrumentPlacement | null;
         }
 
         declare interface CustomInstrumentPlacement {

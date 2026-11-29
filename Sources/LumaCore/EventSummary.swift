@@ -62,8 +62,17 @@ extension Engine {
     }
 
     private func caption(of event: RuntimeEvent, time: String, size: Int?) -> String {
-        let parts = [time, size.map { $0 == 1 ? "1 byte" : "\($0) bytes" }, event.trafficDetails.map { singleLine($0.summaryText) }]
+        let parts = [
+            time, size.map { sizeText($0, outOf: event.traffic?.length ?? $0) }, event.trafficDetails.map { singleLine($0.summaryText) },
+        ]
         return parts.compactMap { $0 }.joined(separator: "  ")
+    }
+
+    private func sizeText(_ size: Int, outOf length: Int) -> String {
+        if size < length {
+            return "\(size) of \(length) bytes"
+        }
+        return size == 1 ? "1 byte" : "\(size) bytes"
     }
 
     private func colorIndex(of source: String) -> Int {

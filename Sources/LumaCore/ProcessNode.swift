@@ -473,25 +473,31 @@ public final class ProcessNode: Identifiable {
                 else { return false }
                 let opened = RuntimeEvent.Traffic(streamID: UUID(), label: label, kind: .opened)
                 openStreams[found.stream] = opened
-                yieldTraffic(.opened, on: opened, of: found.instrument, details: details, data: nil, placements: [])
+                yieldTraffic(opened, of: found.instrument, details: details, data: nil, placements: [])
                 return true
 
             case "instrument-stream-data":
                 guard let found = agentStream(in: dict), let opened = openStreams[found.stream],
                     let kind = (dict["direction"] as? String).flatMap(RuntimeEvent.Traffic.Kind.init(rawValue:)),
                     let size = dict["size"] as? Int, let tree = dict["details"],
+                    let position = dict["position"] as? Int, let length = dict["length"] as? Int,
                     let bytes = data, size <= bytes.count,
                     let details = try? JSInspectValue.decodePacked(tree: tree, blobBytes: Array(bytes.dropLast(size))),
                     let placements = dict["placements"] as? [[String: Any]]
                 else { return false }
+                let transfer = RuntimeEvent.Traffic(
+                    streamID: opened.streamID, label: opened.label, kind: kind, position: position, length: length,
+                    framing: RuntimeEvent.Traffic.Framing(json: dict["framing"]))
                 yieldTraffic(
-                    kind, on: opened, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
-                    placements: placements.compactMap(Self.streamPlacement))
+                    transfer, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
+                    placements: placements.compactMap(PatternPlacement.init(streamJSON:)))
                 return true
 
             case "instrument-stream-close":
                 guard let found = agentStream(in: dict), let opened = openStreams.removeValue(forKey: found.stream) else { return false }
-                yieldTraffic(.closed, on: opened, of: found.instrument, details: .undefined, data: nil, placements: [])
+                yieldTraffic(
+                    RuntimeEvent.Traffic(streamID: opened.streamID, label: opened.label, kind: .closed), of: found.instrument,
+                    details: .undefined, data: nil, placements: [])
                 return true
 
             case "widget-counter-set":
@@ -909,23 +915,16 @@ public final class ProcessNode: Identifiable {
     }
 
     private func yieldTraffic(
-        _ kind: RuntimeEvent.Traffic.Kind, on opened: RuntimeEvent.Traffic, of instrument: InstrumentRef, details: JSInspectValue,
-        data: [UInt8]?, placements: [PatternPlacement]
+        _ traffic: RuntimeEvent.Traffic, of instrument: InstrumentRef, details: JSInspectValue, data: [UInt8]?,
+        placements: [PatternPlacement]
     ) {
         _events.yield(RuntimeEvent(
             source: .instrument(id: instrument.id, name: instrument.sourceIdentifier, displayName: instrument.displayName),
             payload: .jsValue(details),
             data: data,
-            traffic: RuntimeEvent.Traffic(streamID: opened.streamID, label: opened.label, kind: kind),
+            traffic: traffic,
             placements: placements
         ))
-    }
-
-    private static func streamPlacement(_ placement: [String: Any]) -> PatternPlacement? {
-        guard let sourceID = placement["source_id"] as? String, let typeName = placement["type_name"] as? String,
-            let offset = placement["offset"] as? Int
-        else { return nil }
-        return PatternPlacement(sourceID: sourceID, typeName: typeName, offset: offset)
     }
 
     private func decodeWidgetContext(_ dict: [String: Any]) -> (instanceID: UUID, widget: String)? {

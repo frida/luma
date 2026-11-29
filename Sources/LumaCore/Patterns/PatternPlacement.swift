@@ -23,6 +23,17 @@ public struct PatternPlacement: Codable, Identifiable, Hashable, Sendable {
         self.origin = origin
     }
 
+    init?(streamJSON placement: [String: Any]) {
+        guard let sourceID = placement["source_id"] as? String, let typeName = placement["type_name"] as? String,
+            let offset = placement["offset"] as? Int
+        else { return nil }
+        self.init(sourceID: sourceID, typeName: typeName, offset: offset)
+    }
+
+    var streamJSON: [String: Any] {
+        ["source_id": sourceID, "type_name": typeName, "offset": offset]
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)

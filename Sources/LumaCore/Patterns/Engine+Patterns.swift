@@ -1,4 +1,5 @@
 import Foundation
+import Frida
 
 public struct PatternMemoryDecoding: Sendable {
     public let value: DecodedPattern
@@ -87,6 +88,12 @@ extension Engine {
             function, on: nodeID, of: try source(of: placement), typeName: placement.typeName,
             data: Self.bytes(of: data, at: placement), address: baseAddress &+ UInt64(placement.offset), platform: target?.platform,
             arch: target?.arch)
+    }
+
+    func framingModule(for frames: PatternPlacement, forSession sessionID: UUID) async -> PatternModule? {
+        let target = patternTarget(forSession: sessionID)
+        guard let source = patterns.source(withID: frames.sourceID) else { return nil }
+        return try? await patternDecoder.module(of: source, platform: target?.platform, arch: target?.arch)
     }
 
     public func patternTarget(forSession sessionID: UUID?) -> ProcessSession.ProcessInfo? {
