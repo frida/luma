@@ -440,8 +440,18 @@ struct EventStreamView: View, Equatable {
     }
 
     private func reveal(eventWithID id: RuntimeEvent.ID) {
+        if rows.rows(withIDs: [id]).isEmpty, displayedEvents.contains(where: { $0.id == id }) {
+            clearFilters()
+        }
         guard !rows.rows(withIDs: [id]).isEmpty else { return }
         select([id])
+    }
+
+    private func clearFilters() {
+        searchText = ""
+        sourceFilter = nil
+        selectedProcessName = nil
+        rebuildRows()
     }
 
     private func pause() {

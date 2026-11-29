@@ -1722,7 +1722,22 @@ final class EventStreamPane {
     }
 
     private func reveal(eventWithID id: RuntimeEvent.ID) {
+        if !rows.contains(where: { $0.id == id }), displayedEvents.contains(where: { $0.id == id }) {
+            clearFilters()
+        }
         guard let position = rows.lastIndex(where: { $0.id == id }) else { return }
         eventTable.scrollTo(pos: position, flags: .select)
+    }
+
+    private func clearFilters() {
+        enabledSources = Set(EventSourceFilter.allCases)
+        rebuildSourceFilterMenu()
+        selectedProcessName = nil
+        processFilterButton.label = "All Processes"
+        if searchText.isEmpty {
+            rebuildFiltered()
+        } else {
+            searchEntry.text = ""
+        }
     }
 }
