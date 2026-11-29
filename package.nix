@@ -6,13 +6,13 @@
   autoPatchelfHook,
   wrapGAppsHook4,
   libadwaita,
+  gtksourceview5,
   libzip,
   libnice,
   swift,
   adwaita-icon-theme,
   hicolor-icon-theme,
   libgee,
-  libxml2,
   atk,
   sqlite,
   glib-networking,
@@ -24,8 +24,8 @@ stdenv.mkDerivation (finalAttrs: {
   version = "4.1.0";
 
   src = fetchurl {
-    url = "https://github.com/frida/luma/releases/download/${finalAttrs.version}/luma-${finalAttrs.version}-ubuntu-24.04-x86_64.deb";
-    hash = "sha256-HcH4Ud1Nix+IWLzrfYbMa7LJb3seEpa4+HJjMZduwtE=";
+    url = "https://github.com/frida/luma/releases/download/${finalAttrs.version}/luma-${finalAttrs.version}-ubuntu-26.04-x86_64.deb";
+    hash = "sha256-OmXKBeOm/9X6ZVesH1TduaI01FK5VS+veUmSLq6N9r8=";
   };
 
   nativeBuildInputs = [
@@ -36,13 +36,13 @@ stdenv.mkDerivation (finalAttrs: {
 
   buildInputs = [
     libadwaita
+    gtksourceview5
     libzip
     libnice
     swift
     adwaita-icon-theme
     hicolor-icon-theme
     libgee
-    libxml2
     atk
     sqlite
     glib-networking
@@ -56,9 +56,6 @@ stdenv.mkDerivation (finalAttrs: {
     runHook preInstall
     mkdir -p $out
     cp -r usr/. $out/
-    patchelf --replace-needed libzip.so.4 libzip.so $out/bin/luma
-    patchelf --replace-needed libxml2.so.2 libxml2.so \
-      $out/lib/luma/swift/libFoundationXML.so
     runHook postInstall
   '';
 
