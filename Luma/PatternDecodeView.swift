@@ -11,6 +11,9 @@ struct PatternDecodeView: View {
     var memoryWriter: ((_ bytes: [UInt8], _ address: UInt64) async throws -> Void)? = nil
     var onTruncated: (() -> Void)? = nil
     var onReread: (() -> Void)? = nil
+    var continuedBy = Data()
+    var continuation: FrameContinuation? = nil
+    var openEvent: (RuntimeEvent.ID) -> Void = { _ in }
 
     static let riseOntoTextLine = TreeMetrics.inset + HexMetrics.regular.slackAboveText
 
@@ -43,7 +46,9 @@ struct PatternDecodeView: View {
     }
 
     private var decodeKey: DecodeKey {
-        DecodeKey(placements: placements, patterns: placements.map { engine.patterns.source(withID: $0.sourceID) }, data: data)
+        DecodeKey(
+            placements: placements, patterns: placements.map { engine.patterns.source(withID: $0.sourceID) }, data: data,
+            continuedBy: continuedBy)
     }
 
     var body: some View {
@@ -51,13 +56,13 @@ struct PatternDecodeView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 16) {
                     hexPane
-                    if !placements.isEmpty {
+                    if showsTree {
                         treePane.frame(minWidth: 360, maxWidth: 640, alignment: .topLeading)
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     hexPane
-                    if !placements.isEmpty {
+                    if showsTree {
                         treePane
                     }
                 }
@@ -87,6 +92,10 @@ struct PatternDecodeView: View {
         .task(id: decodeKey) {
             await decodePlacements()
         }
+    }
+
+    private var showsTree: Bool {
+        !placements.isEmpty || continuation != nil
     }
 
     private var caretLabel: String {
@@ -125,6 +134,7 @@ struct PatternDecodeView: View {
             data: data,
             baseAddress: baseAddress ?? 0,
             annotations: annotations,
+            dashedAnnotations: continuationMarking.map { [$0] } ?? [],
             emphasis: emphasis,
             onCaretMove: { index in
                 caret = index
@@ -164,7 +174,12 @@ struct PatternDecodeView: View {
     }
 
     private var emphasis: HexAnnotation? {
-        selectedNodeID.flatMap { locations[$0] }.map(\.annotation)
+        guard selectedNodeID != ContinuationRow.id else { return continuationMarking }
+        return selectedNodeID.flatMap { locations[$0] }.map(\.annotation)
+    }
+
+    private var continuationMarking: HexAnnotation? {
+        continuation.map { HexAnnotation(id: ContinuationRow.id, range: 0..<$0.length, color: ContinuationRow.color) }
     }
 
     private var hexWriter: ((Int, [UInt8]) -> Void)? {
@@ -223,6 +238,9 @@ struct PatternDecodeView: View {
     @ViewBuilder
     private func treeRow(_ row: TreeRow) -> some View {
         switch row.kind {
+        case .continuation(let continuation):
+            ContinuationRow(
+                continuation: continuation, highlight: highlight(of: row.id), select: actions(for: row.id).select, openEvent: openEvent)
         case .placement(let placement):
             PlacementRow(
                 id: placement.id,
@@ -355,6 +373,9 @@ struct PatternDecodeView: View {
 
     private var visibleRows: [TreeRow] {
         var rows: [TreeRow] = []
+        if let continuation {
+            rows.append(TreeRow(id: ContinuationRow.id, parent: nil, depth: 0, isExpandable: false, kind: .continuation(continuation)))
+        }
         for placement in placements {
             guard case .decoded(let root) = results[placement.id] else {
                 rows.append(TreeRow(id: placement.id, parent: nil, depth: 0, isExpandable: false, kind: .placement(placement)))
@@ -399,7 +420,8 @@ struct PatternDecodeView: View {
         Task {
             do {
                 let output = try await engine.call(
-                    function, on: visualization.nodeID, of: visualization.placement, in: data, at: baseAddress, forSession: sessionID)
+                    function, on: visualization.nodeID, of: visualization.placement, in: data + continuedBy, at: baseAddress,
+                    forSession: sessionID)
                 callOutcome = CallOutcome(rowID: id, text: output.isEmpty ? "No output." : output, isFailure: false)
             } catch {
                 callOutcome = CallOutcome(rowID: id, text: error.localizedDescription, isFailure: true)
@@ -424,6 +446,9 @@ struct PatternDecodeView: View {
     private func selectNode(at index: Int) {
         let hits = locations.values.filter { $0.range.contains(index) }
         guard let innermost = hits.min(by: { ($0.range.count, -$0.ancestors.count) < ($1.range.count, -$1.ancestors.count) }) else {
+            if let continuation, index < continuation.length {
+                selectedNodeID = ContinuationRow.id
+            }
             return
         }
         selectedNodeID = innermost.node.id
@@ -445,6 +470,7 @@ struct PatternDecodeView: View {
 
     private func decodePlacements() async {
         guard let baseAddress else { return }
+        let data = data + continuedBy
         var results: [PatternPlacement.ID: PlacementResult] = [:]
         for placement in placements {
             do {
@@ -600,6 +626,7 @@ private struct TreeRow: Identifiable {
     enum Kind {
         case placement(PatternPlacement)
         case node(DecodedPattern)
+        case continuation(FrameContinuation)
     }
 }
 
@@ -717,6 +744,52 @@ private struct DecodeKey: Equatable {
     let placements: [PatternPlacement]
     let patterns: [PatternSource?]
     let data: Data
+    let continuedBy: Data
+}
+
+private struct ContinuationRow: View {
+    static let id = UUID()
+    static let color = Color.gray
+
+    let continuation: FrameContinuation
+    let highlight: RowHighlight
+    let select: () -> Void
+    let openEvent: (RuntimeEvent.ID) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            DisclosureChevron(isExpanded: false, isVisible: false, toggle: {})
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Self.color)
+                .frame(width: 8, height: 8)
+            title
+                .fontWeight(.semibold)
+            Text(continuation.length == 1 ? "1 byte" : "\(continuation.length) bytes")
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+        }
+        .modifier(RowStyle(highlight: highlight, select: select))
+    }
+
+    @ViewBuilder
+    private var title: some View {
+        if let origin = continuation.origin {
+            Text(Self.title(linking: origin))
+                .environment(\.openURL, OpenURLAction { _ in
+                    openEvent(origin.id)
+                    return .handled
+                })
+                .help("Show the event this frame starts in")
+        } else {
+            Text("Continuation of an earlier frame")
+        }
+    }
+
+    private static func title(linking origin: FrameContinuation.Origin) -> AttributedString {
+        var link = AttributedString("#\(origin.index)")
+        link.link = URL(string: "luma-event:origin")
+        return AttributedString("Continuation of ") + link
+    }
 }
 
 private struct PlacementRow: View, Equatable {
@@ -752,6 +825,10 @@ private struct PlacementRow: View, Equatable {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .help(failure)
+            }
+            if root?.truncated == true {
+                Text("truncated")
+                    .foregroundStyle(.red)
             }
             Spacer(minLength: 12)
             if let root, let visualization {

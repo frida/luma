@@ -4,6 +4,7 @@ struct HexView<MenuItems: View>: View {
     private let bytes: [UInt8]
     private let baseAddress: UInt64
     private let annotations: [HexAnnotation]
+    private let dashedAnnotations: [HexAnnotation]
     private let emphasis: HexAnnotation?
     private let onCaretMove: ((Int) -> Void)?
     private let onWrite: ((Int, [UInt8]) -> Void)?
@@ -19,6 +20,7 @@ struct HexView<MenuItems: View>: View {
         data: Data,
         baseAddress: UInt64 = 0,
         annotations: [HexAnnotation] = [],
+        dashedAnnotations: [HexAnnotation] = [],
         emphasis: HexAnnotation? = nil,
         onCaretMove: ((Int) -> Void)? = nil,
         onWrite: ((Int, [UInt8]) -> Void)? = nil,
@@ -28,6 +30,7 @@ struct HexView<MenuItems: View>: View {
         bytes = Array(data)
         self.baseAddress = baseAddress
         self.annotations = annotations
+        self.dashedAnnotations = dashedAnnotations
         self.emphasis = emphasis
         self.onCaretMove = onCaretMove
         self.onWrite = onWrite
@@ -44,7 +47,7 @@ struct HexView<MenuItems: View>: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            HexAnnotationLayer(annotations: annotations, byteCount: bytes.count, layout: layout)
+            HexAnnotationLayer(annotations: annotations, dashedAnnotations: dashedAnnotations, byteCount: bytes.count, layout: layout)
                 .equatable()
         }
         .overlay(alignment: .topLeading) {
@@ -268,11 +271,13 @@ enum HexSection {
 
 private struct HexAnnotationLayer: View, Equatable {
     let annotations: [HexAnnotation]
+    let dashedAnnotations: [HexAnnotation]
     let byteCount: Int
     let layout: HexLayout
 
     var body: some View {
         let annotations = annotations
+        let dashedAnnotations = dashedAnnotations
         let byteCount = byteCount
         let layout = layout
         Canvas { context, _ in
@@ -280,9 +285,15 @@ private struct HexAnnotationLayer: View, Equatable {
                 let outline = layout.outline(of: annotation.range, byteCount: byteCount)
                 context.stroke(outline, with: .color(annotation.color.opacity(0.7)), lineWidth: 1)
             }
+            for annotation in dashedAnnotations {
+                let outline = layout.outline(of: annotation.range, byteCount: byteCount)
+                context.stroke(outline, with: .color(annotation.color), style: Self.dashed)
+            }
         }
         .allowsHitTesting(false)
     }
+
+    private static let dashed = StrokeStyle(lineWidth: 1, dash: [3, 2])
 }
 
 private struct HexEmphasisLayer: View {
