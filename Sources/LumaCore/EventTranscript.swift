@@ -7,7 +7,7 @@ extension Engine {
 
     private func transcriptEntry(for event: RuntimeEvent) -> String {
         let header = "\(transcriptTimestampFormatter.string(from: event.timestamp))  [\(sourceLabel(for: event))]"
-        let body = transcriptBody(for: event)
+        let body = transcriptBody(for: event, bytes: .hexDump)
         if body.contains("\n") {
             let indentedBody = body.split(separator: "\n", omittingEmptySubsequences: false)
                 .map { "    \($0)" }
@@ -18,37 +18,24 @@ extension Engine {
     }
 
     public func sourceLabel(for event: RuntimeEvent) -> String {
+        let source = sourceName(for: event)
         let process = session(id: event.sessionID ?? UUID())?.processName ?? ""
         switch event.source {
-        case .processOutput(let fd):
-            let channel: String
-            switch fd {
-            case 1: channel = "stdout"
-            case 2: channel = "stderr"
-            default: channel = "fd\(fd)"
-            }
-            return "\(process) • \(channel)"
-        case .script:
-            return "\(process) • Script Runtime"
-        case .console:
-            return "\(process) • Console"
-        case .repl:
-            return "\(process) • REPL"
         case .instrument:
-            let name = instrument(forEvent: event).map { descriptor(for: $0).displayName } ?? "Instrument"
-            return "\(name) • \(process)"
-        case .spawnGating(_, let deviceName, _, _, let outcome):
-            let label = outcome == .captured ? "Spawn Captured" : "Spawn Released"
-            return "\(deviceName) • \(label)"
+            return "\(source) • \(process)"
+        case .spawnGating(_, let deviceName, _, _, _):
+            return "\(deviceName) • \(source)"
         case .engine(let subsystem):
-            return "Engine • \(subsystem)"
+            return "\(source) • \(subsystem)"
+        case .processOutput, .script, .console, .repl:
+            return "\(process) • \(source)"
         }
     }
 
-    private func transcriptBody(for event: RuntimeEvent) -> String {
+    func transcriptBody(for event: RuntimeEvent, bytes bytesPresentation: JSInspectValue.BytesPresentation) -> String {
         switch event.payload {
         case .consoleMessage(let message):
-            return "\(message.level.rawValue.uppercased()) \(transcriptText(ofArguments: message.values))"
+            return "\(message.level.rawValue.uppercased()) \(transcriptText(ofArguments: message.values, bytes: bytesPresentation))"
         case .jsError(let error):
             return [error.text, error.stack].compactMap { $0 }.joined(separator: "\n")
         case .jsValue(let value):
@@ -56,18 +43,18 @@ extension Engine {
                 let tracerEvent = Engine.parseTracerEvent(from: value),
                 case .array(_, let arguments) = tracerEvent.message
             {
-                return transcriptText(ofArguments: arguments)
+                return transcriptText(ofArguments: arguments, bytes: bytesPresentation)
             }
-            return transcriptText(ofArguments: [value])
+            return transcriptText(ofArguments: [value], bytes: bytesPresentation)
         case .raw(let message, _):
             return RuntimeEvent.text(ofRawMessage: message)
         }
     }
 
-    private func transcriptText(ofArguments arguments: [JSInspectValue]) -> String {
+    private func transcriptText(ofArguments arguments: [JSInspectValue], bytes bytesPresentation: JSInspectValue.BytesPresentation) -> String {
         arguments.map { argument in
             if case .string(let text) = argument { return text }
-            return argument.prettyDescription(bytes: .hexDump)
+            return argument.prettyDescription(bytes: bytesPresentation)
         }.joined(separator: " ")
     }
 }

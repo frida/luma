@@ -25,6 +25,14 @@ extension JSInspectValue {
         return parts.lazy.compactMap { $0.bytes(readAt: address) }.first
     }
 
+    public var byteCount: Int? {
+        if case .bytes(let bytes) = self {
+            return bytes.data.count
+        }
+        let counts = parts.compactMap(\.byteCount)
+        return counts.isEmpty ? nil : counts.reduce(0, +)
+    }
+
     private var parts: [JSInspectValue] {
         switch self {
         case .object(_, let properties):

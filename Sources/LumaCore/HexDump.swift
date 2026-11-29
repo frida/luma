@@ -21,4 +21,9 @@ public func hexDump(_ data: Data, baseAddress: UInt64 = 0) -> String {
     }.joined(separator: "\n")
 }
 
+public func hexPreview(_ data: Data, count: Int = 16) -> String {
+    let shown = data.prefix(count).map { hexDigits[Int($0)] }.joined(separator: " ")
+    return data.count > count ? shown + " …" : shown
+}
+
 private let hexDigits: [String] = (0...255).map { String(format: "%02x", $0) }

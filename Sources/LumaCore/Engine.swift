@@ -2007,7 +2007,11 @@ public final class Engine {
             try! JSONEncoder().encode(TracerConfig())
         },
         summarizeEvent: { event in
-            String(describing: event.payload)
+            guard case .jsValue(let value) = event.payload,
+                let tracerEvent = Engine.parseTracerEvent(from: value),
+                case .array(_, let arguments) = tracerEvent.message
+            else { return event.summaryText }
+            return RuntimeEvent.summaryText(ofArguments: arguments)
         }
     )
 
@@ -5962,7 +5966,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
         }
     }
 
-    public static func parseTracerEvent(from value: JSInspectValue) -> (
+    nonisolated public static func parseTracerEvent(from value: JSInspectValue) -> (
         id: UUID,
         timestamp: Double,
         threadId: Int,

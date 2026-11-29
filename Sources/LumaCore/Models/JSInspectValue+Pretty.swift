@@ -3,6 +3,7 @@ import Foundation
 extension JSInspectValue {
     public enum BytesPresentation {
         case summary
+        case hexPreview
         case hexDump
     }
 
@@ -12,7 +13,22 @@ extension JSInspectValue {
         return output
     }
 
+    public var summaryText: String {
+        if case .string(let text) = self {
+            return text
+        }
+        return inlinePreview(bytes: .hexPreview) ?? inlineDescription(bytes: .hexPreview)
+    }
+
     public var inlineDescription: String {
+        inlineDescription(bytes: .summary)
+    }
+
+    public var inlinePreview: String? {
+        inlinePreview(bytes: .summary)
+    }
+
+    public func inlineDescription(bytes bytesPresentation: BytesPresentation) -> String {
         switch self {
         case .number(let n):
             if n.rounded(.towardZero) == n {
@@ -32,6 +48,9 @@ extension JSInspectValue {
         case .boolean(let b):
             return b ? "true" : "false"
         case .bytes(let bytes):
+            if bytesPresentation == .hexPreview, !bytes.data.isEmpty {
+                return hexPreview(bytes.data)
+            }
             return "Bytes(\(bytes.kind.rawValue)[\(bytes.data.count)])"
         case .function(let sig):
             return sig
@@ -69,16 +88,17 @@ extension JSInspectValue {
         }
     }
 
-    public var inlinePreview: String? {
+    public func inlinePreview(bytes bytesPresentation: BytesPresentation) -> String? {
+        let describe = { (value: JSInspectValue) in value.inlineDescription(bytes: bytesPresentation) }
         switch self {
         case .object(_, let props):
-            return props.isEmpty ? nil : enclosed(props.map { "\($0.displayKey): \($0.value.inlineDescription)" }, in: ("{", "}"))
+            return props.isEmpty ? nil : enclosed(props.map { "\($0.displayKey): \(describe($0.value))" }, in: ("{", "}"))
         case .array(_, let elements):
-            return elements.isEmpty ? nil : enclosed(elements.map(\.inlineDescription), in: ("[", "]"))
+            return elements.isEmpty ? nil : enclosed(elements.map(describe), in: ("[", "]"))
         case .map(_, let entries):
-            return entries.isEmpty ? nil : enclosed(entries.map { "\($0.key.inlineDescription) => \($0.value.inlineDescription)" }, in: ("{", "}"))
+            return entries.isEmpty ? nil : enclosed(entries.map { "\(describe($0.key)) => \(describe($0.value))" }, in: ("{", "}"))
         case .set(_, let elements):
-            return elements.isEmpty ? nil : enclosed(elements.map(\.inlineDescription), in: ("{", "}"))
+            return elements.isEmpty ? nil : enclosed(elements.map(describe), in: ("{", "}"))
         default:
             return nil
         }
@@ -95,7 +115,7 @@ extension JSInspectValue {
             output += inlineDescription
 
         case .bytes(let bytes):
-            output += inlineDescription
+            output += inlineDescription(bytes: bytesPresentation)
             if bytesPresentation == .hexDump, !bytes.data.isEmpty {
                 for line in hexDump(bytes.data, baseAddress: bytes.address ?? 0).split(separator: "\n") {
                     output += "\n\(childIndent)\(line)"

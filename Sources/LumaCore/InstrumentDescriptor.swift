@@ -18,7 +18,7 @@ public struct InstrumentDescriptor: Identifiable, Hashable, Sendable {
         icon: InstrumentIcon,
         compatibility: InstrumentCompatibility = .universal,
         makeInitialConfigJSON: @escaping @Sendable () -> Data,
-        summarizeEvent: @escaping @Sendable (RuntimeEvent) -> String = { String(describing: $0.payload) }
+        summarizeEvent: @escaping @Sendable (RuntimeEvent) -> String = { $0.summaryText }
     ) {
         self.id = id
         self.kind = kind

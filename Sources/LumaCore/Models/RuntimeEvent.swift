@@ -7,6 +7,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
     public let source: Source
     public let payload: Payload
     public let data: [UInt8]?
+    public internal(set) var index = 0
     public var placements: [PatternPlacement] = []
     public internal(set) var revision = 0
 
@@ -61,6 +62,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         }
         var recorded = RuntimeEvent(id: id, timestamp: timestamp, sessionID: sessionID, source: source, payload: updated, data: data)
         recorded.placements = placements
+        recorded.index = index
         return recorded
     }
 
@@ -124,6 +126,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             "timestamp": Self.wireFormatter.string(from: timestamp),
             "source": sourceObj,
             "payload": logPayload,
+            "index": index,
         ]
         if let sessionID {
             obj["session_id"] = sessionID.uuidString
@@ -159,6 +162,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             source: source, payload: payload, data: data
         )
         event.placements = [PatternPlacement](wireJSON: obj["placements"] as? [[String: Any]] ?? [])
+        event.index = obj["index"] as? Int ?? 0
         return event
     }
 

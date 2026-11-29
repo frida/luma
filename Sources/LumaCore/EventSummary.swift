@@ -1,0 +1,210 @@
+import Foundation
+
+extension Engine {
+    public func eventSummary(for event: RuntimeEvent) -> EventSummary {
+        eventLog.summary(of: event, making: summarize)
+    }
+
+    private func summarize(_ event: RuntimeEvent) -> EventSummary {
+        let origin = origin(of: event)
+        let source = sourceName(for: event)
+        let time = eventTimeFormatter.string(from: event.timestamp)
+        let size = event.byteCount
+        return EventSummary(
+            revision: event.revision,
+            index: event.index,
+            time: time,
+            caption: caption(of: event, time: time, size: size),
+            process: origin?.name,
+            pid: origin?.pid,
+            source: source,
+            sourceColor: colorIndex(of: source),
+            level: event.level,
+            summary: singleLine(summaryText(of: event)),
+            size: size,
+            searchText: "\(sourceLabel(for: event)) \(transcriptBody(for: event, bytes: .summary))"
+        )
+    }
+
+    private func origin(of event: RuntimeEvent) -> (name: String, pid: UInt?)? {
+        switch event.source {
+        case .spawnGating(_, let deviceName, _, let pid, _):
+            return (deviceName, pid)
+        case .engine:
+            return nil
+        case .processOutput, .script, .console, .repl, .instrument:
+            return session(id: event.sessionID ?? UUID()).map { ($0.processName, $0.lastKnownPID == 0 ? nil : $0.lastKnownPID) }
+        }
+    }
+
+    public func sourceName(for event: RuntimeEvent) -> String {
+        switch event.source {
+        case .processOutput(let fd):
+            switch fd {
+            case 1: return "stdout"
+            case 2: return "stderr"
+            default: return "fd\(fd)"
+            }
+        case .script:
+            return "Script Runtime"
+        case .console:
+            return "Console"
+        case .repl:
+            return "REPL"
+        case .instrument(_, _, let displayName):
+            return displayName
+        case .spawnGating(_, _, _, _, let outcome):
+            return outcome == .captured ? "Spawn Captured" : "Spawn Released"
+        case .engine:
+            return "Engine"
+        }
+    }
+
+    private func caption(of event: RuntimeEvent, time: String, size: Int?) -> String {
+        let parts = [time, size.map { $0 == 1 ? "1 byte" : "\($0) bytes" }]
+        return parts.compactMap { $0 }.joined(separator: "  ")
+    }
+
+    private func colorIndex(of source: String) -> Int {
+        var hash: UInt32 = 5381
+        for byte in source.utf8 {
+            hash = (hash &* 33) &+ UInt32(byte)
+        }
+        return Int(hash % 8)
+    }
+
+    private func summaryText(of event: RuntimeEvent) -> String {
+        switch event.source {
+        case .instrument:
+            return instrument(forEvent: event).map { descriptor(for: $0).summarizeEvent(event) } ?? event.summaryText
+        case .engine(let subsystem):
+            return "\(subsystem): \(event.summaryText)"
+        case .processOutput, .script, .console, .repl, .spawnGating:
+            return event.summaryText
+        }
+    }
+
+    private func singleLine(_ text: String) -> String {
+        let shown = text.prefix(summaryMaxLength)
+        let line = String(shown.map { $0.isNewline ? " " : $0 })
+        return shown.endIndex < text.endIndex ? line + "…" : line
+    }
+}
+
+public struct EventSummary: Sendable {
+    let revision: Int
+    public let index: Int
+    public let time: String
+    public let caption: String
+    public let process: String?
+    public let pid: UInt?
+    public let source: String
+    public let sourceColor: Int
+    public let level: ConsoleLevel?
+    public let summary: String
+    public let size: Int?
+    public let searchText: String
+
+    public var heading: String {
+        "#\(index)"
+    }
+
+    public func matches(_ query: String) -> Bool {
+        searchText.range(of: query, options: .caseInsensitive) != nil
+    }
+
+    public static func delta(from previous: Date, to current: Date) -> String? {
+        let dt = current.timeIntervalSince(previous)
+        let ms = dt * 1000.0
+        if ms < 1.0 {
+            return nil
+        }
+        if ms < 1000.0 {
+            return String(format: "+%.0f ms", ms)
+        }
+        if dt < 60.0 {
+            return String(format: "+%.2f s", dt)
+        }
+        return String(format: "+%.0f s", dt)
+    }
+}
+
+public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
+    case processOutput
+    case script
+    case console
+    case repl
+    case instrument
+    case spawnGating
+    case engine
+
+    public init(_ source: RuntimeEvent.Source) {
+        switch source {
+        case .processOutput: self = .processOutput
+        case .script: self = .script
+        case .console: self = .console
+        case .repl: self = .repl
+        case .instrument: self = .instrument
+        case .spawnGating: self = .spawnGating
+        case .engine: self = .engine
+        }
+    }
+
+    public var menuTitle: String {
+        switch self {
+        case .processOutput: return "Process Output"
+        case .script: return "Script Runtime"
+        case .console: return "Console"
+        case .repl: return "REPL"
+        case .instrument: return "Instruments"
+        case .spawnGating: return "Spawn Gating"
+        case .engine: return "Engine"
+        }
+    }
+}
+
+extension RuntimeEvent {
+    public var summaryText: String {
+        switch payload {
+        case .consoleMessage(let message):
+            return Self.summaryText(ofArguments: message.values)
+        case .jsError(let error):
+            return error.text
+        case .jsValue(let value):
+            return value.summaryText
+        case .raw(let message, _):
+            return Self.text(ofRawMessage: message)
+        }
+    }
+
+    public static func summaryText(ofArguments arguments: [JSInspectValue]) -> String {
+        arguments.map(\.summaryText).joined(separator: " ")
+    }
+
+    var level: ConsoleLevel? {
+        guard case .consoleMessage(let message) = payload else { return nil }
+        return message.level
+    }
+
+    var byteCount: Int? {
+        switch payload {
+        case .consoleMessage(let message):
+            let counts = message.values.compactMap(\.byteCount)
+            return counts.isEmpty ? nil : counts.reduce(0, +)
+        case .jsValue(let value):
+            return value.byteCount
+        case .raw(_, let inline):
+            return (data ?? inline)?.count
+        case .jsError:
+            return nil
+        }
+    }
+}
+
+private let summaryMaxLength = 512
+
+private let eventTimeFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "HH:mm:ss.SSS"
+    return formatter
+}()
