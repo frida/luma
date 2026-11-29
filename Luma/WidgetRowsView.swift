@@ -83,15 +83,6 @@ struct WidgetRowActions {
     }
 }
 
-@MainActor
-final class WidgetRowsFocus {
-    fileprivate var focusRows: () -> Void = {}
-
-    func focus() {
-        focusRows()
-    }
-}
-
 enum WidgetRowsMetrics {
     static var selectionSettleDelay: Duration {
         #if os(macOS)
@@ -105,15 +96,7 @@ enum WidgetRowsMetrics {
     static var largestIncrementalChange: Int { 500 }
 }
 
-struct WidgetRowChanges {
-    enum Kind {
-        case none
-        case incremental(removals: IndexSet, insertions: IndexSet, reloads: IndexSet)
-        case wholesale
-    }
-
-    let kind: Kind
-
+extension RowChanges {
     init(from previous: WidgetRowContent, to content: WidgetRowContent) {
         guard content != previous else {
             kind = .none
@@ -164,7 +147,7 @@ private extension InstrumentWidget.Column.Alignment {
 struct WidgetRowsView: NSViewRepresentable {
     let content: WidgetRowContent
     let actions: WidgetRowActions
-    let focus: WidgetRowsFocus
+    let focus: RowsFocus
 
     func makeCoordinator() -> WidgetRowsController {
         WidgetRowsController(content: content, actions: actions)
@@ -183,7 +166,7 @@ struct WidgetRowsView: NSViewRepresentable {
 final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private var content: WidgetRowContent
     private var actions: WidgetRowActions
-    private let tableView = WidgetRowsTableView()
+    private let tableView = RowsTableView()
     private var selectedID: String?
     private var hoveredRow: Int?
     private var revealedSelectedRow: Int?
@@ -196,7 +179,7 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
         self.actions = actions
     }
 
-    func makeScrollView(focus: WidgetRowsFocus) -> NSScrollView {
+    func makeScrollView(focus: RowsFocus) -> NSScrollView {
         tableView.style = .plain
         tableView.backgroundColor = .clear
         tableView.intercellSpacing = NSSize(width: Self.columnSpacing, height: 0)
@@ -229,7 +212,7 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
     func update(content newContent: WidgetRowContent, actions newActions: WidgetRowActions) {
         let columnsChanged = newContent.columns != content.columns || newActions.buttons != actions.buttons
         let gateChanged = newActions.isEnabled != actions.isEnabled || newActions.refusal != actions.refusal
-        let changes = WidgetRowChanges(from: content, to: newContent)
+        let changes = RowChanges(from: content, to: newContent)
         content = newContent
         actions = newActions
         if columnsChanged {
@@ -264,7 +247,7 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
             let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("column.\(index)"))
             tableColumn.title = column.name
             tableColumn.headerCell.alignment = column.alignment.textAlignment
-            tableColumn.minWidth = WidgetTextCell.width(ofCharacters: WidgetRowsMetrics.minimumColumnCharacters)
+            tableColumn.minWidth = RowTextCell.width(ofCharacters: WidgetRowsMetrics.minimumColumnCharacters)
             tableColumn.resizingMask = [.autoresizingMask, .userResizingMask]
             tableView.addTableColumn(tableColumn)
         }
@@ -317,16 +300,16 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
             }
             kept += width
         }
-        let floor = WidgetTextCell.width(ofCharacters: WidgetRowsMetrics.minimumColumnCharacters)
+        let floor = RowTextCell.width(ofCharacters: WidgetRowsMetrics.minimumColumnCharacters)
         return natural.map { min($0, max(cap, floor)) }
     }
 
     private func contentWidth(of column: InstrumentWidget.Column, in rows: some Sequence<WidgetTableRow>) -> CGFloat {
         let longest = rows.reduce(0) { max($0, ($1.cells[column.id] ?? "").count) }
-        return max(WidgetTextCell.width(ofCharacters: longest), WidgetTextCell.headerWidth(of: column.name))
+        return max(RowTextCell.width(ofCharacters: longest), RowTextCell.headerWidth(of: column.name))
     }
 
-    private func apply(_ changes: WidgetRowChanges) {
+    private func apply(_ changes: RowChanges) {
         switch changes.kind {
         case .none:
             break
@@ -335,16 +318,7 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .incremental(let removals, let insertions, let reloads):
             isRestoringSelection = true
             defer { isRestoringSelection = false }
-            if !removals.isEmpty || !insertions.isEmpty {
-                tableView.beginUpdates()
-                tableView.removeRows(at: removals, withAnimation: [])
-                tableView.insertRows(at: insertions, withAnimation: [])
-                tableView.endUpdates()
-            }
-            if !reloads.isEmpty {
-                tableView.noteHeightOfRows(withIndexesChanged: reloads)
-                tableView.reloadData(forRowIndexes: reloads, columnIndexes: IndexSet(tableView.tableColumns.indices))
-            }
+            tableView.apply(removals: removals, insertions: insertions, reloads: reloads)
         }
     }
 
@@ -376,30 +350,21 @@ final class WidgetRowsController: NSObject, NSTableViewDataSource, NSTableViewDe
         guard let tableColumn else { return nil }
         switch content {
         case .list(let items):
-            let cell = reused(WidgetListItemCell.self, as: WidgetListItemCell.identifier) { WidgetListItemCell() }
+            let cell = tableView.reused(WidgetListItemCell.self, as: WidgetListItemCell.identifier) { WidgetListItemCell() }
             cell.show(items[row])
             configure(cell.actionsView, row: row)
             return cell
         case .table(let columns, let rows):
             if tableColumn.identifier == Self.actionsColumn {
-                let cell = reused(WidgetRowActionsView.self, as: WidgetRowActionsView.identifier) { WidgetRowActionsView() }
+                let cell = tableView.reused(WidgetRowActionsView.self, as: WidgetRowActionsView.identifier) { WidgetRowActionsView() }
                 configure(cell, row: row)
                 return cell
             }
             let column = columns[tableView.column(withIdentifier: tableColumn.identifier)]
-            let cell = reused(WidgetTextCell.self, as: WidgetTextCell.identifier) { WidgetTextCell() }
+            let cell = tableView.reused(RowTextCell.self, as: RowTextCell.identifier) { RowTextCell() }
             cell.show(rows[row].cells[column.id] ?? "", alignment: column.alignment.textAlignment)
             return cell
         }
-    }
-
-    private func reused<Cell: NSView>(_ type: Cell.Type, as identifier: NSUserInterfaceItemIdentifier, make: () -> Cell) -> Cell {
-        if let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? Cell {
-            return cell
-        }
-        let cell = make()
-        cell.identifier = identifier
-        return cell
     }
 
     private func configure(_ actionsView: WidgetRowActionsView, row: Int) {
@@ -550,111 +515,6 @@ private final class WidgetRowInvocation: NSObject {
     }
 }
 
-final class WidgetRowsTableView: NSTableView {
-    var onHoverRow: (Int?) -> Void = { _ in }
-    var onActivateSelection: () -> Void = {}
-    var onCopy: () -> Void = {}
-    private(set) var hoveredRow: Int?
-    private var tracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking {
-            removeTrackingArea(tracking)
-        }
-        let area = NSTrackingArea(
-            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        noteHover(at: convert(event.locationInWindow, from: nil))
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        setHoveredRow(nil)
-    }
-
-    override func scrollWheel(with event: NSEvent) {
-        super.scrollWheel(with: event)
-        guard let window else { return }
-        noteHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
-    }
-
-    private func noteHover(at point: NSPoint) {
-        let row = visibleRect.contains(point) ? row(at: point) : -1
-        setHoveredRow(row >= 0 ? row : nil)
-    }
-
-    private func setHoveredRow(_ row: Int?) {
-        guard row != hoveredRow else { return }
-        hoveredRow = row
-        onHoverRow(row)
-    }
-
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case Self.returnKey, Self.enterKey:
-            onActivateSelection()
-        default:
-            super.keyDown(with: event)
-        }
-    }
-
-    @objc func copy(_ sender: Any?) {
-        onCopy()
-    }
-
-    private static let returnKey: UInt16 = 36
-    private static let enterKey: UInt16 = 76
-}
-
-final class WidgetTextCell: NSTableCellView {
-    static let identifier = NSUserInterfaceItemIdentifier("text")
-
-    private let label = NSTextField(labelWithString: "")
-
-    init() {
-        super.init(frame: .zero)
-        label.font = Self.font
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        addSubview(label)
-        textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError()
-    }
-
-    func show(_ text: String, alignment: NSTextAlignment) {
-        label.stringValue = text
-        label.alignment = alignment
-    }
-
-    static func width(ofCharacters count: Int) -> CGFloat {
-        (CGFloat(count) * advance).rounded(.up) + 4
-    }
-
-    static func headerWidth(of title: String) -> CGFloat {
-        NSTableHeaderCell(textCell: title).cellSize.width.rounded(.up)
-    }
-
-    private static let font = NSFont.monospacedSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-
-    private static let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
-}
-
 final class WidgetListItemCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("item")
 
@@ -786,7 +646,7 @@ final class WidgetRowActionsView: NSTableCellView {
 struct WidgetRowsView: UIViewRepresentable {
     let content: WidgetRowContent
     let actions: WidgetRowActions
-    let focus: WidgetRowsFocus
+    let focus: RowsFocus
 
     func makeCoordinator() -> WidgetRowsController {
         WidgetRowsController(content: content, actions: actions)
@@ -815,7 +675,7 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
         self.actions = actions
     }
 
-    func makeTableView(focus: WidgetRowsFocus) -> UITableView {
+    func makeTableView(focus: RowsFocus) -> UITableView {
         tableView.backgroundColor = .clear
         tableView.rowHeight = InstrumentLayout.Metrics.page.rowHeight
         tableView.sectionHeaderHeight = InstrumentLayout.Metrics.page.tableHeaderHeight
@@ -823,7 +683,7 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
         tableView.allowsSelection = true
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.register(WidgetTableRowCell.self, forCellReuseIdentifier: WidgetTableRowCell.identifier)
+        tableView.register(RowColumnsCell.self, forCellReuseIdentifier: RowColumnsCell.identifier)
         tableView.register(WidgetListItemCell.self, forCellReuseIdentifier: WidgetListItemCell.identifier)
         focus.focusRows = { [weak self] in _ = self?.tableView.becomeFirstResponder() }
         sizeColumns()
@@ -832,7 +692,7 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
 
     func update(content newContent: WidgetRowContent, actions newActions: WidgetRowActions) {
         let columnsChanged = newContent.columns != content.columns
-        let changes = WidgetRowChanges(from: content, to: newContent)
+        let changes = RowChanges(from: content, to: newContent)
         content = newContent
         actions = newActions
         if columnsChanged || columnShares.isEmpty {
@@ -846,16 +706,8 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
         case .wholesale:
             reloadKeepingSelection()
         case .incremental(let removals, let insertions, let reloads):
-            tableView.performBatchUpdates {
-                tableView.deleteRows(at: Self.paths(removals), with: .none)
-                tableView.insertRows(at: Self.paths(insertions), with: .none)
-            }
-            tableView.reconfigureRows(at: Self.paths(reloads))
+            tableView.apply(removals: removals, insertions: insertions, reloads: reloads)
         }
-    }
-
-    private static func paths(_ rows: IndexSet) -> [IndexPath] {
-        rows.map { IndexPath(row: $0, section: 0) }
     }
 
     private func sizeColumns() {
@@ -886,8 +738,11 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
             cell.show(items[indexPath.row])
             return cell
         case .table(let columns, let rows):
-            let cell = tableView.dequeueReusableCell(withIdentifier: WidgetTableRowCell.identifier, for: indexPath) as! WidgetTableRowCell
-            cell.columns.show(columns.map { (rows[indexPath.row].cells[$0.id] ?? "", $0.alignment.textAlignment) }, shares: columnShares, color: .label)
+            let cell = tableView.dequeueReusableCell(withIdentifier: RowColumnsCell.identifier, for: indexPath) as! RowColumnsCell
+            let row = rows[indexPath.row]
+            cell.columns.show(
+                columns.map { RowColumnsView.Cell(text: row.cells[$0.id] ?? "", alignment: $0.alignment.textAlignment, color: .label) },
+                shares: columnShares)
             return cell
         }
     }
@@ -898,9 +753,11 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
 
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         guard let columns = content.columns else { return nil }
-        let header = WidgetColumnsView()
+        let header = RowColumnsView()
         header.backgroundColor = .systemBackground
-        header.show(columns.map { ($0.name, $0.alignment.textAlignment) }, shares: columnShares, color: .secondaryLabel)
+        header.show(
+            columns.map { RowColumnsView.Cell(text: $0.name, alignment: $0.alignment.textAlignment, color: .secondaryLabel) },
+            shares: columnShares)
         return header
     }
 
@@ -968,65 +825,6 @@ final class WidgetRowsController: NSObject, UITableViewDataSource, UITableViewDe
             return UIMenu(children: [UIMenu(options: .displayInline, children: invocations), copy])
         })
     }
-}
-
-final class WidgetTableRowCell: UITableViewCell {
-    static let identifier = "row"
-
-    let columns = WidgetColumnsView()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        columns.frame = contentView.bounds
-        columns.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentView.addSubview(columns)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError()
-    }
-}
-
-final class WidgetColumnsView: UIView {
-    private var labels: [UILabel] = []
-    private var shares: [CGFloat] = []
-
-    func show(_ cells: [(text: String, alignment: NSTextAlignment)], shares: [CGFloat], color: UIColor) {
-        self.shares = shares
-        while labels.count < cells.count {
-            let label = UILabel()
-            label.font = Self.font
-            label.lineBreakMode = .byTruncatingTail
-            addSubview(label)
-            labels.append(label)
-        }
-        for (label, cell) in zip(labels, cells) {
-            label.text = cell.text
-            label.textAlignment = cell.alignment
-            label.textColor = color
-        }
-        for label in labels.dropFirst(cells.count) {
-            label.text = nil
-        }
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let area = bounds.insetBy(dx: Self.inset, dy: 0)
-        let gaps = Self.spacing * CGFloat(max(shares.count - 1, 0))
-        let total = shares.reduce(0, +)
-        var x = area.minX
-        for (label, share) in zip(labels, shares) {
-            let width = total > 0 ? (area.width - gaps) * share / total : 0
-            label.frame = CGRect(x: x, y: area.minY, width: width, height: area.height)
-            x += width + Self.spacing
-        }
-    }
-
-    private static let font = UIFont.monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .regular)
-    private static let inset: CGFloat = 16
-    private static let spacing: CGFloat = 8
 }
 
 final class WidgetListItemCell: UITableViewCell {

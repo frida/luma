@@ -112,7 +112,7 @@ private struct WidgetCard: View {
     let onRows: (WidgetRows) -> Void
 
     @State private var rowFilter = ""
-    @State private var rowsFocus = WidgetRowsFocus()
+    @State private var rowsFocus = RowsFocus()
 
     private static let focusRingOutset: CGFloat = 4
 
@@ -151,7 +151,7 @@ private struct WidgetCard: View {
             }
             Spacer()
             if widget.kind.hasRows {
-                WidgetFilterField(text: $rowFilter, rowsFocus: rowsFocus)
+                RowsFilterField(text: $rowFilter, rowsFocus: rowsFocus)
             }
             if !widget.actions.isEmpty {
                 WidgetHeaderActions(
@@ -184,7 +184,7 @@ private struct WidgetCanvas: View {
     let engine: Engine
     let selection: Binding<SidebarItemID?>
     let rowFilter: String
-    let rowsFocus: WidgetRowsFocus
+    let rowsFocus: RowsFocus
     let onRows: (WidgetRows) -> Void
 
     @State private var state = WidgetState()

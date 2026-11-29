@@ -1,8 +1,8 @@
 import SwiftUI
 
-struct WidgetFilterField: View {
+struct RowsFilterField: View {
     @Binding var text: String
-    let rowsFocus: WidgetRowsFocus
+    let rowsFocus: RowsFocus
 
     var body: some View {
         HStack(spacing: 3) {

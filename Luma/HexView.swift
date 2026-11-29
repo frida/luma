@@ -236,8 +236,8 @@ struct HexView<MenuItems: View>: View {
 }
 
 extension HexView where MenuItems == EmptyView {
-    init(data: Data, baseAddress: UInt64 = 0) {
-        self.init(data: data, baseAddress: baseAddress, menuItems: { EmptyView() })
+    init(data: Data, baseAddress: UInt64 = 0, bytesPerRow: Int = HexLayout.widestBytesPerRow) {
+        self.init(data: data, baseAddress: baseAddress, bytesPerRow: bytesPerRow, menuItems: { EmptyView() })
     }
 }
 

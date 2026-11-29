@@ -5,11 +5,23 @@ import SwiftUI
 
     typealias PlatformFont = NSFont
     typealias PlatformColor = NSColor
+
+    extension Color {
+        init(platformColor: PlatformColor) {
+            self.init(nsColor: platformColor)
+        }
+    }
 #elseif canImport(UIKit)
     import UIKit
 
     typealias PlatformFont = UIFont
     typealias PlatformColor = UIColor
+
+    extension Color {
+        init(platformColor: PlatformColor) {
+            self.init(uiColor: platformColor)
+        }
+    }
 #endif
 
 extension Font {
@@ -28,6 +40,14 @@ extension PlatformColor {
             .labelColor
         #else
             .label
+        #endif
+    }
+
+    static var platformSecondaryLabel: PlatformColor {
+        #if canImport(AppKit)
+            .secondaryLabelColor
+        #else
+            .secondaryLabel
         #endif
     }
 }

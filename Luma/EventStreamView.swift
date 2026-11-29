@@ -19,22 +19,20 @@ struct EventStreamView: View, Equatable {
     }
 
     @State private var displayedEvents: [RuntimeEvent] = []
-    @State private var filteredEvents: [RuntimeEvent] = []
+    @State private var rows = EventRows()
+    @State private var processNames: [String] = []
 
     @State private var isPaused: Bool = false
     @State private var pendingNewEvents: Int = 0
     @State private var lastEventsVersion: Int = 0
 
-    @State private var scrollToLastToken: Int = 0
-    @State private var isAtBottom: Bool = true
-    @State private var isAutoScrolling: Bool = false
-
     @State private var searchText: String = ""
-    @State private var searchCache: [RuntimeEvent.ID: String] = [:]
-    @State private var sourceFilter: EventSourceFilter = .all
+    @State private var sourceFilter: EventSourceFilter?
     @State private var selectedProcessName: String?
 
-    @FocusState private var isSearchFocused: Bool
+    @State private var selectedIDs: Set<RuntimeEvent.ID> = []
+    @State private var detailRows: [EventStreamRow] = []
+    @State private var rowsFocus = RowsFocus()
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var eventRate = EventRate()
@@ -60,64 +58,38 @@ struct EventStreamView: View, Equatable {
                 }
             }
 
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottomTrailing) {
-                    scrollContent
-                        .environment(\.pauseEventStream, pauseFromRow)
-
-                    if let empty = emptyStateReason {
-                        EmptyStateView(reason: empty, isCompactWidth: isCompactWidth)
-                    }
-
-                    if pendingNewEvents > 0 && (isPaused || !isAtBottom) {
-                        Button {
-                            goLiveAndScrollToBottom()
-                        } label: {
-                            Text("Show \(pendingNewEvents) new event\(pendingNewEvents == 1 ? "" : "s")")
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.thinMaterial)
-                                .clipShape(Capsule())
-                        }
-                        .padding()
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    isSearchFocused = false
-                }
-                .onAppear {
-                    syncSnapshotFromEngine()
-                    isPaused = false
-                    pendingNewEvents = 0
-                    isAtBottom = true
-                    scrollToLastToken &+= 1
-                }
-                .onChange(of: engine.eventLog.flushVersion) { _, _ in
-                    handleEventVersionChange(engine.eventLog.totalReceived)
-                }
-                .onChange(of: engine.eventLog.updateVersion) { _, _ in
-                    applyUpdatedEvent()
-                }
-                .onChange(of: scrollToLastToken) { _, _ in
-                    guard let last = filteredEvents.last else { return }
-                    isAutoScrolling = true
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                    DispatchQueue.main.async {
-                        isAutoScrolling = false
-                    }
-                }
-                .onChange(of: searchText) { _, _ in
-                    rebuildFilteredEvents()
-                }
-                .onChange(of: sourceFilter) { _, _ in
-                    rebuildFilteredEvents()
-                }
-                .onChange(of: selectedProcessName) { _, _ in
-                    rebuildFilteredEvents()
+            PlatformHSplit {
+                eventList
+                if !isCompactWidth && !detailRows.isEmpty {
+                    EventDetailView(rows: detailRows, engine: engine, selection: $selection, onClose: clearSelection)
+                        .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+        }
+        .sheet(isPresented: isShowingCompactDetail) {
+            EventDetailView(rows: detailRows, engine: engine, selection: $selection, onClose: clearSelection)
+                .presentationDetents([.medium, .large])
+        }
+        .onAppear {
+            isPaused = false
+            pendingNewEvents = 0
+            lastEventsVersion = engine.eventLog.totalReceived
+            rebuild(from: engine.eventLog.events)
+        }
+        .onChange(of: engine.eventLog.flushVersion) { _, _ in
+            handleFlush(engine.eventLog.totalReceived)
+        }
+        .onChange(of: engine.eventLog.updateVersion) { _, _ in
+            applyUpdatedEvent()
+        }
+        .onChange(of: searchText) { _, _ in
+            rebuildRows()
+        }
+        .onChange(of: sourceFilter) { _, _ in
+            rebuildRows()
+        }
+        .onChange(of: selectedProcessName) { _, _ in
+            rebuildRows()
         }
     }
 
@@ -126,12 +98,11 @@ struct EventStreamView: View, Equatable {
             if isCompactWidth {
                 HStack(spacing: 8) {
                     compactSourceFilter
-                    if !availableProcessNames.isEmpty {
+                    if !processNames.isEmpty {
                         compactProcessFilter
                     }
-                    TextField("Search", text: $searchText)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($isSearchFocused)
+                    filterField
+                    Spacer(minLength: 0)
                     pauseButton
                     overflowMenu
                 }
@@ -143,16 +114,17 @@ struct EventStreamView: View, Equatable {
 
                     regularSourceFilter
 
-                    if !availableProcessNames.isEmpty {
+                    if !processNames.isEmpty {
                         regularProcessFilter
                     }
 
-                    TextField("Search", text: $searchText)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 220)
-                        .focused($isSearchFocused)
+                    filterField
 
                     Spacer()
+
+                    if let notShown = engine.eventLog.notShown {
+                        notShownNote(notShown)
+                    }
 
                     HStack(spacing: 6) {
                         Circle()
@@ -182,11 +154,20 @@ struct EventStreamView: View, Equatable {
         .padding(.vertical, 4)
     }
 
+    private var filterField: some View {
+        RowsFilterField(text: $searchText, rowsFocus: rowsFocus)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func notShownNote(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
     private var regularSourceFilter: some View {
         Picker("", selection: $sourceFilter) {
-            ForEach(EventSourceFilter.allCases) { filter in
-                Text(filter.menuTitle).tag(filter)
-            }
+            sourceFilterOptions
         }
         .pickerStyle(.menu)
         .controlSize(.small)
@@ -196,15 +177,21 @@ struct EventStreamView: View, Equatable {
     private var compactSourceFilter: some View {
         Menu {
             Picker("Source", selection: $sourceFilter) {
-                ForEach(EventSourceFilter.allCases) { filter in
-                    Text(filter.menuTitle).tag(filter)
-                }
+                sourceFilterOptions
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
-                .symbolVariant(sourceFilter == .all ? .none : .fill)
+                .symbolVariant(sourceFilter == nil ? .none : .fill)
         }
         .accessibilityLabel("Filter by event source")
+    }
+
+    @ViewBuilder
+    private var sourceFilterOptions: some View {
+        Text("All Sources").tag(EventSourceFilter?.none)
+        ForEach(EventSourceFilter.allCases, id: \.self) { filter in
+            Text(filter.menuTitle).tag(Optional(filter))
+        }
     }
 
     private var regularProcessFilter: some View {
@@ -238,7 +225,7 @@ struct EventStreamView: View, Equatable {
 
         Divider()
 
-        ForEach(availableProcessNames, id: \.self) { name in
+        ForEach(processNames, id: \.self) { name in
             Button {
                 selectedProcessName = name
             } label: {
@@ -273,7 +260,7 @@ struct EventStreamView: View, Equatable {
             Divider()
 
             Button {
-                Platform.copyToClipboard(engine.transcript(of: filteredEvents))
+                Platform.copyToClipboard(engine.transcript(of: rows.all.map(\.event)))
             } label: {
                 Label("Copy Events", systemImage: "doc.on.doc")
             }
@@ -282,7 +269,6 @@ struct EventStreamView: View, Equatable {
                 engine.clearEventLog()
                 resetAllEventState()
                 isPaused = false
-                isAtBottom = true
             } label: {
                 Label("Clear Events", systemImage: "trash")
             }
@@ -294,44 +280,50 @@ struct EventStreamView: View, Equatable {
         .help("More actions")
     }
 
-    private var scrollContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if let notShown = engine.eventLog.notShown {
-                    Text(notShown)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+    private var eventList: some View {
+        ZStack(alignment: .bottomTrailing) {
+            VStack(alignment: .leading, spacing: 0) {
+                if isCompactWidth, let notShown = engine.eventLog.notShown {
+                    notShownNote(notShown)
+                        .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                 }
-                ForEach(Array(filteredEvents.enumerated()), id: \.1.id) { index, evt in
-                    let previousTimestamp: Date? = index > 0 ? filteredEvents[index - 1].timestamp : nil
+                EventTableView(rows: rows, selectedIDs: selectedIDs, isLive: !isPaused, focus: rowsFocus, actions: tableActions)
+            }
 
-                    EventRow(
-                        evt: evt,
-                        previousTimestamp: previousTimestamp,
-                        engine: engine,
-                        selection: $selection
-                    ) {
-                        pin(evt)
-                    }
-                    .equatable()
-                    .id(evt.id)
-                    .accessibilityIdentifier("event.row")
+            if let empty = emptyStateReason {
+                EmptyStateView(reason: empty, isCompactWidth: isCompactWidth)
+            }
 
-                    Divider()
+            if isPaused && pendingNewEvents > 0 {
+                Button {
+                    goLive()
+                } label: {
+                    Text("Show \(pendingNewEvents) new event\(pendingNewEvents == 1 ? "" : "s")")
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.thinMaterial)
+                        .clipShape(Capsule())
                 }
+                .padding()
             }
         }
-        .defaultScrollAnchor(.bottom)
-        .onScrollGeometryChange(for: ScrollBottomGap.self) { geometry in
-            ScrollBottomGap(
-                distance: geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height,
-                containerSize: geometry.containerSize)
-        } action: { previous, gap in
-            guard gap.containerSize == previous.containerSize else { return }
-            updateScrollPosition(gap)
-        }
+        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var tableActions: EventTableActions {
+        EventTableActions(
+            select: select,
+            scrolledAway: pause,
+            copy: { Platform.copyToClipboard(engine.transcript(of: $0)) },
+            eventMenuItems: menuItems(for:))
+    }
+
+    private var isShowingCompactDetail: Binding<Bool> {
+        Binding(
+            get: { isCompactWidth && !detailRows.isEmpty },
+            set: { _ in clearSelection() })
     }
 
     enum EmptyReason {
@@ -341,7 +333,7 @@ struct EventStreamView: View, Equatable {
     }
 
     private var emptyStateReason: EmptyReason? {
-        if !filteredEvents.isEmpty {
+        if !rows.all.isEmpty {
             return nil
         }
 
@@ -349,152 +341,138 @@ struct EventStreamView: View, Equatable {
             return .noEvents
         }
 
-        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !searchQuery.isEmpty {
             return .search
         }
 
-        if sourceFilter != .all || selectedProcessName != nil {
+        if sourceFilter != nil || selectedProcessName != nil {
             return .filtered
         }
 
         return .noEvents
     }
 
-    private func resetAllEventState() {
-        displayedEvents.removeAll()
-        filteredEvents.removeAll()
-        searchCache.removeAll()
-        pendingNewEvents = 0
-        lastEventsVersion = 0
+    private var searchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func syncSnapshotFromEngine() {
-        displayedEvents = engine.eventLog.events
-        lastEventsVersion = engine.eventLog.totalReceived
-        rebuildFilteredEvents()
-    }
-
-    private func applyUpdatedEvent() {
-        guard let updated = engine.eventLog.lastUpdated,
-            let index = displayedEvents.firstIndex(where: { $0.id == updated.id })
-        else { return }
-        displayedEvents[index] = updated
-        searchCache[updated.id] = nil
-        rebuildFilteredEvents()
-    }
-
-    private func goLiveAndScrollToBottom() {
-        isPaused = false
-        pendingNewEvents = 0
-        syncSnapshotFromEngine()
-        isAtBottom = true
-        scrollToLastToken &+= 1
-    }
-
-    private func updateScrollPosition(_ gap: ScrollBottomGap) {
-        guard !filteredEvents.isEmpty else {
-            isAtBottom = true
-            return
+    private func select(_ ids: Set<RuntimeEvent.ID>) {
+        selectedIDs = ids
+        detailRows = rows.rows(withIDs: ids)
+        if !ids.isEmpty {
+            pause()
         }
+    }
 
-        let minMeaningfulViewportHeight: CGFloat = 80
-        if gap.containerSize.height < minMeaningfulViewportHeight { return }
+    private func clearSelection() {
+        select([])
+    }
 
-        let threshold: CGFloat = 20
-        let atBottomNow = gap.distance <= threshold
-
-        if atBottomNow != isAtBottom {
-            if !atBottomNow && !isPaused && !isAutoScrolling {
-                isPaused = true
-            }
-            isAtBottom = atBottomNow
-        }
+    private func pause() {
+        isPaused = true
     }
 
     private func togglePause() {
         if isPaused {
-            goLiveAndScrollToBottom()
+            goLive()
         } else {
-            isPaused = true
-            syncSnapshotFromEngine()
+            pause()
         }
     }
 
-    private func pauseFromRow() {
-        guard !isPaused else { return }
-        isPaused = true
-        syncSnapshotFromEngine()
+    private func goLive() {
+        isPaused = false
+        pendingNewEvents = 0
+        syncWithLog()
     }
 
-    private func handleEventVersionChange(_ newVersion: Int) {
-        if newVersion == 0 {
+    private func handleFlush(_ total: Int) {
+        if total == 0 {
             resetAllEventState()
             return
         }
 
-        let delta = max(0, newVersion - lastEventsVersion)
+        let arrived = max(0, total - lastEventsVersion)
+        lastEventsVersion = total
 
         if isPaused {
-            pendingNewEvents += delta
-            lastEventsVersion = newVersion
+            pendingNewEvents += arrived
             return
         }
 
-        lastEventsVersion = newVersion
-        if isAtBottom {
-            syncSnapshotFromEngine()
-            pendingNewEvents = 0
-            scrollToLastToken &+= 1
-        } else {
-            pendingNewEvents += delta
-        }
+        syncWithLog()
     }
 
-    private func rebuildFilteredEvents() {
-        guard !displayedEvents.isEmpty else {
-            filteredEvents = []
-            searchCache = [:]
+    private func syncWithLog() {
+        let events = engine.eventLog.events
+        guard let last = displayedEvents.last, let kept = events.lastIndex(where: { $0.id == last.id }) else {
+            rebuild(from: events)
             return
         }
+        let added = events[(kept + 1)...]
+        let evicted = displayedEvents.prefix(displayedEvents.count + added.count - events.count)
+        displayedEvents = events
+        rows.slide(dropping: Set(evicted.map(\.id)), appending: makeRows(added, after: rows.all.last?.event.timestamp))
+        noteProcesses(of: added)
+    }
 
-        let ids = Set(displayedEvents.map { $0.id })
-        searchCache = searchCache.filter { ids.contains($0.key) }
+    private func rebuild(from events: [RuntimeEvent]) {
+        displayedEvents = events
+        processNames = []
+        noteProcesses(of: events)
+        rebuildRows()
+    }
 
-        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasSearch = !trimmedSearch.isEmpty
+    private func rebuildRows() {
+        rows.replace(with: makeRows(displayedEvents, after: nil))
+    }
 
-        filteredEvents = displayedEvents.filter { evt in
-            guard sourceFilter.matches(evt.source) else { return false }
-
-            if let name = selectedProcessName {
-                guard processName(for: evt) == name else { return false }
+    private func makeRows(_ events: some Sequence<RuntimeEvent>, after previous: Date?) -> [EventStreamRow] {
+        let query = searchQuery
+        var previous = previous
+        var made: [EventStreamRow] = []
+        for event in events where sourceFilter.map({ $0 == EventSourceFilter(event.source) }) ?? true {
+            let summary = engine.eventSummary(for: event)
+            guard selectedProcessName.map({ $0 == summary.process }) ?? true, query.isEmpty || summary.matches(query) else {
+                continue
             }
+            let delta = previous.flatMap { EventSummary.delta(from: $0, to: event.timestamp) }
+            made.append(EventStreamRow(event: event, summary: summary, delta: delta))
+            previous = event.timestamp
+        }
+        return made
+    }
 
-            if hasSearch {
-                let blob: String
-                if let cached = searchCache[evt.id] {
-                    blob = cached
-                } else {
-                    let context = prettyContext(evt)
-                    let payload = prettyPayload(evt)
-                    let combined = [payload, context.title, context.process ?? ""]
-                        .joined(separator: " ")
-                    searchCache[evt.id] = combined
-                    blob = combined
-                }
-
-                guard blob.localizedCaseInsensitiveContains(trimmedSearch) else {
-                    return false
-                }
-            }
-
-            return true
+    private func noteProcesses(of events: some Sequence<RuntimeEvent>) {
+        let names = Set(processNames).union(events.compactMap { engine.eventSummary(for: $0).process })
+        if names.count != processNames.count {
+            processNames = names.sorted()
         }
     }
 
-    private var availableProcessNames: [String] {
-        let names = Set(displayedEvents.map { processName(for: $0) })
-        return names.sorted()
+    private func applyUpdatedEvent() {
+        guard let updated = engine.eventLog.lastUpdated else { return }
+        if let index = displayedEvents.lastIndex(where: { $0.id == updated.id }) {
+            displayedEvents[index] = updated
+        }
+        rows.revise(updated, engine: engine)
+        if let index = detailRows.firstIndex(where: { $0.id == updated.id }) {
+            detailRows[index] = detailRows[index].revised(updated, engine: engine)
+        }
+    }
+
+    private func resetAllEventState() {
+        displayedEvents.removeAll()
+        rows.replace(with: [])
+        processNames.removeAll()
+        pendingNewEvents = 0
+        lastEventsVersion = 0
+        clearSelection()
+    }
+
+    private func menuItems(for event: RuntimeEvent) -> [InstrumentEventMenuItem] {
+        [InstrumentEventMenuItem(title: "Pin to Notebook", systemImage: "pin", role: .normal) { pin(event) }]
+            + event.instrumentMenuItems(engine: engine, selection: $selection)
     }
 
     private func pin(_ evt: RuntimeEvent) {
@@ -507,16 +485,12 @@ struct EventStreamView: View, Equatable {
         engine.addNotebookEntry(
             LumaCore.NotebookEntry(
                 title: title,
-                details: prettyPayload(evt),
+                details: evt.summaryText,
                 jsValue: jsValue,
                 binaryData: evt.data.map { Data($0) },
                 sessionID: evt.sessionID ?? UUID(),
                 processName: processName
             ))
-    }
-
-    private func processName(for evt: RuntimeEvent) -> String {
-        engine.session(id: evt.sessionID ?? UUID())?.processName ?? ""
     }
 
     private func prettyContext(_ evt: RuntimeEvent) -> (process: String?, title: String) {
@@ -541,8 +515,7 @@ struct EventStreamView: View, Equatable {
         case .repl:
             return (processName, "REPL (\(processName))")
 
-        case .instrument(_, let name):
-            let displayName = engine.instrument(forEvent: evt).map { engine.descriptor(for: $0).displayName } ?? name
+        case .instrument(_, _, let displayName):
             return (processName, displayName)
 
         case .spawnGating(_, let deviceName, _, _, let outcome):
@@ -555,102 +528,6 @@ struct EventStreamView: View, Equatable {
 
         case .engine(let subsystem):
             return (nil, "Engine (\(subsystem))")
-        }
-    }
-
-    private func prettyPayload(_ evt: RuntimeEvent) -> String {
-        switch evt.source {
-        case .console:
-            if case .consoleMessage(let message) = evt.payload {
-                let parts = message.values.map { $0.inlineDescription }
-                return parts.joined(separator: " ")
-            }
-            return String(describing: evt.payload)
-
-        case .instrument:
-            if let instrument = engine.instrument(forEvent: evt) {
-                return engine.descriptor(for: instrument).summarizeEvent(evt)
-            }
-            return String(describing: evt.payload)
-
-        case .spawnGating:
-            if case .raw(let message, _) = evt.payload {
-                return RuntimeEvent.text(ofRawMessage: message)
-            }
-            return String(describing: evt.payload)
-
-        default:
-            return String(describing: evt.payload)
-        }
-    }
-}
-
-private struct PauseEventStreamKey: EnvironmentKey {
-    static let defaultValue: () -> Void = {}
-}
-
-extension EnvironmentValues {
-    var pauseEventStream: () -> Void {
-        get { self[PauseEventStreamKey.self] }
-        set { self[PauseEventStreamKey.self] = newValue }
-    }
-}
-
-private struct ScrollBottomGap: Equatable {
-    let distance: CGFloat
-    let containerSize: CGSize
-}
-
-private enum EventSourceFilter: String, CaseIterable, Identifiable {
-    case all
-    case output
-    case script
-    case console
-    case repl
-    case instrument
-    case spawnGating
-    case engine
-
-    var id: String { rawValue }
-
-    var menuTitle: String {
-        switch self {
-        case .all: return "All Sources"
-        case .output: return "Process Output"
-        case .script: return "Script Runtime"
-        case .console: return "Console"
-        case .repl: return "REPL"
-        case .instrument: return "Instruments"
-        case .spawnGating: return "Spawn Gating"
-        case .engine: return "Engine"
-        }
-    }
-
-    func matches(_ source: LumaCore.RuntimeEvent.Source) -> Bool {
-        switch self {
-        case .all:
-            return true
-        case .output:
-            if case .processOutput = source { return true }
-            return false
-        case .script:
-            if case .script = source { return true }
-            return false
-        case .console:
-            if case .console = source { return true }
-            return false
-        case .repl:
-            if case .repl = source { return true }
-            return false
-        case .instrument:
-            if case .instrument = source { return true }
-            return false
-        case .spawnGating:
-            if case .spawnGating = source { return true }
-            return false
-        case .engine:
-            if case .engine = source { return true }
-            return false
         }
     }
 }
@@ -690,278 +567,280 @@ private struct EmptyStateView: View {
     }
 }
 
-struct EventRow: View, Equatable {
-    let evt: RuntimeEvent
-    let previousTimestamp: Date?
+private struct EventDetailView: View {
+    let rows: [EventStreamRow]
     let engine: Engine
     @Binding var selection: SidebarItemID?
-    let pinAction: () -> Void
+    let onClose: () -> Void
 
-    nonisolated static func == (lhs: EventRow, rhs: EventRow) -> Bool {
-        lhs.evt.id == rhs.evt.id && lhs.evt.sessionID == rhs.evt.sessionID && lhs.previousTimestamp == rhs.previousTimestamp
-            && lhs.evt.revision == rhs.evt.revision && lhs.engine === rhs.engine
-    }
-
-    private static let timestampFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        df.locale = .autoupdatingCurrent
-        df.timeZone = .current
-        return df
-    }()
+    @State private var width: CGFloat = 0
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if let delta = deltaText {
-                Text(delta)
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("\(rows.count) event\(rows.count == 1 ? "" : "s")")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(width: 70, alignment: .leading)
-                    .help(Self.timestampFormatter.string(from: evt.timestamp))
-            } else {
-                Text(" ")
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 70, alignment: .leading)
-                    .help(Self.timestampFormatter.string(from: evt.timestamp))
-            }
 
-            VStack(alignment: .leading, spacing: 4) {
-                contentView
-                    .stored(.event(evt.id), placements: evt.placements)
-                if let data = evt.data, !data.isEmpty {
-                    PatternDecodeView(
-                        data: Data(data),
-                        baseAddress: 0,
-                        sessionID: evt.sessionID,
-                        engine: engine,
-                        placements: Binding(
-                            get: { evt.placements.placed(at: nil) },
-                            set: { engine.setPlacements($0, at: nil, in: .event(evt.id)) }
-                        )
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
                 }
+                .buttonStyle(.borderless)
+                .help("Close")
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
 
-            Spacer(minLength: 8)
+            Divider()
 
-            EventSourceBadge(evt: evt, engine: engine)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.background)
-        .contentShape(Rectangle())
-        .contextMenu {
-            Button {
-                Platform.copyToClipboard(engine.transcript(of: [evt]))
-            } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }
-
-            Button {
-                pinAction()
-            } label: {
-                Label("Pin to Notebook", systemImage: "pin")
-            }
-
-            ForEach(instrumentMenuItems) { item in
-                if item.role == .destructive {
-                    Button(role: .destructive) {
-                        item.action()
-                    } label: {
-                        Label(item.title, systemImage: item.systemImage ?? "questionmark.circle")
-                    }
-                } else {
-                    Button {
-                        item.action()
-                    } label: {
-                        Label(item.title, systemImage: item.systemImage ?? "questionmark.circle")
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows) { row in
+                        EventDetailEntry(row: row, engine: engine, selection: $selection, width: width - 16)
+                            .padding(8)
+                        Divider()
                     }
                 }
             }
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         }
     }
+}
 
-    private var deltaText: String? {
-        guard let previousTimestamp else {
-            return nil
+private struct EventDetailEntry: View {
+    let row: EventStreamRow
+    let engine: Engine
+    @Binding var selection: SidebarItemID?
+    let width: CGFloat
+
+    @Environment(\.hexUsesCompactLayout) private var hexUsesCompactLayout
+
+    private var event: RuntimeEvent { row.event }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let traffic = event.traffic {
+                trafficHeader(traffic)
+                trafficPayload
+            } else {
+                header
+                payload
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-        let dt = evt.timestamp.timeIntervalSince(previousTimestamp)
-        guard dt > 0 else { return nil }
-
-        let ms = dt * 1000.0
-
-        if ms < 1.0 {
-            return nil
+    private func trafficHeader(_ traffic: RuntimeEvent.Traffic) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(row.summary.heading)
+                .foregroundStyle(Color(platformColor: traffic.kind.color))
+            Text(row.summary.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-
-        if ms < 1000.0 {
-            return String(format: "+%.0f ms", ms)
-        } else if dt < 60.0 {
-            return String(format: "+%.2f s", dt)
-        } else {
-            return String(format: "+%.0f s", dt)
-        }
+        .font(.system(.caption, design: .monospaced))
     }
 
     @ViewBuilder
-    private var contentView: some View {
-        if let errorView = jsErrorEventView {
-            errorView
-        } else if let consoleView = consoleEventView {
-            consoleView
-        } else if let instrumentView = instrumentEventView {
-            instrumentView
-        } else if case .jsValue(let value) = evt.payload, let sessionID = evt.sessionID {
-            JSInspectValueView(value: value, sessionID: sessionID, engine: engine, selection: $selection)
-                .font(.monospacedContent)
-        } else {
-            RevealingTextView(styled: LumaCore.StyledText(rawEventText), allowance: TextReveal.event, wraps: true)
+    private var trafficPayload: some View {
+        if let details = event.trafficDetails {
+            JSInspectValueView(value: details, sessionID: event.sessionID ?? UUID(), engine: engine, selection: $selection)
                 .font(.system(.footnote, design: .monospaced))
         }
+        if let data = event.data, !data.isEmpty {
+            if !event.placements.isEmpty {
+                decodeView(of: data)
+            } else if let text = event.trafficText {
+                rawText(text)
+            } else {
+                HexView(data: Data(data), bytesPerRow: fittingBytesPerRow(count: data.count))
+            }
+        }
     }
 
-    private var rawEventText: String {
-        if case .raw(let message, _) = evt.payload {
-            return RuntimeEvent.text(ofRawMessage: message)
-        }
-        return String(describing: evt.payload)
+    private func fittingBytesPerRow(count: Int) -> Int {
+        HexLayout.fitting(width: width, byteCount: count, baseAddress: 0, isCompactWidth: hexUsesCompactLayout).bytesPerRow
     }
 
-    private var jsErrorEventView: AnyView? {
-        guard case .jsError(let error) = evt.payload else {
-            return nil
-        }
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(row.summary.heading)
+                .foregroundStyle(.secondary)
+            Text(row.summary.time)
+                .foregroundStyle(.secondary)
+            EventSourceBadge(row: row)
 
-        return AnyView(
-            VStack(alignment: .leading, spacing: 4) {
-                Text(error.text)
-                    .font(.system(.footnote, design: .monospaced))
-                    .foregroundStyle(Color.red)
-                    .textSelection(.enabled)
+            Spacer(minLength: 8)
 
-                if let fileName = error.fileName, let line = error.lineNumber {
-                    Text("\(fileName):\(line)\(error.columnNumber.map { ":\($0)" } ?? "")")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+            ForEach(event.instrumentMenuItems(engine: engine, selection: $selection)) { item in
+                Button(role: item.role == .destructive ? .destructive : nil) {
+                    item.action()
+                } label: {
+                    Label(item.title, systemImage: item.systemImage ?? "questionmark.circle")
                 }
+                .buttonStyle(.borderless)
+            }
+        }
+        .font(.system(.caption, design: .monospaced))
+    }
 
-                if let stack = error.stack, !stack.isEmpty {
-                    Text(stack)
-                        .font(.system(size: 10, weight: .regular, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
+    @ViewBuilder
+    private var payload: some View {
+        content
+            .stored(.event(event.id), placements: event.placements)
+        if let data = event.data, !data.isEmpty {
+            decodeView(of: data)
+        }
+    }
+
+    private func decodeView(of data: [UInt8]) -> some View {
+        PatternDecodeView(
+            data: Data(data),
+            baseAddress: 0,
+            sessionID: event.sessionID,
+            engine: engine,
+            placements: Binding(
+                get: { event.placements.placed(at: nil) },
+                set: { engine.setPlacements($0, at: nil, in: .event(event.id)) }
+            )
+        )
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var content: some View {
+        Group {
+            switch event.payload {
+            case .jsError(let error):
+                jsErrorView(error)
+            case .consoleMessage(let message):
+                consoleView(message)
+            case .jsValue(let value):
+                if let rendered = instrumentView {
+                    rendered
+                } else if let sessionID = event.sessionID {
+                    JSInspectValueView(value: value, sessionID: sessionID, engine: engine, selection: $selection)
+                        .font(.monospacedContent)
+                } else {
+                    rawText(String(describing: event.payload))
+                }
+            case .raw(let message, _):
+                if let rendered = instrumentView {
+                    rendered
+                } else {
+                    rawText(RuntimeEvent.text(ofRawMessage: message))
                 }
             }
-        )
+        }
     }
 
-    private var consoleEventView: AnyView? {
-        guard case .consoleMessage(let message) = evt.payload else {
+    private var instrumentView: AnyView? {
+        guard let instrument = engine.instrument(forEvent: event),
+            let ui = InstrumentUIRegistry.shared.ui(for: instrument)
+        else {
             return nil
         }
 
-        let valueView: AnyView
-        if let line = message.line {
-            valueView = AnyView(
-                RevealingTextView(styled: LumaCore.StyledText(line), allowance: TextReveal.event, wraps: true)
-                    .font(.system(.footnote, design: .monospaced))
-            )
-        } else {
-            valueView = AnyView(
+        return ui.renderEvent(event, engine: engine, selection: $selection)
+    }
+
+    private func rawText(_ text: String) -> some View {
+        RevealingTextView(styled: LumaCore.StyledText(text), allowance: TextReveal.event, wraps: true)
+            .font(.system(.footnote, design: .monospaced))
+    }
+
+    private func jsErrorView(_ error: JSError) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(error.text)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(Color.red)
+                .textSelection(.enabled)
+
+            if let fileName = error.fileName, let line = error.lineNumber {
+                Text("\(fileName):\(line)\(error.columnNumber.map { ":\($0)" } ?? "")")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            if let stack = error.stack, !stack.isEmpty {
+                Text(stack)
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func consoleView(_ message: ConsoleMessage) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            ConsoleLevelBadge(level: message.level)
+
+            if let line = message.line {
+                rawText(line)
+            } else {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(message.values.enumerated()), id: \.0) { _, value in
                         JSInspectValueView(
                             value: value,
-                            sessionID: evt.sessionID ?? UUID(),
+                            sessionID: event.sessionID ?? UUID(),
                             engine: engine,
                             selection: $selection
                         )
                         .font(.system(.footnote, design: .monospaced))
                     }
                 }
-            )
-        }
-
-        return AnyView(
-            HStack(alignment: .top, spacing: 8) {
-                ZStack {
-                    ForEach(ConsoleLevel.allCases, id: \.self) { level in
-                        Text(level.badge)
-                            .hidden()
-                    }
-                    Text(message.level.badge)
-                }
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(message.level.badgeColor.opacity(0.15))
-                .foregroundStyle(message.level.badgeColor)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                valueView
             }
-        )
-    }
-
-    private var instrumentEventView: AnyView? {
-        guard let instrument = engine.instrument(forEvent: evt),
-            let ui = InstrumentUIRegistry.shared.ui(for: instrument)
-        else {
-            return nil
         }
-
-        return ui.renderEvent(evt, engine: engine, selection: $selection)
     }
+}
 
-    private var instrumentMenuItems: [InstrumentEventMenuItem] {
-        guard let instrument = engine.instrument(forEvent: evt),
+private struct EventSourceBadge: View {
+    let row: EventStreamRow
+
+    var body: some View {
+        let color = Color(platformColor: row.sourceColor)
+        Text(row.summary.source)
+            .font(.caption2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15))
+            .foregroundStyle(color)
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+private struct ConsoleLevelBadge: View {
+    let level: ConsoleLevel
+
+    var body: some View {
+        ZStack {
+            ForEach(ConsoleLevel.allCases, id: \.self) { level in
+                Text(level.badge)
+                    .hidden()
+            }
+            Text(level.badge)
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(level.badgeColor.opacity(0.15))
+        .foregroundStyle(level.badgeColor)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+extension RuntimeEvent {
+    fileprivate func instrumentMenuItems(engine: Engine, selection: Binding<SidebarItemID?>) -> [InstrumentEventMenuItem] {
+        guard let instrument = engine.instrument(forEvent: self),
             let ui = InstrumentUIRegistry.shared.ui(for: instrument)
         else {
             return []
         }
 
-        return ui.makeEventContextMenuItems(evt, engine: engine, selection: $selection)
-    }
-}
-
-private struct EventSourceBadge: View {
-    let evt: RuntimeEvent
-    let engine: Engine
-
-    var body: some View {
-        Text(engine.sourceLabel(for: evt))
-            .font(.caption2)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(backgroundColor.opacity(0.15))
-            .foregroundStyle(backgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-    }
-
-    private var backgroundColor: Color {
-        switch evt.source {
-        case .processOutput(let fd):
-            switch fd {
-            case 1: return .gray
-            case 2: return .orange
-            default: return .orange
-            }
-        case .script:
-            return .mint
-        case .console:
-            return .purple
-        case .repl:
-            return .accentColor
-        case .instrument:
-            return .green
-        case .spawnGating(_, _, _, _, let outcome):
-            return outcome == .captured ? .blue : .gray
-        case .engine:
-            return .red
-        }
+        return ui.makeEventContextMenuItems(self, engine: engine, selection: selection)
     }
 }
 

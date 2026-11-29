@@ -64,7 +64,7 @@ struct TracerUI: InstrumentUI {
         }()
 
         return AnyView(
-            TracerEventRowView(
+            TracerEventView(
                 messageView: messageView,
                 sessionID: event.sessionID,
                 backtrace: ev.backtrace,
