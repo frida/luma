@@ -59,10 +59,23 @@ extension Engine {
     }
 
     public func setEventStreamBottomHeight(_ height: Double) {
-        guard projectUIState.eventStreamBottomHeight != height else { return }
+        setEventStreamExtent(\.eventStreamBottomHeight, to: height)
+    }
+
+    public func setEventStreamRightWidth(_ width: Double) {
+        setEventStreamExtent(\.eventStreamRightWidth, to: width)
+    }
+
+    public func setEventStreamWindowSize(width: Double, height: Double) {
+        setEventStreamExtent(\.eventStreamWindowWidth, to: width)
+        setEventStreamExtent(\.eventStreamWindowHeight, to: height)
+    }
+
+    private func setEventStreamExtent(_ extent: WritableKeyPath<ProjectUIState, Double>, to value: Double) {
+        guard projectUIState[keyPath: extent] != value else { return }
         Task { @MainActor [weak self] in
-            guard let self, self.projectUIState.eventStreamBottomHeight != height else { return }
-            self.projectUIState.eventStreamBottomHeight = height
+            guard let self, self.projectUIState[keyPath: extent] != value else { return }
+            self.projectUIState[keyPath: extent] = value
             try? self.store.save(self.projectUIState)
         }
     }

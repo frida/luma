@@ -1,6 +1,8 @@
 import Foundation
+import Observation
 
 @MainActor
+@Observable
 public final class LumaAppState {
     public static let shared: LumaAppState = LumaAppState(paths: .shared)
 
@@ -56,6 +58,8 @@ public final class LumaAppState {
         var instrumentFolderLinks: [String: InstrumentFolderLink]?
         var storeInstallations: [String: StoreInstallation]?
         var approvedHostCode: Set<String>?
+        var eventStreamPosition: EventStreamPosition?
+        var eventStreamDock: EventStreamPosition?
     }
 
     private var stored: Stored
@@ -169,6 +173,22 @@ public final class LumaAppState {
 
     public func isUntitledAutoSavePath(_ path: String) -> Bool {
         path.hasPrefix(paths.untitledDirectory.path + "/") || path == paths.untitledDirectory.path
+    }
+
+    public var eventStreamPosition: EventStreamPosition {
+        get { stored.eventStreamPosition ?? .bottom }
+        set {
+            guard stored.eventStreamPosition != newValue else { return }
+            stored.eventStreamPosition = newValue
+            if newValue != .window {
+                stored.eventStreamDock = newValue
+            }
+            persist()
+        }
+    }
+
+    public func dockEventStream() {
+        eventStreamPosition = stored.eventStreamDock ?? .bottom
     }
 
     public var missionDefaults: MissionDefaults {

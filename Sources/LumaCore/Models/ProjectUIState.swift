@@ -10,6 +10,9 @@ public struct ProjectUIState: Codable, Equatable, Sendable, FetchableRecord, Per
     public var expandedPatternSources: Set<String>
     public var isEventStreamCollapsed: Bool
     public var eventStreamBottomHeight: Double
+    public var eventStreamRightWidth: Double
+    public var eventStreamWindowWidth: Double
+    public var eventStreamWindowHeight: Double
     public var sidePanel: SidePanel?
     public var pharoSnippetsJSON: String?
     public var pharoPageWidth: Double?
@@ -22,6 +25,9 @@ public struct ProjectUIState: Codable, Equatable, Sendable, FetchableRecord, Per
         case expandedPatternSources = "expanded_pattern_sources"
         case isEventStreamCollapsed = "event_stream_collapsed"
         case eventStreamBottomHeight = "event_stream_bottom_height"
+        case eventStreamRightWidth = "event_stream_right_width"
+        case eventStreamWindowWidth = "event_stream_window_width"
+        case eventStreamWindowHeight = "event_stream_window_height"
         case sidePanel = "side_panel"
         case pharoSnippetsJSON = "pharo_snippets_json"
         case pharoPageWidth = "pharo_page_width"
@@ -34,6 +40,9 @@ public struct ProjectUIState: Codable, Equatable, Sendable, FetchableRecord, Per
         expandedPatternSources: Set<String> = [],
         isEventStreamCollapsed: Bool = true,
         eventStreamBottomHeight: Double = 0,
+        eventStreamRightWidth: Double = 0,
+        eventStreamWindowWidth: Double = 0,
+        eventStreamWindowHeight: Double = 0,
         sidePanel: SidePanel? = nil,
         pharoSnippetsJSON: String? = nil,
         pharoPageWidth: Double? = nil,
@@ -44,6 +53,9 @@ public struct ProjectUIState: Codable, Equatable, Sendable, FetchableRecord, Per
         self.expandedPatternSources = expandedPatternSources
         self.isEventStreamCollapsed = isEventStreamCollapsed
         self.eventStreamBottomHeight = eventStreamBottomHeight
+        self.eventStreamRightWidth = eventStreamRightWidth
+        self.eventStreamWindowWidth = eventStreamWindowWidth
+        self.eventStreamWindowHeight = eventStreamWindowHeight
         self.sidePanel = sidePanel
         self.pharoSnippetsJSON = pharoSnippetsJSON
         self.pharoPageWidth = pharoPageWidth

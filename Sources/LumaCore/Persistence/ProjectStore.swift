@@ -22,7 +22,7 @@ public enum ProjectStoreError: Error, LocalizedError {
 public final class ProjectStore: Sendable {
     public static let didEditNotification = Notification.Name("LumaCore.ProjectStore.didEdit")
     public static let didRecordNotification = Notification.Name("LumaCore.ProjectStore.didRecord")
-    private static let formatVersion = 7
+    private static let formatVersion = 8
 
     public let instanceID = UUID()
     private let db: DatabaseQueue
@@ -2125,6 +2125,9 @@ public final class ProjectStore: Sendable {
             t.column("expanded_pattern_sources", .text).notNull().defaults(to: "[]")
             t.column("event_stream_collapsed", .boolean).notNull().defaults(to: true)
             t.column("event_stream_bottom_height", .double).notNull().defaults(to: 0)
+            t.column("event_stream_right_width", .double).notNull().defaults(to: 0)
+            t.column("event_stream_window_width", .double).notNull().defaults(to: 0)
+            t.column("event_stream_window_height", .double).notNull().defaults(to: 0)
             t.column("side_panel", .text)
             t.column("pharo_snippets_json", .text)
             t.column("pharo_page_width", .double)
