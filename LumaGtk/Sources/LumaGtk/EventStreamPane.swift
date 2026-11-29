@@ -1,29 +1,10 @@
 import Adw
-import CGraphene
-import CLuma
-import CPango
+import CGtk
 import Foundation
 import Gdk
-import struct Graphene.PointRef
 import Gtk
 import LumaCore
 import Observation
-
-private func computePoint<Src: WidgetProtocol, Dst: WidgetProtocol>(
-    x: Double,
-    y: Double,
-    from src: Src,
-    to dst: Dst
-) -> (x: Double, y: Double) {
-    var source = graphene_point_t(x: Float(x), y: Float(y))
-    var destination = graphene_point_t(x: 0, y: 0)
-    _ = withUnsafeMutablePointer(to: &source) { srcPtr in
-        withUnsafeMutablePointer(to: &destination) { dstPtr in
-            src.computePoint(target: dst, point: PointRef(srcPtr), outPoint: PointRef(dstPtr))
-        }
-    }
-    return (Double(destination.x), Double(destination.y))
-}
 
 @MainActor
 final class EventStreamPane {
@@ -47,22 +28,29 @@ final class EventStreamPane {
     private let liveIndicatorBox: Box
     private let liveDot: Label
     private let liveLabel: Label
+    private let content: Paned
     private let scroll: ScrolledWindow
     private let listOverlay: Overlay
     private let notShownLabel = Label(str: "")
-    private let eventList: ListView
+    private let eventTable: ColumnView
     private let eventModel = StringList(strings: nil)
-    private let eventRows = SignalListItemFactory()
-    private var boundRows: [UnsafeMutableRawPointer: Widget] = [:]
-    private var shownEvents: [RuntimeEvent] = []
-    private var trimmedSinceShown = 0
-    private var lastShown = Date.distantPast
-    private var showScheduled = false
+    private let eventSelection: MultiSelection
+    private var isSplicingRows = false
+    private var listedIDs: Set<UUID> = []
+    private var isPointerDown = false
+    private var streamClickedOpen: Int?
+    private let detailPane: Box
+    private let detailSummary: Box
+    private let detailModel = StringList(strings: nil)
+    private let detailList: ListView
+    private var detailEvents: [RuntimeEvent] = []
+    private var itemOwners: [UnsafeMutableRawPointer: [AnyObject]] = [:]
+    private var builtOwners: [AnyObject] = []
+    private var isDetailPlaced = false
     private let emptyStateBox: Box
     private let emptyStateTitle: Label
     private let emptyStateSubtitle: Label
     private let pendingPillButton: Button
-    private let dateFormatter: DateFormatter
 
     var onNavigateToHook: ((UUID, UUID, UUID) -> Void)?
     var onCollapsedChanged: ((Bool) -> Void)?
@@ -80,7 +68,7 @@ final class EventStreamPane {
     private let expandedHeightRequest: Int = 320
 
     private var displayedEvents: [RuntimeEvent] = []
-    private var filteredEvents: [RuntimeEvent] = []
+    private var rows: [RuntimeEvent] = []
 
     private var enabledSources: Set<EventSourceFilter> = Set(EventSourceFilter.allCases)
     private var selectedProcessName: String?
@@ -193,18 +181,17 @@ final class EventStreamPane {
         collapseCaretButton.tooltipText = "Hide the event stream"
         filterBar.append(child: collapseCaretButton)
 
-        let eventSelection = NoSelection(model: eventModel)
-        eventList = ListView(model: eventSelection, factory: eventRows)
+        eventSelection = MultiSelection(model: eventModel)
+        eventTable = ColumnView(model: eventSelection)
         _ = g_object_ref(eventModel.ptr)
         _ = g_object_ref(eventSelection.ptr)
-        eventList.hexpand = true
+        eventTable.add(cssClass: "data-table")
+        eventTable.reorderable = false
 
         scroll = ScrolledWindow()
         scroll.hexpand = true
         scroll.vexpand = true
-        scroll.set(naturallyTallChild: eventList)
-        scroll.propagateNaturalHeight = true
-        scroll.valign = .end
+        scroll.set(child: eventTable)
 
         emptyStateBox = Box(orientation: .vertical, spacing: 6)
         emptyStateBox.halign = .center
@@ -253,11 +240,51 @@ final class EventStreamPane {
         listOverlay.set(child: WidgetRef(scroll))
         listOverlay.addOverlay(widget: emptyStateBox)
         listOverlay.addOverlay(widget: pendingPillButton)
-        listOverlay.visible = false
-        widget.append(child: listOverlay)
 
-        dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "HH:mm:ss"
+        detailSummary = Box(orientation: .horizontal, spacing: 10)
+        detailSummary.hexpand = true
+
+        let closeDetailButton = Button()
+        closeDetailButton.set(iconName: "window-close-symbolic")
+        closeDetailButton.add(cssClass: "flat")
+        closeDetailButton.add(cssClass: "circular")
+        closeDetailButton.tooltipText = "Close"
+
+        let detailHeader = Box(orientation: .horizontal, spacing: 10)
+        detailHeader.marginStart = Self.cellInset
+        detailHeader.marginEnd = Self.cellInset
+        detailHeader.append(child: detailSummary)
+        detailHeader.append(child: closeDetailButton)
+
+        let detailFactory = SignalListItemFactory()
+        detailList = ListView(model: NoSelection(model: detailModel), factory: detailFactory)
+        _ = g_object_ref(detailModel.ptr)
+        _ = g_object_ref(detailFactory.ptr)
+        detailList.add(cssClass: "luma-event-detail")
+        detailList.showSeparators = true
+        detailList.vscrollPolicy = .natural
+
+        let detailScroll = ScrolledWindow()
+        detailScroll.setPolicy(hscrollbarPolicy: .never, vscrollbarPolicy: .automatic)
+        detailScroll.hexpand = true
+        detailScroll.vexpand = true
+        detailScroll.set(child: detailList)
+
+        detailPane = Box(orientation: .vertical, spacing: 0)
+        detailPane.append(child: detailHeader)
+        detailPane.append(child: detailScroll)
+        detailPane.visible = false
+
+        content = Paned(orientation: .horizontal)
+        content.startChild = WidgetRef(listOverlay)
+        content.endChild = WidgetRef(detailPane)
+        content.resizeStartChild = true
+        content.resizeEndChild = true
+        content.shrinkStartChild = false
+        content.shrinkEndChild = false
+        content.vexpand = true
+        content.visible = false
+        widget.append(child: content)
 
         toggleButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated {
@@ -286,13 +313,27 @@ final class EventStreamPane {
             }
         }
 
+        pendingPillButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.setPaused(false)
+            }
+        }
+
         let userScroll = EventControllerScroll(flags: .vertical)
         userScroll.onScroll { [weak self] _, _, dy in
             MainActor.assumeIsolated { self?.userScrolled(by: dy) }
             return false
         }
         scroll.add(controller: userScroll)
-        configureRows()
+        addColumns()
+        followSelection()
+        showDetailItems(of: detailFactory)
+
+        closeDetailButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.hideDetail()
+            }
+        }
 
         soundEventsToggle.onToggled { [weak self] button in
             MainActor.assumeIsolated {
@@ -304,7 +345,7 @@ final class EventStreamPane {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.overflowMenuButton.popdown()
-                self.copyToClipboard(self.filteredEvents)
+                self.copyToClipboard(self.rows)
             }
         }
 
@@ -426,7 +467,7 @@ final class EventStreamPane {
         collapsedBar.visible = isCollapsed
         filterBar.visible = !isCollapsed
         headerSeparator.visible = !isCollapsed
-        listOverlay.visible = !isCollapsed
+        content.visible = !isCollapsed
         showNotShown()
         if isCollapsed {
             widget.remove(cssClass: "is-expanded")
@@ -437,11 +478,10 @@ final class EventStreamPane {
 
     private func handleEventsAppended(_ newEvents: ArraySlice<RuntimeEvent>) {
         guard let engine else { return }
-        let delta = newEvents.count
         reportActivity(totalReceived: engine.eventLog.totalReceived)
 
         if isCollapsed || isPaused {
-            pendingNewEvents += delta
+            pendingNewEvents += newEvents.count
             lastSeenTotal = engine.eventLog.totalReceived
             if isCollapsed { updateBar() } else { updatePendingPill() }
             return
@@ -449,31 +489,39 @@ final class EventStreamPane {
 
         lastSeenTotal = engine.eventLog.totalReceived
         displayedEvents.append(contentsOf: newEvents)
-
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasSearch = !trimmed.isEmpty
-        var appended = 0
-
-        for event in newEvents {
-            let kind = EventSourceFilter.from(event.source)
-            guard enabledSources.contains(kind) else { continue }
-            if let name = selectedProcessName, processName(for: event) != name { continue }
-            if hasSearch {
-                let haystack = "\(searchBlob(for: event)) \(contextString(for: event))"
-                if haystack.range(of: trimmed, options: .caseInsensitive) == nil { continue }
-            }
-            filteredEvents.append(event)
-            appended += 1
+        if displayedEvents.count > engine.eventLog.maxInMemory {
+            displayedEvents.removeFirst(displayedEvents.count - engine.eventLog.maxInMemory)
         }
-        keepLast(engine.eventLog.maxVisible)
+
+        let query = trimmedSearch
+        let admitted = newEvents.filter { admits($0, matching: query) }
+        let excess = max(0, rows.count + admitted.count - engine.eventLog.maxInMemory)
+        rows.removeFirst(excess)
+        spliceRows(at: 0, removing: excess, adding: 0)
+        rows.append(contentsOf: admitted)
+        spliceRows(at: rows.count - admitted.count, removing: 0, adding: admitted.count)
         showNotShown()
 
-        if appended > 0 {
+        if !admitted.isEmpty {
             emptyStateBox.visible = false
-            showSoon()
+            showNewest()
         }
         updateBar()
         updatePendingPill()
+    }
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func admits(_ event: RuntimeEvent, matching query: String) -> Bool {
+        guard enabledSources.contains(EventSourceFilter(event.source)) else { return false }
+        guard selectedProcessName != nil || !query.isEmpty else { return true }
+        let summary = engine!.eventSummary(for: event)
+        if let name = selectedProcessName, summary.process != name {
+            return false
+        }
+        return query.isEmpty || summary.matches(query)
     }
 
     private func showNotShown() {
@@ -482,29 +530,19 @@ final class EventStreamPane {
         notShownLabel.visible = !isCollapsed && text != nil
     }
 
-    private func keepLast(_ count: Int) {
-        if displayedEvents.count > count {
-            displayedEvents.removeFirst(displayedEvents.count - count)
-        }
-        let excess = filteredEvents.count - count
-        guard excess > 0 else { return }
-        filteredEvents.removeFirst(excess)
-        trimmedSinceShown += excess
-    }
-
     private func handleEventUpdated(_ event: RuntimeEvent) {
         if let index = displayedEvents.lastIndex(where: { $0.id == event.id }) {
             displayedEvents[index] = event
         }
-        guard let index = filteredEvents.firstIndex(where: { $0.id == event.id }) else { return }
-        filteredEvents[index] = event
-        replaceRow(at: index)
-    }
-
-    private func replaceRow(at index: Int) {
-        showPending()
-        shownEvents[index] = filteredEvents[index]
-        spliceRows(at: index, removing: 1, adding: 1)
+        if let index = rows.lastIndex(where: { $0.id == event.id }) {
+            rows[index] = event
+            spliceRows(at: index, removing: 1, adding: 1)
+        }
+        if let index = detailEvents.firstIndex(where: { $0.id == event.id }) {
+            detailEvents[index] = event
+            showDetailSummary()
+            Self.splicePlaceholders(in: detailModel, at: index, removing: 1, adding: 1)
+        }
     }
 
     private func syncSnapshot() {
@@ -529,127 +567,81 @@ final class EventStreamPane {
 
     private func handleEventsCleared() {
         displayedEvents.removeAll()
-        filteredEvents.removeAll()
         pendingNewEvents = 0
         lastSeenTotal = engine?.eventLog.totalReceived ?? 0
-        refreshRows()
-        updateBar()
+        hideDetail()
+        rebuildFiltered()
         updatePendingPill()
     }
 
     private func rebuildFiltered() {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasSearch = !trimmed.isEmpty
-
-        filteredEvents = displayedEvents.filter { evt in
-            let kind = EventSourceFilter.from(evt.source)
-            guard enabledSources.contains(kind) else { return false }
-            if let name = selectedProcessName {
-                guard processName(for: evt) == name else { return false }
-            }
-            if hasSearch {
-                let haystack = "\(searchBlob(for: evt)) \(contextString(for: evt))"
-                if haystack.range(of: trimmed, options: .caseInsensitive) == nil {
-                    return false
-                }
-            }
-            return true
+        let query = trimmedSearch
+        let previousCount = rows.count
+        rows = displayedEvents.filter { admits($0, matching: query) }
+        listedIDs = Set(detailEvents.map(\.id))
+        spliceRows(at: 0, removing: previousCount, adding: rows.count)
+        emptyStateBox.visible = rows.isEmpty
+        if rows.isEmpty {
+            applyEmptyState()
         }
-
-        refreshRows()
         updateBar()
     }
 
-    private var rowOwners: [ObjectIdentifier: [AnyObject]] = [:]
-    private var buildingOwners: [AnyObject] = []
-
-    private func refreshRows() {
-        shownEvents = filteredEvents
-        trimmedSinceShown = 0
-        spliceRows(at: 0, removing: Int(eventModel.nItems), adding: filteredEvents.count)
-        emptyStateBox.visible = filteredEvents.isEmpty
-        if filteredEvents.isEmpty {
-            applyEmptyState()
-        }
-    }
-
-    private func configureRows() {
-        eventRows.onSetup { _, object in
-            MainActor.assumeIsolated {
-                ListItemRef(raw: object.ptr).set(child: Box(orientation: .vertical, spacing: 0))
-            }
-        }
-        eventRows.onBind { [weak self] _, object in
-            MainActor.assumeIsolated {
-                self?.bindRow(ListItemRef(raw: object.ptr))
-            }
-        }
-        eventRows.onUnbind { [weak self] _, object in
-            MainActor.assumeIsolated {
-                self?.unbindRow(ListItemRef(raw: object.ptr))
-            }
-        }
-    }
-
-    private func bindRow(_ item: ListItemRef) {
-        let position = Int(item.position)
-        let previousTimestamp = position > 0 ? shownEvents[position - 1].timestamp : nil
-        let row = makeRow(for: shownEvents[position], previousTimestamp: previousTimestamp)
-        BoxRef(raw: item.child!.ptr).append(child: row)
-        boundRows[item.ptr] = row
-    }
-
-    private func unbindRow(_ item: ListItemRef) {
-        guard let row = boundRows.removeValue(forKey: item.ptr) else { return }
-        BoxRef(raw: item.child!.ptr).remove(child: row)
-        rowOwners[ObjectIdentifier(row)] = nil
-    }
-
-    private func showSoon() {
-        guard !showScheduled else { return }
-        let wait = lastShown.addingTimeInterval(Self.showInterval).timeIntervalSinceNow
-        guard wait > 0 else { return showPending() }
-        showScheduled = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard let self else { return }
-            self.showScheduled = false
-            self.showPending()
-        }
-    }
-
-    private static let showInterval = 0.5
-
-    private func showPending() {
-        let removing = min(trimmedSinceShown, shownEvents.count)
-        let adding = filteredEvents.count - (shownEvents.count - removing)
-        guard removing > 0 || adding > 0 else { return }
-        shownEvents = filteredEvents
-        trimmedSinceShown = 0
-        lastShown = Date()
-        spliceRows(at: 0, removing: removing, adding: 0)
-        spliceRows(at: Int(eventModel.nItems), removing: 0, adding: adding)
-        if !isPaused && !isCollapsed {
-            showNewest()
-        }
-    }
-
-    private func showNewest() {
-        guard eventModel.nItems > 0 else { return }
-        eventList.scrollTo(pos: Int(eventModel.nItems) - 1, flags: .none)
-    }
-
     private func spliceRows(at position: Int, removing removals: Int, adding additions: Int) {
+        guard removals > 0 || additions > 0 else { return }
+        isSplicingRows = true
+        Self.splicePlaceholders(in: eventModel, at: position, removing: removals, adding: additions)
+        keepSelection()
+        isSplicingRows = false
+    }
+
+    private static func splicePlaceholders(in model: StringList, at position: Int, removing removals: Int, adding additions: Int) {
         "".withCString { blank in
             let items = [UnsafePointer<CChar>?](repeating: blank, count: additions) + [nil]
             items.withUnsafeBufferPointer {
-                eventModel.splice(position: position, nRemovals: removals, additions: $0.baseAddress)
+                model.splice(position: position, nRemovals: removals, additions: $0.baseAddress)
             }
         }
     }
 
+    private func keepSelection() {
+        guard !listedIDs.isEmpty else { return }
+        let positions = selectedPositions()
+        if positions.count == listedIDs.count, positions.allSatisfy({ listedIDs.contains(rows[$0].id) }) {
+            return
+        }
+        let listed = rows.indices.filter { listedIDs.contains(rows[$0].id) }
+        listedIDs = Set(listed.map { rows[$0].id })
+        select(listed)
+    }
+
+    private func selectedPositions() -> [Int] {
+        let selection = Bitset(raw: eventSelection.getSelection().ptr)
+        var iterator = GtkBitsetIter()
+        var position: guint = 0
+        var positions: [Int] = []
+        var more = gtk_bitset_iter_init_first(&iterator, selection.bitset_ptr, &position)
+        while more != 0 {
+            positions.append(Int(position))
+            more = gtk_bitset_iter_next(&iterator, &position)
+        }
+        return positions
+    }
+
+    private func select(_ positions: [Int]) {
+        let selected = Bitset.newEmpty()!
+        for position in positions {
+            selected.add(value: position)
+        }
+        _ = eventSelection.setSelection(selected: selected, mask: Bitset(range: 0, nItems: rows.count))
+    }
+
+    private func showNewest() {
+        guard !isPaused, !isCollapsed, !rows.isEmpty else { return }
+        eventTable.scrollTo(pos: rows.count - 1, flags: .none)
+    }
+
     private func applyEmptyState() {
-        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSourceFilter = enabledSources != Set(EventSourceFilter.allCases)
         let hasProcessFilter = selectedProcessName != nil
 
@@ -701,18 +693,7 @@ final class EventStreamPane {
             let plural = pendingNewEvents == 1 ? "" : "s"
             pendingPillButton.label = "Show \(pendingNewEvents) new event\(plural)"
         }
-        pendingPillButton.onClicked { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.isPaused = false
-                self.pauseButton.active = false
-                self.pauseButton.label = "Pause"
-                self.syncSnapshot()
-                self.updateLiveIndicator()
-            }
-        }
     }
-
 
     private func rebuildSourceFilterMenu() {
         let popover = Popover()
@@ -779,7 +760,7 @@ final class EventStreamPane {
         }
         box.append(child: allButton)
 
-        let names = Set(displayedEvents.map { processName(for: $0) }).filter { !$0.isEmpty }.sorted()
+        let names = engine.map { engine in Set(displayedEvents.compactMap { engine.eventSummary(for: $0).process }).sorted() } ?? []
         if !names.isEmpty {
             box.append(child: Separator(orientation: .horizontal))
         }
@@ -806,325 +787,297 @@ final class EventStreamPane {
         }
     }
 
-    private func makeRow(for event: RuntimeEvent, previousTimestamp: Date?) -> Widget {
-        let row = Box(orientation: .horizontal, spacing: 8)
-        row.marginStart = 12
-        row.marginEnd = 12
-        row.marginTop = 2
-        row.marginBottom = 2
+    private func addColumns() {
+        addColumn("#", width: Self.width(of: Self.makeNumber("000000")), cell: { Self.makeNumber("") }) { [weak self] cell, position in
+            guard let self else { return }
+            LabelRef(raw: cell.ptr).setText(str: String(self.summary(at: position).index))
+        }
+        addColumn("", width: Self.width(of: Self.makeDirection()), cell: { Self.makeDirection() }) { [weak self] cell, position in
+            guard let self else { return }
+            Self.show(self.summary(at: position).traffic, inDirection: LabelRef(raw: cell.ptr))
+        }
+        addColumn("Time", width: Self.width(of: Self.makeDimText("00:00:00.000")), cell: { Self.makeDimText("") }) {
+            [weak self] cell, position in
+            guard let self else { return }
+            LabelRef(raw: cell.ptr).setText(str: self.summary(at: position).time)
+        }
+        addColumn("\u{0394}", width: Self.width(of: Self.makeDimText("+99.9 s")), cell: { Self.makeDelta() }) {
+            [weak self] cell, position in
+            guard let self else { return }
+            LabelRef(raw: cell.ptr).setText(str: self.delta(at: position) ?? "")
+        }
+        addColumn("Process", width: Self.width(of: Self.makeProcessCell(name: "process", pid: "1234567")), cell: {
+            Self.makeProcessCell(name: "", pid: "")
+        }) { [weak self] cell, position in
+            guard let self else { return }
+            let summary = self.summary(at: position)
+            let name = LabelRef(raw: cell.firstChild!.ptr)
+            name.setText(str: summary.process ?? "")
+            LabelRef(raw: name.nextSibling!.ptr).setText(str: summary.pid.map(String.init) ?? "")
+        }
+        addColumn("Source", width: Self.width(of: Self.makeSourceBadge()), cell: { Self.makeSourceCell() }) {
+            [weak self] cell, position in
+            guard let self else { return }
+            Self.show(self.summary(at: position), inSourceBadge: LabelRef(raw: cell.firstChild!.ptr))
+        }
+        addColumn("Summary", width: nil, cell: { Self.makeSummaryCell() }) { [weak self] cell, position in
+            guard let self else { return }
+            Self.show(self.rows[position], self.summary(at: position), inSummaryCell: cell)
+        }
+        addColumn("Size", width: Self.width(of: Self.makeNumber("000000")), cell: { Self.makeNumber("") }) { [weak self] cell, position in
+            guard let self else { return }
+            LabelRef(raw: cell.ptr).setText(str: self.summary(at: position).size.map(String.init) ?? "")
+        }
+    }
 
-        let delta = Label(str: deltaText(from: previousTimestamp, to: event.timestamp) ?? " ")
-        delta.add(cssClass: "dim-label")
-        delta.add(cssClass: "monospace")
-        delta.add(cssClass: "luma-event-delta")
-        delta.halign = .start
-        delta.setSizeRequest(width: 64, height: -1)
-        delta.centerOnFirstMonospaceLine()
-        row.append(child: delta)
-
-        let content = Box(orientation: .vertical, spacing: 4)
-        content.hexpand = true
-        row.append(child: content)
-
-        if let tracerWidget = makeTracerPayload(for: event) {
-            content.append(child: tracerWidget)
-        } else if let errorWidget = makeJSErrorPayload(for: event) {
-            content.append(child: errorWidget)
-        } else if let consoleWidget = makeConsolePayload(for: event) {
-            content.append(child: consoleWidget)
-        } else if let expandable = makeExpandablePayload(for: event) {
-            content.append(child: expandable)
+    private func addColumn(
+        _ title: String,
+        width: Int?,
+        cell makeCell: @escaping () -> Widget,
+        show: @escaping (WidgetRef, Int) -> Void
+    ) {
+        let factory = SignalListItemFactory()
+        factory.onSetup { [weak self] _, object in
+            MainActor.assumeIsolated {
+                let item = ListItemRef(raw: object.ptr)
+                let cell = makeCell()
+                self?.attachRowMenu(to: cell, of: item)
+                item.set(child: cell)
+            }
+        }
+        factory.onBind { _, object in
+            MainActor.assumeIsolated {
+                let item = ListItemRef(raw: object.ptr)
+                show(item.child!, item.position)
+            }
+        }
+        let column = ColumnViewColumn(title: title, factory: factory)
+        _ = g_object_ref(factory.ptr)
+        column.resizable = true
+        if let width {
+            column.fixedWidth = width + Self.cellPadding
         } else {
-            content.append(child: makeClippedPayload(payloadString(for: event)))
+            column.expand = true
         }
-        if let dataView = makeDataView(for: event) {
-            content.append(child: dataView)
-        }
-
-        let badge = makeSourceBadge(for: event)
-        badge.halign = .end
-        badge.centerOnFirstMonospaceLine()
-        row.append(child: badge)
-
-        attachRowContextMenu(to: row, event: event)
-        rowOwners[ObjectIdentifier(row)] = buildingOwners
-        buildingOwners = []
-        return row
+        eventTable.append(column: column)
     }
 
-    private func makeDataView(for event: RuntimeEvent) -> Widget? {
-        guard let engine, let data = event.data, !data.isEmpty else { return nil }
-        let eventID = event.id
-        let decode = PatternDecodeView(
-            engine: engine, sessionID: event.sessionID, data: Data(data), baseAddress: 0,
-            placements: event.placements.placed(at: nil), sizing: .capped
-        ) { [weak engine] placements in
-            engine?.setPlacements(placements, at: nil, in: .event(eventID))
-        }
-        buildingOwners.append(decode)
-        return decode.widget
+    private static let cellPadding = 16
+    private static let cellInset = 6
+
+    private func summary(at position: Int) -> EventSummary {
+        engine!.eventSummary(for: rows[position])
     }
 
-    private func deltaText(from previous: Date?, to current: Date) -> String? {
-        guard let previous else { return nil }
-        let dt = current.timeIntervalSince(previous)
-        guard dt > 0 else { return nil }
-        let ms = dt * 1000.0
-        if ms < 1.0 { return nil }
-        if ms < 1000.0 {
-            return String(format: "+%.0f ms", ms)
-        } else if dt < 60.0 {
-            return String(format: "+%.2f s", dt)
-        } else {
-            return String(format: "+%.0f s", dt)
-        }
+    private func delta(at position: Int) -> String? {
+        guard position > 0 else { return nil }
+        return EventSummary.delta(from: rows[position - 1].timestamp, to: rows[position].timestamp)
     }
 
-    private func makeSourceBadge(for event: RuntimeEvent) -> Widget {
-        let label = Label(str: engine!.sourceLabel(for: event))
-        label.add(cssClass: "luma-event-badge")
-        label.add(cssClass: "luma-event-source-\(colorIndex(for: badgeColorKey(for: event)))")
+    private static func width(of widget: Widget) -> Int {
+        widget.naturalSize(along: .horizontal)
+    }
+
+    private static func makeDimText(_ text: String) -> Label {
+        let label = Label(str: text)
+        label.add(cssClass: "dim-label")
+        label.add(cssClass: "monospace")
+        label.xalign = 0
         return label
     }
 
-    private func colorIndex(for key: String) -> Int {
-        var hash: UInt32 = 5381
-        for byte in key.utf8 {
-            hash = (hash &* 33) &+ UInt32(byte)
-        }
-        return Int(hash % 8)
+    private static func makeDelta() -> Label {
+        let label = makeDimText("")
+        label.xalign = 1
+        return label
     }
 
-    private func badgeColorKey(for event: RuntimeEvent) -> String {
-        switch event.source {
-        case .processOutput(let fd):
-            switch fd {
-            case 1: return "stdout"
-            case 2: return "stderr"
-            default: return "fd\(fd)"
-            }
-        case .script: return "script"
-        case .console: return "console"
-        case .repl: return "repl"
-        case .instrument:
-            if let instance = instrument(for: event), let engine {
-                return engine.descriptor(for: instance).displayName
-            }
-            return "Instrument"
-        case .spawnGating(_, _, _, _, let outcome):
-            return outcome == .captured ? "spawn-captured" : "spawn-released"
-        case .engine:
-            return "engine"
+    private static func makeNumber(_ text: String) -> Label {
+        let label = Label(str: text)
+        label.add(cssClass: "monospace")
+        label.xalign = 1
+        return label
+    }
+
+    private static func makeDirection() -> Label {
+        let label = Label(str: "\u{2192}")
+        label.add(cssClass: "luma-traffic-mark")
+        return label
+    }
+
+    private static func show(_ traffic: RuntimeEvent.Traffic.Kind?, inDirection label: LabelRef) {
+        label.setText(str: traffic.map(arrow) ?? "")
+        swapClass(of: label, to: traffic.map(trafficClass), among: trafficClasses)
+    }
+
+    private static func arrow(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
+        switch traffic {
+        case .opened: return "+"
+        case .sent: return "\u{2192}"
+        case .received: return "\u{2190}"
+        case .closed: return "\u{2212}"
         }
     }
 
-    private func instrument(for event: RuntimeEvent) -> LumaCore.InstrumentInstance? {
-        guard case .instrument(let id, _) = event.source,
-            let sid = event.sessionID
-        else { return nil }
-        return engine?.instrument(id: id, sessionID: sid)
+    private static func trafficClass(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
+        switch traffic {
+        case .sent: return "luma-traffic-sent"
+        case .received: return "luma-traffic-received"
+        case .opened, .closed: return "luma-traffic-control"
+        }
     }
 
-    private func makeJSErrorPayload(for event: RuntimeEvent) -> Widget? {
-        guard case .jsError(let error) = event.payload else { return nil }
-        let column = Box(orientation: .vertical, spacing: 2)
-        column.hexpand = true
+    private static let trafficClasses = ["luma-traffic-sent", "luma-traffic-received", "luma-traffic-control"]
 
-        let textLabel = Label(str: error.text)
-        textLabel.add(cssClass: "monospace")
-        textLabel.add(cssClass: "luma-event-jserror")
-        textLabel.halign = .fill
-        textLabel.xalign = 0
-        textLabel.hexpand = true
-        textLabel.wrap = true
-        textLabel.selectable = true
-        column.append(child: textLabel)
-
-        if let fileName = error.fileName, let line = error.lineNumber {
-            let colSuffix = error.columnNumber.map { ":\($0)" } ?? ""
-            let loc = Label(str: "\(fileName):\(line)\(colSuffix)")
-            loc.add(cssClass: "dim-label")
-            loc.add(cssClass: "caption")
-            loc.halign = .start
-            loc.marginStart = 12
-            loc.selectable = true
-            column.append(child: loc)
-        }
-
-        if let stack = error.stack, !stack.isEmpty {
-            let stackLabel = Label(str: stack)
-            stackLabel.add(cssClass: "monospace")
-            stackLabel.add(cssClass: "dim-label")
-            stackLabel.halign = .fill
-            stackLabel.xalign = 0
-            stackLabel.marginStart = 12
-            stackLabel.wrap = true
-            stackLabel.selectable = true
-            column.append(child: stackLabel)
-        }
-
-        return column
+    private static func makeProcessCell(name: String, pid: String) -> Box {
+        let cell = Box(orientation: .horizontal, spacing: 6)
+        let nameLabel = Label(str: name)
+        nameLabel.xalign = 0
+        nameLabel.ellipsize = .end
+        cell.append(child: nameLabel)
+        cell.append(child: makeDimText(pid))
+        return cell
     }
 
-    private func makeConsolePayload(for event: RuntimeEvent) -> Widget? {
-        guard case .consoleMessage(let message) = event.payload else { return nil }
-        let row = Box(orientation: .horizontal, spacing: 8)
-        row.hexpand = true
-
-        let badge = Self.makeLevelBadge(message.level)
-        badge.setSizeRequest(width: Self.levelBadgeWidth, height: -1)
-        badge.centerOnFirstMonospaceLine()
-        row.append(child: badge)
-
-        if let line = message.line {
-            row.append(child: makeClippedPayload(line))
-        } else if let engine, let sessionID = event.sessionID {
-            let column = Box(orientation: .vertical, spacing: 4)
-            column.hexpand = true
-            for value in message.values {
-                let wrapper = JSInspectValueWidget.make(value: value, engine: engine, sessionID: sessionID, stored: .event(event.id))
-                buildingOwners.append(wrapper)
-                wrapper.widget.halign = .fill
-                wrapper.widget.hexpand = true
-                column.append(child: wrapper.widget)
-            }
-            row.append(child: column)
-        } else {
-            row.append(child: makeClippedPayload(message.values.map { $0.inlineDescription }.joined(separator: " ")))
-        }
-
-        return row
+    private static func makeSourceCell() -> Box {
+        let cell = Box(orientation: .horizontal, spacing: 0)
+        cell.append(child: makeSourceBadge())
+        return cell
     }
 
-    private static let levelBadgeWidth = ConsoleLevel.allCases.map { makeLevelBadge($0).naturalSize(along: .horizontal) }.max()!
+    private static func makeSourceBadge() -> Label {
+        let badge = Label(str: "Script Runtime")
+        badge.add(cssClass: "luma-event-badge")
+        badge.ellipsize = .end
+        return badge
+    }
+
+    private static func show(_ summary: EventSummary, inSourceBadge badge: LabelRef) {
+        badge.setText(str: summary.source)
+        badge.tooltipText = summary.source
+        swapClass(of: badge, to: sourceClasses[summary.sourceColor], among: sourceClasses)
+    }
+
+    private static let sourceClasses = (0..<8).map { "luma-event-source-\($0)" }
+
+    private static func swapClass(of widget: some WidgetProtocol, to wanted: String?, among classes: [String]) {
+        for cssClass in classes where cssClass != wanted {
+            widget.remove(cssClass: cssClass)
+        }
+        if let wanted {
+            widget.add(cssClass: wanted)
+        }
+    }
+
+    private static func makeSummaryCell() -> Box {
+        let cell = Box(orientation: .horizontal, spacing: 6)
+        let badge = makeLevelBadge(.error)
+        badge.setSizeRequest(width: levelBadgeWidth, height: -1)
+        cell.append(child: badge)
+        let text = Label(str: "")
+        text.add(cssClass: "monospace")
+        text.xalign = 0
+        text.hexpand = true
+        text.ellipsize = .end
+        cell.append(child: text)
+        return cell
+    }
+
+    private static func show(_ event: RuntimeEvent, _ summary: EventSummary, inSummaryCell cell: WidgetRef) {
+        let badge = LabelRef(raw: cell.firstChild!.ptr)
+        let text = LabelRef(raw: badge.nextSibling!.ptr)
+        let badged = summary.level.flatMap { isBadged($0) ? $0 : nil }
+        badge.visible = badged != nil
+        if let badged {
+            badge.setText(str: badged.badge)
+            swapClass(of: badge, to: levelClass(badged), among: levelClasses)
+        }
+        text.setText(str: summary.summary)
+        swapClass(of: text, to: emphasisClass(of: event, summary), among: emphasisClasses)
+    }
+
+    private static func emphasisClass(of event: RuntimeEvent, _ summary: EventSummary) -> String? {
+        if case .jsError = event.payload {
+            return "luma-event-error"
+        }
+        switch summary.level {
+        case .error: return "luma-event-error"
+        case .warning: return "luma-event-warning"
+        case .debug: return "dim-label"
+        case .info, nil: return nil
+        }
+    }
+
+    private static let emphasisClasses = ["luma-event-error", "luma-event-warning", "dim-label"]
+
+    private static func isBadged(_ level: ConsoleLevel) -> Bool {
+        level == .warning || level == .error
+    }
+
+    private static let levelBadgeWidth = ConsoleLevel.allCases
+        .filter { isBadged($0) }
+        .map { makeLevelBadge($0).naturalSize(along: .horizontal) }
+        .max()!
 
     private static func makeLevelBadge(_ level: ConsoleLevel) -> Label {
         let badge = Label(str: level.badge)
         badge.add(cssClass: "luma-event-badge")
-        badge.add(cssClass: "luma-event-level-\(levelClass(level))")
+        badge.add(cssClass: levelClass(level))
         return badge
     }
 
+    private static let levelClasses = ConsoleLevel.allCases.map { levelClass($0) }
+
     private static func levelClass(_ level: ConsoleLevel) -> String {
         switch level {
-        case .info: return "info"
-        case .debug: return "debug"
-        case .warning: return "warn"
-        case .error: return "error"
+        case .info: return "luma-event-level-info"
+        case .debug: return "luma-event-level-debug"
+        case .warning: return "luma-event-level-warn"
+        case .error: return "luma-event-level-error"
         }
     }
 
-    private func makeExpandablePayload(for event: RuntimeEvent) -> Widget? {
-        guard case .jsValue(let value) = event.payload,
-            let engine,
-            let sessionID = event.sessionID,
-            isStructured(value)
-        else { return nil }
-
-        let wrapper = JSInspectValueWidget.make(value: value, engine: engine, sessionID: sessionID, stored: .event(event.id))
-        buildingOwners.append(wrapper)
-        wrapper.widget.hexpand = true
-        return wrapper.widget
-    }
-
-    private func isStructured(_ value: JSInspectValue) -> Bool {
-        switch value {
-        case .object, .array, .map, .set, .error, .bytes:
-            return true
-        default:
-            return false
+    private func attachRowMenu(to cell: Widget, of item: ListItemRef) {
+        let anchor = WidgetRef(raw: cell.ptr)
+        ContextMenu.attach(to: cell, anchor: cell) { [weak self] x, y in
+            self?.presentRowMenu(at: item.position, anchor: anchor, x: x, y: y)
         }
     }
 
-    private func makeTracerPayload(for event: RuntimeEvent) -> Widget? {
-        guard case .instrument(let instrumentID, _) = event.source,
-            case .jsValue(let v) = event.payload,
-            let parsed = Engine.parseTracerEvent(from: v),
+    private func presentRowMenu(at position: Int, anchor: WidgetRef, x: Double, y: Double) {
+        if !eventSelection.isSelected(position: position) {
+            _ = eventSelection.selectItem(position: position, unselectRest: true)
+        }
+        let event = rows[position]
+        let selected = selectedPositions().map { rows[$0] }
+        var items: [ContextMenu.Item] = [
+            .init(selected.count == 1 ? "Copy" : "Copy \(selected.count) Events") { [weak self] in self?.copyToClipboard(selected) }
+        ]
+        if event.traffic != nil {
+            items.append(.init("Select Stream") { [weak self] in self?.selectStream(at: position) })
+        }
+        if selected.count == 1 {
+            items.append(.init("Pin to Notebook") { [weak self] in self?.pinToNotebook(event) })
+            if let hook = hookTarget(of: event) {
+                items.append(.init("Go to Hook") { [weak self] in self?.onNavigateToHook?(hook.sessionID, hook.instrumentID, hook.hookID) })
+            }
+        }
+        ContextMenu.present([items], at: anchor, x: x, y: y)
+    }
+
+    private func selectStream(at position: Int) {
+        guard let streamID = rows[position].traffic?.streamID else { return }
+        let stream = Set(engine!.eventLog.events(inStream: streamID).map(\.id))
+        select(rows.indices.filter { stream.contains(rows[$0].id) })
+    }
+
+    private func hookTarget(of event: RuntimeEvent) -> (sessionID: UUID, instrumentID: UUID, hookID: UUID)? {
+        guard case .instrument(let instrumentID, _, _) = event.source,
+            case .jsValue(let value) = event.payload,
+            let parsed = Engine.parseTracerEvent(from: value),
             let sessionID = event.sessionID
         else { return nil }
-
-        let hookID = parsed.id
-
-        let column = Box(orientation: .horizontal, spacing: 8)
-        column.hexpand = true
-
-        let rightClick = GestureClick()
-        rightClick.set(button: 3)
-        let anchor = widget
-        rightClick.onPressed { [weak self, column, anchor] _, _, x, y in
-            MainActor.assumeIsolated {
-                let (tx, ty) = computePoint(x: x, y: y, from: column, to: anchor)
-                self?.presentHookContextMenu(
-                    anchor: anchor,
-                    x: tx,
-                    y: ty,
-                    sessionID: sessionID,
-                    instrumentID: instrumentID,
-                    hookID: hookID,
-                    event: event
-                )
-            }
-        }
-        column.add(controller: rightClick)
-
-        if case .array(_, let elems) = parsed.message,
-            elems.count == 1,
-            case .string(let s) = elems[0]
-        {
-            column.append(child: makeClippedPayload(s))
-        } else {
-            let wrapper = JSInspectValueWidget.make(value: parsed.message, engine: engine!, sessionID: sessionID, stored: .event(event.id))
-            buildingOwners.append(wrapper)
-            wrapper.widget.hexpand = true
-            column.append(child: wrapper.widget)
-        }
-
-        if let backtrace = parsed.backtrace, !backtrace.isEmpty {
-            let button = Button()
-            button.set(child: Image(iconName: "view-list-symbolic"))
-            button.add(cssClass: "flat")
-            button.add(cssClass: "luma-pattern-chevron")
-            button.centerOnFirstMonospaceLine()
-            button.tooltipText = "Show backtrace"
-            button.onClicked { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.setPaused(true)
-                    self.presentBacktrace(button: button, sessionID: sessionID, pointers: backtrace)
-                }
-            }
-            column.append(child: button)
-        }
-
-        return column
-    }
-
-    private func makeClippedPayload(_ text: String) -> Widget {
-        let reveal = RevealingText(LumaCore.StyledText(text), allowance: TextReveal.event, wraps: true)
-        buildingOwners.append(reveal)
-        return reveal.widget
-    }
-
-    private func attachRowContextMenu(to row: Box, event: RuntimeEvent) {
-        let gesture = GestureClick()
-        gesture.set(button: 3)
-        gesture.onPressed { [weak self] gesture, _, x, y in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let (tx, ty) = computePoint(x: x, y: y, from: gesture.widget, to: self.widget)
-                self.presentRowContextMenu(at: self.widget, x: tx, y: ty, event: event)
-            }
-        }
-        row.add(controller: gesture)
-    }
-
-    private func presentRowContextMenu(at anchor: Widget, x: Double, y: Double, event: RuntimeEvent) {
-        ContextMenu.present([
-            [
-                .init("Copy") { [weak self] in self?.copyToClipboard([event]) },
-                .init("Pin to Notebook") { [weak self] in self?.pinToNotebook(event) },
-            ],
-        ], at: anchor, x: x, y: y)
+        return (sessionID, instrumentID, parsed.id)
     }
 
     private func copyToClipboard(_ events: [RuntimeEvent]) {
@@ -1147,8 +1100,8 @@ final class EventStreamPane {
         case .script: title = "Script Runtime (\(process))"
         case .console: title = "Console (\(process))"
         case .repl: title = "REPL (\(process))"
-        case .instrument(_, let name):
-            title = engine.instrument(forEvent: event).map { engine.descriptor(for: $0).displayName } ?? name
+        case .instrument(_, _, let displayName):
+            title = displayName
         case .spawnGating(_, _, _, _, let outcome):
             title = outcome == .captured ? "Spawn Captured" : "Spawn Released"
         case .engine(let subsystem):
@@ -1162,7 +1115,7 @@ final class EventStreamPane {
 
         var entry = LumaCore.NotebookEntry(
             title: title,
-            details: payloadString(for: event),
+            details: event.summaryText,
             sessionID: event.sessionID ?? UUID(),
             processName: process
         )
@@ -1172,59 +1125,275 @@ final class EventStreamPane {
         engine.addNotebookEntry(entry)
     }
 
-    private func presentHookContextMenu(
-        anchor: Widget,
-        x: Double,
-        y: Double,
-        sessionID: UUID,
-        instrumentID: UUID,
-        hookID: UUID,
-        event: RuntimeEvent
-    ) {
-        ContextMenu.present([
-            [
-                .init("Copy") { [weak self] in self?.copyToClipboard([event]) },
-                .init("Pin to Notebook") { [weak self] in self?.pinToNotebook(event) },
-                .init("Go to Hook") { [weak self] in self?.onNavigateToHook?(sessionID, instrumentID, hookID) },
-            ],
-        ], at: anchor, x: x, y: y)
+    private func followSelection() {
+        eventSelection.onSelectionChanged { [weak self] _, _, _ in
+            MainActor.assumeIsolated {
+                self?.selectionChanged()
+            }
+        }
+        eventTable.onActivate { [weak self] _, position in
+            MainActor.assumeIsolated {
+                self?.activate(at: Int(position))
+            }
+        }
+        let clicks = EventControllerLegacy()
+        clicks.propagationPhase = .capture
+        clicks.onEvent { [weak self] _, event in
+            MainActor.assumeIsolated {
+                self?.follow(gdk_event_get_event_type(event.event_ptr))
+            }
+            return false
+        }
+        eventTable.add(controller: clicks)
+        let keys = EventControllerKey()
+        keys.onKeyPressed { [weak self] _, keyval, _, state in
+            MainActor.assumeIsolated {
+                guard let self else { return false }
+                return self.handleKey(Int32(keyval), state: state)
+            }
+        }
+        content.add(controller: keys)
     }
 
-    private func presentBacktrace(
-        button: Button,
-        sessionID: UUID,
-        pointers: [JSInspectValue]
-    ) {
-        guard let engine else { return }
-        let popover = Popover()
-        popover.set(parent: WidgetRef(button))
-        popover.autohide = true
+    private func activate(at position: Int) {
+        if isPointerDown {
+            streamClickedOpen = position
+        } else {
+            selectStream(at: position)
+        }
+    }
+
+    private func follow(_ type: GdkEventType) {
+        switch type {
+        case GDK_BUTTON_PRESS:
+            isPointerDown = true
+            streamClickedOpen = nil
+        case GDK_BUTTON_RELEASE:
+            isPointerDown = false
+            guard let position = streamClickedOpen else { return }
+            streamClickedOpen = nil
+            Task { @MainActor [weak self] in self?.selectStream(at: position) }
+        default:
+            break
+        }
+    }
+
+    private func handleKey(_ key: Int32, state: Gdk.ModifierType) -> Bool {
+        switch key {
+        case Gdk.keyEscape where !detailEvents.isEmpty:
+            hideDetail()
+            return true
+        case Gdk.keyc where state.contains(.controlMask) && !detailEvents.isEmpty:
+            copyToClipboard(detailEvents)
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func selectionChanged() {
+        guard !isSplicingRows else { return }
+        let events = selectedPositions().map { rows[$0] }
+        guard !events.isEmpty else { return hideDetail() }
+        guard events.map(\.id) != detailEvents.map(\.id) else { return }
+        setPaused(true)
+        listedIDs = Set(events.map(\.id))
+        showDetail(of: events)
+    }
+
+    private func showDetail(of events: [RuntimeEvent]) {
+        let previousCount = detailEvents.count
+        detailEvents = events
+        showDetailSummary()
+        Self.splicePlaceholders(in: detailModel, at: 0, removing: previousCount, adding: events.count)
+        detailPane.visible = true
+        placeDetail()
+    }
+
+    private func hideDetail() {
+        let previousCount = detailEvents.count
+        detailEvents = []
+        listedIDs = []
+        _ = eventSelection.unselectAll()
+        Self.splicePlaceholders(in: detailModel, at: 0, removing: previousCount, adding: 0)
+        detailPane.visible = false
+    }
+
+    private func placeDetail() {
+        guard !isDetailPlaced, content.width > 0 else { return }
+        isDetailPlaced = true
+        content.position = content.width * 2 / 3
+    }
+
+    private func showDetailSummary() {
+        clearChildren(of: detailSummary)
+        guard detailEvents.count == 1 else {
+            let labels = Set(detailEvents.map { $0.traffic?.label })
+            let stream = labels.count == 1 ? labels.first.flatMap { $0 } : nil
+            let count = "\(detailEvents.count) events"
+            let title = Label(str: stream.map { "\($0) \u{00B7} \(count)" } ?? count)
+            title.add(cssClass: "heading")
+            title.ellipsize = .end
+            detailSummary.append(child: title)
+            return
+        }
+        let event = detailEvents[0]
+        let summary = engine!.eventSummary(for: event)
+        detailSummary.append(child: Self.makeDimText(summary.time))
+        if let index = rows.lastIndex(where: { $0.id == event.id }), let delta = delta(at: index) {
+            detailSummary.append(child: Self.makeDimText(delta))
+        }
+        if let process = summary.process {
+            detailSummary.append(child: Self.makeProcessCell(name: process, pid: summary.pid.map(String.init) ?? ""))
+        }
+        detailSummary.append(child: makeBadge(showing: summary))
+    }
+
+    private func clearChildren(of container: some BoxProtocol) {
+        while let child = container.firstChild {
+            container.remove(child: child)
+        }
+    }
+
+    private func makeBadge(showing summary: EventSummary) -> Widget {
+        let badge = Self.makeSourceBadge()
+        Self.show(summary, inSourceBadge: LabelRef(raw: badge.ptr))
+        badge.valign = .center
+        badge.halign = .start
+        return badge
+    }
+
+    private func showDetailItems(of factory: SignalListItemFactory) {
+        factory.onSetup { _, object in
+            MainActor.assumeIsolated {
+                let item = ListItemRef(raw: object.ptr)
+                item.activatable = false
+                item.set(child: Box(orientation: .vertical, spacing: 6))
+            }
+        }
+        factory.onBind { [weak self] _, object in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let item = ListItemRef(raw: object.ptr)
+                self.show(self.detailEvents[item.position], in: BoxRef(raw: item.child!.ptr), of: item)
+            }
+        }
+        factory.onUnbind { [weak self] _, object in
+            MainActor.assumeIsolated {
+                let item = ListItemRef(raw: object.ptr)
+                self?.clearChildren(of: BoxRef(raw: item.child!.ptr))
+                self?.itemOwners[item.ptr] = nil
+            }
+        }
+    }
+
+    private func show(_ event: RuntimeEvent, in cell: BoxRef, of item: ListItemRef) {
+        builtOwners = []
+        if detailEvents.count > 1 || event.traffic != nil {
+            cell.append(child: makeItemHeader(for: event))
+        }
+        if event.traffic != nil {
+            appendTrafficBody(of: event, to: cell)
+        } else {
+            cell.append(child: makePayload(for: event))
+            if let dataView = makeDataView(for: event) {
+                cell.append(child: dataView)
+            }
+        }
+        itemOwners[item.ptr] = builtOwners
+    }
+
+    private func makeItemHeader(for event: RuntimeEvent) -> Widget {
+        let summary = engine!.eventSummary(for: event)
+        let header = Box(orientation: .horizontal, spacing: 10)
+        let heading = Label(str: summary.heading)
+        heading.add(cssClass: "monospace")
+        if let traffic = summary.traffic {
+            heading.add(cssClass: Self.trafficClass(traffic))
+        }
+        header.append(child: heading)
+        let caption = Self.makeDimText(summary.caption)
+        caption.ellipsize = .end
+        header.append(child: caption)
+        if summary.traffic == nil {
+            header.append(child: makeBadge(showing: summary))
+        }
+        return header
+    }
+
+    private func appendTrafficBody(of event: RuntimeEvent, to cell: BoxRef) {
+        if let details = event.trafficDetails {
+            cell.append(child: makeExpandablePayload(for: event) ?? makeTextPayload(details.summaryText))
+        }
+        if event.placements.isEmpty, let text = event.trafficText {
+            cell.append(child: makeTextPayload(text))
+        } else if let dataView = makeDataView(for: event) {
+            cell.append(child: dataView)
+        }
+    }
+
+    private func makePayload(for event: RuntimeEvent) -> Widget {
+        makeTracerPayload(for: event)
+            ?? makeJSErrorPayload(for: event)
+            ?? makeConsolePayload(for: event)
+            ?? makeExpandablePayload(for: event)
+            ?? makeTextPayload(event.summaryText)
+    }
+
+    private func makeTracerPayload(for event: RuntimeEvent) -> Widget? {
+        guard let hook = hookTarget(of: event),
+            case .jsValue(let v) = event.payload,
+            let parsed = Engine.parseTracerEvent(from: v)
+        else { return nil }
 
         let column = Box(orientation: .vertical, spacing: 10)
-        column.marginStart = 12
-        column.marginEnd = 12
-        column.marginTop = 10
-        column.marginBottom = 10
-        column.setSizeRequest(width: 520, height: 320)
+        column.hexpand = true
+
+        if case .array(_, let elems) = parsed.message,
+            elems.count == 1,
+            case .string(let s) = elems[0]
+        {
+            column.append(child: makeTextPayload(s))
+        } else {
+            let wrapper = JSInspectValueWidget.make(
+                value: parsed.message, engine: engine!, sessionID: hook.sessionID, stored: .event(event.id))
+            builtOwners.append(wrapper)
+            wrapper.widget.hexpand = true
+            column.append(child: wrapper.widget)
+        }
+
+        let goToHook = Button(label: "Go to Hook")
+        goToHook.halign = .start
+        goToHook.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.onNavigateToHook?(hook.sessionID, hook.instrumentID, hook.hookID)
+            }
+        }
+        column.append(child: goToHook)
+
+        if let backtrace = parsed.backtrace, !backtrace.isEmpty {
+            column.append(child: makeBacktrace(sessionID: hook.sessionID, pointers: backtrace))
+        }
+
+        return column
+    }
+
+    private func makeBacktrace(sessionID: UUID, pointers: [JSInspectValue]) -> Widget {
+        let engine = engine!
+        let column = Box(orientation: .vertical, spacing: 6)
 
         let header = Box(orientation: .horizontal, spacing: 8)
         let title = Label(str: "Backtrace")
         title.add(cssClass: "heading")
         title.halign = .start
-        title.hexpand = true
         header.append(child: title)
         let spinner = makeSpinner()
         spinner.valign = .center
-        spinner.visible = false
         header.append(child: spinner)
         column.append(child: header)
 
-        let scroll = ScrolledWindow()
-        scroll.hexpand = true
-        scroll.vexpand = true
         let listBox = Box(orientation: .vertical, spacing: 0)
-        scroll.set(child: listBox)
-        column.append(child: scroll)
+        column.append(child: listBox)
 
         let addresses = pointers.compactMap { $0.nativePointerAddress }
         var lineLabels: [Label] = []
@@ -1266,10 +1435,6 @@ final class EventStreamPane {
             }
         }
 
-        popover.set(child: column)
-        popover.popup()
-
-        spinner.visible = true
         Task { @MainActor in
             defer { spinner.visible = false }
             let displays = await engine.symbolDisplay(sessionID: sessionID, addresses: addresses)
@@ -1277,6 +1442,7 @@ final class EventStreamPane {
                 lineLabels[idx].setText(str: display.displayString)
             }
         }
+        return column
     }
 
     private func openDisassembly(sessionID: UUID, address: UInt64) {
@@ -1293,110 +1459,111 @@ final class EventStreamPane {
         }
     }
 
-    private func processName(for event: RuntimeEvent) -> String {
-        engine?.session(id: event.sessionID ?? UUID())?.processName ?? ""
+    private func makeJSErrorPayload(for event: RuntimeEvent) -> Widget? {
+        guard case .jsError(let error) = event.payload else { return nil }
+        let column = Box(orientation: .vertical, spacing: 2)
+        column.hexpand = true
+
+        let textLabel = makeTextPayload(error.text)
+        textLabel.add(cssClass: "luma-event-error")
+        column.append(child: textLabel)
+
+        if let fileName = error.fileName, let line = error.lineNumber {
+            let colSuffix = error.columnNumber.map { ":\($0)" } ?? ""
+            let loc = Label(str: "\(fileName):\(line)\(colSuffix)")
+            loc.add(cssClass: "dim-label")
+            loc.add(cssClass: "caption")
+            loc.halign = .start
+            loc.marginStart = 12
+            loc.selectable = true
+            column.append(child: loc)
+        }
+
+        if let stack = error.stack, !stack.isEmpty {
+            let stackLabel = makeTextPayload(stack)
+            stackLabel.add(cssClass: "dim-label")
+            stackLabel.marginStart = 12
+            column.append(child: stackLabel)
+        }
+
+        return column
     }
 
-    private func contextString(for event: RuntimeEvent) -> String {
-        let process = engine?.session(id: event.sessionID ?? UUID())?.processName
-        let processSuffix = process.map { " · \($0)" } ?? ""
-        switch event.source {
-        case .processOutput(let fd):
-            let channel: String
-            switch fd {
-            case 1: channel = "stdout"
-            case 2: channel = "stderr"
-            default: channel = "fd\(fd)"
+    private func makeConsolePayload(for event: RuntimeEvent) -> Widget? {
+        guard case .consoleMessage(let message) = event.payload else { return nil }
+        let row = Box(orientation: .horizontal, spacing: 8)
+        row.hexpand = true
+
+        if Self.isBadged(message.level) {
+            let badge = Self.makeLevelBadge(message.level)
+            badge.valign = .start
+            row.append(child: badge)
+        }
+
+        if let line = message.line {
+            row.append(child: makeTextPayload(line))
+        } else if let engine, let sessionID = event.sessionID {
+            let column = Box(orientation: .vertical, spacing: 4)
+            column.hexpand = true
+            for value in message.values {
+                let wrapper = JSInspectValueWidget.make(value: value, engine: engine, sessionID: sessionID, stored: .event(event.id))
+                builtOwners.append(wrapper)
+                wrapper.widget.halign = .fill
+                wrapper.widget.hexpand = true
+                column.append(child: wrapper.widget)
             }
-            return "\(channel)\(processSuffix)"
-        case .script:
-            return "script\(processSuffix)"
-        case .console:
-            return "console\(processSuffix)"
-        case .repl:
-            return "repl\(processSuffix)"
-        case .instrument:
-            let name: String
-            if let instance = instrument(for: event), let engine {
-                name = engine.descriptor(for: instance).displayName
-            } else {
-                name = "Instrument"
-            }
-            return "\(name)\(processSuffix)"
-        case .spawnGating(_, let deviceName, _, _, let outcome):
-            let label = outcome == .captured ? "captured" : "released"
-            return "spawn \(label) · \(deviceName)"
-        case .engine(let subsystem):
-            return "engine · \(subsystem)"
+            row.append(child: column)
+        } else {
+            row.append(child: makeTextPayload(RuntimeEvent.summaryText(ofArguments: message.values)))
+        }
+
+        return row
+    }
+
+    private func makeExpandablePayload(for event: RuntimeEvent) -> Widget? {
+        guard case .jsValue(let value) = event.payload,
+            let engine,
+            let sessionID = event.sessionID,
+            isStructured(value)
+        else { return nil }
+
+        let wrapper = JSInspectValueWidget.make(value: value, engine: engine, sessionID: sessionID, stored: .event(event.id))
+        builtOwners.append(wrapper)
+        wrapper.widget.hexpand = true
+        return wrapper.widget
+    }
+
+    private func isStructured(_ value: JSInspectValue) -> Bool {
+        switch value {
+        case .object, .array, .map, .set, .error, .bytes:
+            return true
+        default:
+            return false
         }
     }
 
-    private func searchBlob(for event: RuntimeEvent) -> String {
-        switch event.payload {
-        case .consoleMessage(let message):
-            return message.values.map { $0.prettyDescription() }.joined(separator: " ")
-        case .jsError(let error):
-            var parts = [error.text]
-            if let stack = error.stack { parts.append(stack) }
-            if let fileName = error.fileName { parts.append(fileName) }
-            return parts.joined(separator: " ")
-        case .jsValue(let value):
-            return value.prettyDescription()
-        case .raw(let message, _):
-            return RuntimeEvent.text(ofRawMessage: message)
-        }
+    private func makeTextPayload(_ text: String) -> Label {
+        let label = Label(str: text)
+        label.add(cssClass: "monospace")
+        label.halign = .fill
+        label.xalign = 0
+        label.hexpand = true
+        label.wrap = true
+        label.wrapMode = .wordChar
+        label.selectable = true
+        return label
     }
 
-    private func payloadString(for event: RuntimeEvent) -> String {
-        switch event.payload {
-        case .consoleMessage(let message):
-            return message.values.map { String(describing: $0) }.joined(separator: " ")
-        case .jsError(let error):
-            return "JSError: \(error.text)"
-        case .jsValue(let value):
-            return value.inlineDescription
-        case .raw(let message, _):
-            return RuntimeEvent.text(ofRawMessage: message)
+    private func makeDataView(for event: RuntimeEvent) -> Widget? {
+        guard let engine, let data = event.data, !data.isEmpty else { return nil }
+        let eventID = event.id
+        let decode = PatternDecodeView(
+            engine: engine, sessionID: event.sessionID, data: Data(data), baseAddress: 0,
+            placements: event.placements.placed(at: nil), sizing: .capped
+        ) { [weak engine] placements in
+            engine?.setPlacements(placements, at: nil, in: .event(eventID))
         }
-    }
-
-    private func clearChildren(of container: Box) {
-        while let child = container.firstChild {
-            container.remove(child: child)
-        }
-    }
-}
-
-private enum EventSourceFilter: String, CaseIterable, Hashable {
-    case processOutput
-    case script
-    case console
-    case repl
-    case instrument
-    case spawnGating
-    case engine
-
-    var menuTitle: String {
-        switch self {
-        case .processOutput: return "Process Output"
-        case .script: return "Script Runtime"
-        case .console: return "Console"
-        case .repl: return "REPL"
-        case .instrument: return "Instruments"
-        case .spawnGating: return "Spawn Gating"
-        case .engine: return "Engine"
-        }
-    }
-
-    static func from(_ source: LumaCore.RuntimeEvent.Source) -> EventSourceFilter {
-        switch source {
-        case .processOutput: return .processOutput
-        case .script: return .script
-        case .console: return .console
-        case .repl: return .repl
-        case .instrument: return .instrument
-        case .spawnGating: return .spawnGating
-        case .engine: return .engine
-        }
+        builtOwners.append(decode)
+        return decode.widget
     }
 }

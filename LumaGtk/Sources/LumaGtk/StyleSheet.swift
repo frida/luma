@@ -359,8 +359,22 @@ enum StyleSheet {
     .luma-event-level-warn { background-color: alpha(#e5a50a, 0.22); color: #c64600; }
     .luma-event-level-error { background-color: alpha(#c01c28, 0.22); color: #c01c28; }
 
-    .luma-event-jserror { color: #c01c28; }
-    .luma-event-delta { font-size: 0.78em; }
+    .luma-event-error { color: #c01c28; }
+    .luma-event-warning { color: #c64600; }
+
+    .luma-traffic-sent { color: mix(#5e7ea8, @theme_fg_color, 0.2); font-weight: bold; }
+    .luma-traffic-received { color: \(successColor); font-weight: bold; }
+    .luma-traffic-control { color: alpha(@theme_fg_color, 0.45); }
+
+    listview.luma-event-detail {
+        background: none;
+    }
+    listview.luma-event-detail > row {
+        padding: 8px 6px;
+    }
+    listview.luma-event-detail > row:hover {
+        background: none;
+    }
 
     .luma-event-pending-pill {
         border-radius: 999px;

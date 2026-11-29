@@ -95,13 +95,13 @@ final class PatternDecodeView {
         self.onPlacementsChanged = onPlacementsChanged
         expanded = Set(placements.map(\.id))
 
-        hexView = HexView(bytes: data, baseAddress: baseAddress ?? 0, fitsWidth: sizing == .card)
+        hexView = HexView(bytes: data, baseAddress: baseAddress ?? 0, fitsWidth: sizing != .fill)
         hexView.widget.vexpand = false
         hexView.widget.valign = .start
 
         hexScroller = ScrolledWindow()
         hexScroller.setPolicy(hscrollbarPolicy: sizing == .card ? .automatic : .never, vscrollbarPolicy: .automatic)
-        hexScroller.propagateNaturalWidth = sizing == .card
+        hexScroller.propagateNaturalWidth = sizing != .fill
         hexScroller.set(child: hexView.widget)
         hexScroller.hexpand = false
 
@@ -174,7 +174,7 @@ final class PatternDecodeView {
 
     private static func stackingWhenNarrow(_ panes: Box, leadingWith hex: Widget) -> ScrolledWindow {
         let frame = ScrolledWindow()
-        frame.setPolicy(hscrollbarPolicy: .external, vscrollbarPolicy: .never)
+        frame.setPolicy(hscrollbarPolicy: .never, vscrollbarPolicy: .never)
         frame.propagateNaturalWidth = true
         frame.propagateNaturalHeight = true
         frame.set(child: panes)
