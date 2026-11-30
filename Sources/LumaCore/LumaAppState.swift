@@ -60,6 +60,7 @@ public final class LumaAppState {
         var approvedHostCode: Set<String>?
         var eventStreamPosition: EventStreamPosition?
         var eventStreamDock: EventStreamPosition?
+        var eventStreamMode: EventStreamMode?
     }
 
     private var stored: Stored
@@ -189,6 +190,15 @@ public final class LumaAppState {
 
     public func dockEventStream() {
         eventStreamPosition = stored.eventStreamDock ?? .bottom
+    }
+
+    public var eventStreamMode: EventStreamMode {
+        get { stored.eventStreamMode ?? .list }
+        set {
+            guard stored.eventStreamMode != newValue else { return }
+            stored.eventStreamMode = newValue
+            persist()
+        }
     }
 
     public var missionDefaults: MissionDefaults {

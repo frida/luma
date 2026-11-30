@@ -12,6 +12,18 @@ public enum EventStreamPosition: String, CaseIterable, Codable, Sendable {
     }
 }
 
+public enum EventStreamMode: String, CaseIterable, Codable, Sendable {
+    case list
+    case conversations
+
+    public var title: String {
+        switch self {
+        case .list: return "List"
+        case .conversations: return "Conversations"
+        }
+    }
+}
+
 public enum EventStreamPlacement: Equatable, Sendable {
     case collapsed
     case bottom
