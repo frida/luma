@@ -306,9 +306,14 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     private static let columnSpacing: CGFloat = 8
 
     private func show(_ columns: [EventColumn]) {
-        for tableColumn in tableView.tableColumns {
-            tableColumn.isHidden = !columns.contains(EventColumn(rawValue: tableColumn.identifier.rawValue)!)
+        let toggled = tableView.tableColumns.filter {
+            $0.isHidden == columns.contains(EventColumn(rawValue: $0.identifier.rawValue)!)
         }
+        guard !toggled.isEmpty else { return }
+        for tableColumn in toggled {
+            tableColumn.isHidden.toggle()
+        }
+        tableView.sizeToFit()
     }
 
     private func makeColumn(_ column: EventColumn) -> NSTableColumn {
