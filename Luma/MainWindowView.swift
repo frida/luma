@@ -43,6 +43,7 @@ struct MainWindowView: View {
                 picker: picker,
                 projectURL: projectURL,
                 restorationPath: restorationPath,
+                projectName: projectName,
                 markDocumentEdited: markDocumentEdited,
                 noteDocumentRecorded: noteDocumentRecorded,
                 isShowingHostingBlockedAlert: $isShowingHostingBlockedAlert
@@ -69,6 +70,10 @@ struct MainWindowView: View {
         (fileURL ?? projectURL).path
     }
 
+    private var projectName: String {
+        fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
+    }
+
     private func markDocumentEdited() {
         #if canImport(AppKit)
             documentEdits.markEdited()
@@ -87,6 +92,7 @@ private struct ProjectContentView: View {
     let picker: TargetPicker
     let projectURL: URL
     let restorationPath: String
+    let projectName: String
     let markDocumentEdited: () -> Void
     let noteDocumentRecorded: () -> Void
 
@@ -220,10 +226,6 @@ private struct ProjectContentView: View {
                     }
             }
         }
-    }
-
-    private var projectName: String {
-        URL(fileURLWithPath: restorationPath).deletingPathExtension().lastPathComponent
     }
 
     private var eventStreamPlacement: EventStreamPlacement {
