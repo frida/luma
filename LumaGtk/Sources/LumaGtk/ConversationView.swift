@@ -6,6 +6,7 @@ import Foundation
 import Gdk
 import Gtk
 import LumaCore
+import Pango
 
 @MainActor
 final class ConversationView {
@@ -18,7 +19,7 @@ final class ConversationView {
     var onMenu: (RuntimeEvent.ID, WidgetRef, Double, Double) -> Void = { _, _, _, _ in }
     var following = Following.newest
 
-    private let canvas = ScrollableCanvas(accessibleRole: GTK_ACCESSIBLE_ROLE_GROUP)
+    private let canvas = ScrollableCanvas(accessibleRole: .group)
     private let headings = DrawingArea()
     private let ruler = DrawingArea()
     private let corner = Box(orientation: .horizontal, spacing: 0)
@@ -847,9 +848,9 @@ private final class Fonts {
         let base = pango_context_get_font_description(gtk_widget_get_pango_context(widget.widget_ptr))!
         regular = pango_font_description_copy(base)
         bold = pango_font_description_copy(base)
-        pango_font_description_set_weight(bold, PANGO_WEIGHT_BOLD)
+        pango_font_description_set_weight(bold, Weight.bold.value)
         italic = pango_font_description_copy(base)
-        pango_font_description_set_style(italic, PANGO_STYLE_ITALIC)
+        pango_font_description_set_style(italic, Pango.Style.italic.value)
         small = pango_font_description_copy(base)
         pango_font_description_set_size(small, gint(Double(pango_font_description_get_size(base)) * 0.82))
         monospace = pango_font_description_copy(base)
@@ -920,11 +921,11 @@ private struct Typesetter {
         let layout = gtk_widget_create_pango_layout(widget.widget_ptr, text)!
         pango_layout_set_font_description(layout, description(of: font))
         pango_layout_set_single_paragraph_mode(layout, 1)
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END)
+        pango_layout_set_ellipsize(layout, EllipsizeMode.end.value)
         pango_layout_set_width(layout, gint((width ?? (sizes.column - 2 * sizes.inset - x)) * Double(PANGO_SCALE)))
         if boldPrefix > 0 {
             let attributes = pango_attr_list_new()
-            let weight = pango_attr_weight_new(PANGO_WEIGHT_BOLD)!
+            let weight = pango_attr_weight_new(Weight.bold.value)!
             weight.pointee.start_index = 0
             weight.pointee.end_index = guint(boldPrefix)
             pango_attr_list_insert(attributes, weight)

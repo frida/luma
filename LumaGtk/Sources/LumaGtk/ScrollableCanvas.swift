@@ -13,7 +13,7 @@ final class ScrollableCanvas {
     private(set) var hadjustment: AdjustmentRef?
     private(set) var vadjustment: AdjustmentRef?
     private var adjustmentHandlers: [Axis: Int] = [:]
-    private var policies: [Axis: GtkScrollablePolicy] = [.horizontal: GTK_SCROLL_MINIMUM, .vertical: GTK_SCROLL_MINIMUM]
+    private var policies: [Axis: ScrollablePolicy] = [.horizontal: .minimum, .vertical: .minimum]
     private var contentWidth = 0.0
     private var contentHeight = 0.0
 
@@ -22,12 +22,12 @@ final class ScrollableCanvas {
         case vertical = 2
     }
 
-    init(accessibleRole: GtkAccessibleRole) {
+    init(accessibleRole: AccessibleRole) {
         let handle = UnsafeMutablePointer<GtkWidget>(OpaquePointer(Self.makeInstance(role: accessibleRole)))
         widget = WidgetRef(raw: handle)
         g_object_set_qdata(Self.object(handle), Self.quark, Unmanaged.passUnretained(self).toOpaque())
         gtk_widget_set_focusable(handle, 1)
-        gtk_widget_set_overflow(handle, GTK_OVERFLOW_HIDDEN)
+        gtk_widget_set_overflow(handle, Overflow.hidden.value)
     }
 
     isolated deinit {
@@ -111,7 +111,7 @@ final class ScrollableCanvas {
         case Axis.horizontal.rawValue, Axis.vertical.rawValue:
             adopt(g_value_get_object(value).map { $0.assumingMemoryBound(to: GtkAdjustment.self) }, along: Axis(rawValue: id)!)
         default:
-            policies[Axis(rawValue: id - 2)!] = GtkScrollablePolicy(rawValue: UInt32(g_value_get_enum(value)))
+            policies[Axis(rawValue: id - 2)!] = ScrollablePolicy(g_value_get_enum(value))
         }
     }
 
@@ -136,7 +136,7 @@ final class ScrollableCanvas {
         g_object_get_qdata(object(pointer!), quark).map { Unmanaged<ScrollableCanvas>.fromOpaque($0).takeUnretainedValue() }
     }
 
-    private static func makeInstance(role: GtkAccessibleRole) -> UnsafeMutableRawPointer {
+    private static func makeInstance(role: AccessibleRole) -> UnsafeMutableRawPointer {
         var value = GValue()
         g_value_init(&value, gtk_accessible_role_get_type())
         g_value_set_enum(&value, gint(role.rawValue))
