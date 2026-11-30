@@ -83,14 +83,7 @@ final class HTTP1Dissector: ProtocolDissector {
                 log.revise(parser.message!, covering: piece.indices) { $0.appendBody(piece) }
                 cursor = bytes.endIndex
             case .lost:
-                let piece = bytes[cursor...]
-                if let id = parser.outOfSync {
-                    log.revise(id, covering: piece.indices) { $0.appendBody(piece) }
-                } else {
-                    parser.outOfSync = log.beginMessage(
-                        .notification, headline: "Bytes out of sync", in: lane, protocol: .http1, covering: piece.indices)
-                    log.revise(parser.outOfSync!) { $0.appendBody(piece) }
-                }
+                log.takeOutOfSync(bytes[cursor...], into: &parser.outOfSync, in: lane, protocol: .http1)
                 cursor = bytes.endIndex
             }
         }
@@ -192,9 +185,10 @@ final class HTTP1Dissector: ProtocolDissector {
             return true
         }
         guard let colon = line.firstIndex(of: 0x3a), colon > line.startIndex else { return false }
-        fields.append(HeaderField(
-            name: String(decoding: line[..<colon], as: UTF8.self),
-            value: String(decoding: line[(colon + 1)...], as: UTF8.self).trimmingCharacters(in: .whitespaces)))
+        fields.append(
+            HeaderField(
+                name: String(decoding: line[..<colon], as: UTF8.self),
+                value: String(decoding: line[(colon + 1)...], as: UTF8.self).trimmingCharacters(in: .whitespaces)))
         return true
     }
 
@@ -310,7 +304,10 @@ final class HTTP1Dissector: ProtocolDissector {
 
     private func loseSync(_ parser: inout Parser, in lane: LaneKey, log: ConversationLog) {
         if let id = parser.message {
-            log.revise(id) { $0.cut() }
+            log.revise(id) {
+                $0.cut()
+                $0.finish()
+            }
         }
         parser = Parser()
         parser.state = .lost

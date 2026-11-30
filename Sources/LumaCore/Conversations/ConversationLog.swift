@@ -175,6 +175,15 @@ public final class ConversationLog {
         revise(response) { $0.partner = request }
     }
 
+    func takeOutOfSync(
+        _ bytes: ArraySlice<UInt8>, into card: inout ProtocolMessage.ID?, in lane: LaneKey, protocol streamProtocol: StreamProtocol
+    ) {
+        let id =
+            card ?? beginMessage(.notification, headline: "Bytes out of sync", in: lane, protocol: streamProtocol, covering: bytes.indices)
+        revise(id, covering: card == nil ? nil : bytes.indices) { $0.appendBody(bytes) }
+        card = id
+    }
+
     func switchLane(_ lane: LaneKey, to mode: LaneMode) {
         currentDissection.switchLane(lane, to: mode, log: self)
     }
@@ -321,6 +330,15 @@ struct Provenance {
             start = log.current.timestamp
         }
         sources.cover(log.source(of: bytes))
+    }
+
+    mutating func append(_ other: Provenance) {
+        if start == nil {
+            start = other.start
+        }
+        for source in other.sources {
+            sources.cover(source)
+        }
     }
 }
 

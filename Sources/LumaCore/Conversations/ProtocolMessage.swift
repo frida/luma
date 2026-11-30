@@ -17,6 +17,7 @@ public struct ProtocolMessage: Identifiable, Sendable {
     public internal(set) var partner: ID?
     public internal(set) var status = Status.arriving
     public internal(set) var missingBytes = 0
+    private var integrity = Integrity.intact
 
     public enum Kind: Sendable {
         case request
@@ -44,6 +45,11 @@ public struct ProtocolMessage: Identifiable, Sendable {
         static let keptBytes = 1 << 20
     }
 
+    private enum Integrity: Sendable {
+        case intact
+        case damaged
+    }
+
     public enum BodyEncoding: Sendable {
         case text
         case binary
@@ -65,16 +71,19 @@ public struct ProtocolMessage: Identifiable, Sendable {
 
     mutating func finish() {
         guard status == .arriving else { return }
-        status = missingBytes > 0 ? .truncated : .complete
+        status = missingBytes > 0 || integrity == .damaged ? .truncated : .complete
     }
 
     mutating func cut() {
-        status = .truncated
+        integrity = .damaged
+        if status == .complete {
+            status = .truncated
+        }
     }
 
     mutating func abandon() {
         guard status == .arriving else { return }
-        status = .incomplete
+        status = integrity == .damaged ? .truncated : .incomplete
     }
 
     mutating func appendBody(_ bytes: ArraySlice<UInt8>) {
@@ -86,9 +95,7 @@ public struct ProtocolMessage: Identifiable, Sendable {
     mutating func loseBody(_ count: Int) {
         body.length += count
         missingBytes += count
-        if status == .complete {
-            status = .truncated
-        }
+        cut()
     }
 
     mutating func describeBody(contentType: String?, contentEncoding: String?) {

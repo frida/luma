@@ -114,7 +114,9 @@ final class StreamDissection {
         switch mode {
         case .dissected(.http1):
             return HTTP1Dissector()
-        case .dissected(.http2), .dissected(.http3), .dissected(.webSocket), .undecided, .fallback:
+        case .dissected(.http2):
+            return HTTP2Dissector()
+        case .dissected(.http3), .dissected(.webSocket), .undecided, .fallback:
             return FallbackDissector()
         }
     }
