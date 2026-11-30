@@ -19,6 +19,20 @@ public struct ProtocolMessage: Identifiable, Sendable {
     public internal(set) var missingBytes = 0
     private var integrity = Integrity.intact
 
+    init(
+        id: ID, streamID: UUID, direction: StreamDirection, channel: Int?, streamProtocol: StreamProtocol?, kind: Kind, start: Date,
+        headline: String
+    ) {
+        self.id = id
+        self.streamID = streamID
+        self.direction = direction
+        self.channel = channel
+        self.streamProtocol = streamProtocol
+        self.kind = kind
+        self.start = start
+        self.headline = headline
+    }
+
     public enum Kind: Sendable {
         case request
         case response
