@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 struct HTTPExchanges {
     let streamProtocol: StreamProtocol
+    var clientDirection: StreamDirection?
     private var exchanges: [Int: Exchange] = [:]
 
     private struct Exchange {
@@ -62,7 +63,8 @@ struct HTTPExchanges {
     mutating func undecodableHeaders(on stream: Int, in lane: LaneKey, provenance: Provenance, log: ConversationLog) {
         var exchange = exchanges[stream] ?? Exchange()
         defer { exchanges[stream] = exchange }
-        let kind: ProtocolMessage.Kind = exchange.request == nil ? .request : .response
+        let isRequest = clientDirection.map { lane.direction == $0 } ?? (exchange.request == nil)
+        let kind: ProtocolMessage.Kind = isRequest ? .request : .response
         let id = log.beginMessage(kind, headline: "Headers on stream \(stream)", in: lane, protocol: streamProtocol, provenance: provenance)
         log.revise(id) { $0.cut() }
         if kind == .request {

@@ -70,6 +70,9 @@ final class HTTP3Dissector: ProtocolDissector {
     }
 
     func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff? {
+        if channels[lane] == nil, let id = lane.channel, id & 0x2 != 0 {
+            exchanges.clientDirection = id & 0x1 == 0 ? lane.direction : lane.direction.opposite
+        }
         var channel = channels[lane] ?? Self.channel(for: lane)
         var cursor = bytes.startIndex
         while cursor < bytes.endIndex {

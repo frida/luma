@@ -95,6 +95,9 @@ final class HTTP2Dissector: ProtocolDissector {
             switch reader.phase {
             case .start:
                 reader.phase = bytes[cursor] == ProtocolSniffer.http2Preface[0] ? .preface(matched: 0) : .header
+                if case .preface = reader.phase {
+                    exchanges.clientDirection = lane.direction
+                }
             case .preface(let matched):
                 let expected = ProtocolSniffer.http2Preface[matched...]
                 let piece = bytes[cursor..<min(cursor + expected.count, bytes.endIndex)]
