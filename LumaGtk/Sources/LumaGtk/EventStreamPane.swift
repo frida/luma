@@ -130,12 +130,13 @@ final class EventStreamPane {
         for choice in EventStreamMode.allCases {
             let toggle = Adw.Toggle()
             toggle.name = choice.rawValue
-            toggle.label = choice.title
+            toggle.iconName = Self.iconName(of: choice)
+            toggle.tooltip = choice.title
             modeToggles.add(toggle: toggle)
         }
         modeToggles.activeName = mode.rawValue
         modeToggles.valign = .center
-        filterBar.append(child: modeToggles)
+        filters.append(child: modeToggles)
         filters.append(child: sourceFilterButton)
         filterBar.append(child: filters)
 
@@ -1319,6 +1320,7 @@ final class EventStreamPane {
                 self?.show(mode: EventStreamMode(rawValue: toggles.activeName)!)
             }
         }
+        installModeShortcuts(on: widget) { [weak self] mode in self?.modeToggles.activeName = mode.rawValue }
         conversationView.onSelectEntry = { [weak self] events in self?.select(events: events) }
         conversationView.onSelectStream = { [weak self] streamID in self?.selectStream(streamID) }
         conversationView.onMenu = { [weak self] eventID, anchor, x, y in
@@ -1328,6 +1330,13 @@ final class EventStreamPane {
         conversationView.onHiddenStreamsChanged = { [weak self] in self?.showHiddenStreamCount() }
         showHiddenButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated { self?.conversationView.showHiddenStreams() }
+        }
+    }
+
+    private static func iconName(of mode: EventStreamMode) -> String {
+        switch mode {
+        case .list: return "view-list-symbolic"
+        case .conversations: return "view-dual-symbolic"
         }
     }
 
