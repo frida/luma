@@ -273,6 +273,7 @@ private struct DrawerHost<Content: View>: View {
     @State private var expanded = false
     @State private var dragOffset: CGFloat = 0
     @State private var keyboard = KeyboardObserver()
+    @State private var eventStream = EventStreamState()
 
     var body: some View {
         GeometryReader { geo in
@@ -354,6 +355,7 @@ private struct DrawerHost<Content: View>: View {
             case .events:
                 EventStreamView(
                     engine: engine,
+                    stream: eventStream,
                     selection: .constant(nil),
                     onCollapseRequested: close
                 )

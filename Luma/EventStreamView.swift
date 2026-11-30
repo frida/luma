@@ -3,6 +3,7 @@ import LumaCore
 
 struct EventStreamView: View, Equatable {
     let engine: Engine
+    let stream: EventStreamState
     @Binding var selection: SidebarItemID?
 
     #if canImport(UIKit)
@@ -15,28 +16,16 @@ struct EventStreamView: View, Equatable {
     var onCollapseRequested: (() -> Void)?
 
     nonisolated static func == (lhs: EventStreamView, rhs: EventStreamView) -> Bool {
-        lhs.engine === rhs.engine
+        lhs.engine === rhs.engine && lhs.stream === rhs.stream
     }
 
-    @State private var displayedEvents: [RuntimeEvent] = []
-    @State private var rows = EventRows()
-    @State private var processNames: [String] = []
 
-    @State private var isPaused: Bool = false
-    @State private var pendingNewEvents: Int = 0
-    @State private var lastEventsVersion: Int = 0
 
-    @State private var searchText: String = ""
-    @State private var sourceFilter: EventSourceFilter?
-    @State private var selectedProcessName: String?
 
-    @State private var selectedIDs: Set<RuntimeEvent.ID> = []
-    @State private var detailRows: [EventStreamRow] = []
     @State private var rowsFocus = RowsFocus()
 
     @State private var shape = EventStreamShape(width: 1200, height: 320)
     @State private var splitSize = CGSize.zero
-    @State private var detailExtents: [Bool: CGFloat] = [:]
     @State private var detailResizeStart: CGFloat?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -69,11 +58,12 @@ struct EventStreamView: View, Equatable {
             shape = $0
         }
         .sheet(isPresented: isShowingCompactDetail) {
-            EventDetailView(rows: detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
+            EventDetailView(
+                rows: stream.detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
                 .presentationDetents([.medium, .large])
         }
         .onAppear {
-            if !isPaused {
+            if !stream.isPaused {
                 goLive()
             }
         }
@@ -83,13 +73,13 @@ struct EventStreamView: View, Equatable {
         .onChange(of: engine.eventLog.updateVersion) { _, _ in
             applyUpdatedEvent()
         }
-        .onChange(of: searchText) { _, _ in
+        .onChange(of: stream.searchText) { _, _ in
             rebuildRows()
         }
-        .onChange(of: sourceFilter) { _, _ in
+        .onChange(of: stream.sourceFilter) { _, _ in
             rebuildRows()
         }
-        .onChange(of: selectedProcessName) { _, _ in
+        .onChange(of: stream.selectedProcessName) { _, _ in
             rebuildRows()
         }
     }
@@ -98,9 +88,10 @@ struct EventStreamView: View, Equatable {
         let layout = shape.isStacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         return layout {
             eventList
-            if !isCompactWidth && !detailRows.isEmpty {
+            if !isCompactWidth && !stream.detailRows.isEmpty {
                 ResizeHandle(axis: shape.isStacked ? .vertical : .horizontal, onDrag: resizeDetail, onEnd: { detailResizeStart = nil })
-                EventDetailView(rows: detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
+                EventDetailView(
+                rows: stream.detailRows, engine: engine, selection: $selection, openEvent: reveal(eventWithID:), onClose: clearSelection)
                     .frame(width: shape.isStacked ? nil : detailExtent, height: shape.isStacked ? detailExtent : nil)
                     .frame(maxWidth: shape.isStacked ? .infinity : nil, maxHeight: shape.isStacked ? nil : .infinity)
             }
@@ -113,17 +104,17 @@ struct EventStreamView: View, Equatable {
         let fallback = shape.isStacked ? length / 2 : max(length / 3, Self.minDetailWidth)
         let minimum = shape.isStacked ? Self.minStackedExtent : Self.minDetailWidth
         let listMinimum = shape.isStacked ? Self.minStackedExtent : Self.minListWidth
-        return max(min(detailExtents[shape.isStacked] ?? fallback, length - listMinimum), minimum)
+        return max(min(stream.detailExtents[shape.isStacked] ?? fallback, length - listMinimum), minimum)
     }
 
     private var listWidth: CGFloat {
-        shape.isStacked || detailRows.isEmpty ? splitSize.width : splitSize.width - detailExtent
+        shape.isStacked || stream.detailRows.isEmpty ? splitSize.width : splitSize.width - detailExtent
     }
 
     private func resizeDetail(by translation: CGFloat) {
         let start = detailResizeStart ?? detailExtent
         detailResizeStart = start
-        detailExtents[shape.isStacked] = start - translation
+        stream.detailExtents[shape.isStacked] = start - translation
     }
 
     private static let minDetailWidth = CGFloat(EventStreamShape.detailWidth)
@@ -143,7 +134,7 @@ struct EventStreamView: View, Equatable {
             if usesCompactHeader {
                 HStack(spacing: 8) {
                     compactSourceFilter
-                    if !processNames.isEmpty {
+                    if !stream.processNames.isEmpty {
                         compactProcessFilter
                     }
                     filterField
@@ -160,7 +151,7 @@ struct EventStreamView: View, Equatable {
 
                     regularSourceFilter
 
-                    if !processNames.isEmpty {
+                    if !stream.processNames.isEmpty {
                         regularProcessFilter
                     }
 
@@ -175,8 +166,8 @@ struct EventStreamView: View, Equatable {
                     HStack(spacing: 6) {
                         Circle()
                             .frame(width: 6, height: 6)
-                            .foregroundColor(isPaused ? .gray : .green)
-                        Text(isPaused ? "Paused" : "Live")
+                            .foregroundColor(stream.isPaused ? .gray : .green)
+                        Text(stream.isPaused ? "Paused" : "Live")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -209,7 +200,7 @@ struct EventStreamView: View, Equatable {
     }
 
     private var filterField: some View {
-        RowsFilterField(text: $searchText, rowsFocus: rowsFocus)
+        RowsFilterField(text: Bindable(stream).searchText, rowsFocus: rowsFocus)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -220,7 +211,7 @@ struct EventStreamView: View, Equatable {
     }
 
     private var regularSourceFilter: some View {
-        Picker("", selection: $sourceFilter) {
+        Picker("", selection: Bindable(stream).sourceFilter) {
             sourceFilterOptions
         }
         .pickerStyle(.menu)
@@ -230,12 +221,12 @@ struct EventStreamView: View, Equatable {
 
     private var compactSourceFilter: some View {
         Menu {
-            Picker("Source", selection: $sourceFilter) {
+            Picker("Source", selection: Bindable(stream).sourceFilter) {
                 sourceFilterOptions
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease.circle")
-                .symbolVariant(sourceFilter == nil ? .none : .fill)
+                .symbolVariant(stream.sourceFilter == nil ? .none : .fill)
         }
         .accessibilityLabel("Filter by event source")
     }
@@ -253,7 +244,7 @@ struct EventStreamView: View, Equatable {
             processFilterContent
         } label: {
             Label(
-                selectedProcessName ?? "All Processes",
+                stream.selectedProcessName ?? "All Processes",
                 systemImage: "line.3.horizontal.decrease.circle"
             )
         }
@@ -266,7 +257,7 @@ struct EventStreamView: View, Equatable {
             processFilterContent
         } label: {
             Image(systemName: "cpu")
-                .symbolVariant(selectedProcessName == nil ? .none : .fill)
+                .symbolVariant(stream.selectedProcessName == nil ? .none : .fill)
         }
         .accessibilityLabel("Filter by process")
     }
@@ -274,16 +265,16 @@ struct EventStreamView: View, Equatable {
     @ViewBuilder
     private var processFilterContent: some View {
         Button("All Processes") {
-            selectedProcessName = nil
+            stream.selectedProcessName = nil
         }
 
         Divider()
 
-        ForEach(processNames, id: \.self) { name in
+        ForEach(stream.processNames, id: \.self) { name in
             Button {
-                selectedProcessName = name
+                stream.selectedProcessName = name
             } label: {
-                if selectedProcessName == name {
+                if stream.selectedProcessName == name {
                     Label(name, systemImage: "checkmark")
                 } else {
                     Text(name)
@@ -296,10 +287,10 @@ struct EventStreamView: View, Equatable {
         Button {
             togglePause()
         } label: {
-            Image(systemName: isPaused ? "play.fill" : "pause.fill")
+            Image(systemName: stream.isPaused ? "play.fill" : "pause.fill")
         }
         .buttonStyle(.borderless)
-        .help(isPaused ? "Resume live tail" : "Pause event stream")
+        .help(stream.isPaused ? "Resume live tail" : "Pause event stream")
     }
 
     private var overflowMenu: some View {
@@ -314,7 +305,7 @@ struct EventStreamView: View, Equatable {
             Divider()
 
             Button {
-                Platform.copyToClipboard(engine.transcript(of: rows.all.map(\.event)))
+                Platform.copyToClipboard(engine.transcript(of: stream.rows.all.map(\.event)))
             } label: {
                 Label("Copy Events", systemImage: "doc.on.doc")
             }
@@ -322,7 +313,7 @@ struct EventStreamView: View, Equatable {
             Button(role: .destructive) {
                 engine.clearEventLog()
                 resetAllEventState()
-                isPaused = false
+                stream.isPaused = false
             } label: {
                 Label("Clear Events", systemImage: "trash")
             }
@@ -359,18 +350,19 @@ struct EventStreamView: View, Equatable {
                         .padding(.vertical, 4)
                 }
                 EventTableView(
-                    rows: rows, selectedIDs: selectedIDs, isLive: !isPaused, columns: columns, focus: rowsFocus, actions: tableActions)
+                    rows: stream.rows, selectedIDs: stream.selectedIDs, isLive: !stream.isPaused, columns: columns, focus: rowsFocus,
+                    actions: tableActions)
             }
 
             if let empty = emptyStateReason {
                 EmptyStateView(reason: empty, isCompactWidth: isCompactWidth)
             }
 
-            if isPaused && pendingNewEvents > 0 {
+            if stream.isPaused && stream.pendingNewEvents > 0 {
                 Button {
                     goLive()
                 } label: {
-                    Text("Show \(pendingNewEvents) new event\(pendingNewEvents == 1 ? "" : "s")")
+                    Text("Show \(stream.pendingNewEvents) new event\(stream.pendingNewEvents == 1 ? "" : "s")")
                         .font(.caption)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
@@ -393,7 +385,7 @@ struct EventStreamView: View, Equatable {
 
     private var isShowingCompactDetail: Binding<Bool> {
         Binding(
-            get: { isCompactWidth && !detailRows.isEmpty },
+            get: { isCompactWidth && !stream.detailRows.isEmpty },
             set: { _ in clearSelection() })
     }
 
@@ -404,11 +396,11 @@ struct EventStreamView: View, Equatable {
     }
 
     private var emptyStateReason: EmptyReason? {
-        if !rows.all.isEmpty {
+        if !stream.rows.all.isEmpty {
             return nil
         }
 
-        if displayedEvents.isEmpty {
+        if stream.displayedEvents.isEmpty {
             return .noEvents
         }
 
@@ -416,7 +408,7 @@ struct EventStreamView: View, Equatable {
             return .search
         }
 
-        if sourceFilter != nil || selectedProcessName != nil {
+        if stream.sourceFilter != nil || stream.selectedProcessName != nil {
             return .filtered
         }
 
@@ -424,12 +416,12 @@ struct EventStreamView: View, Equatable {
     }
 
     private var searchQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        stream.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func select(_ ids: Set<RuntimeEvent.ID>) {
-        selectedIDs = ids
-        detailRows = rows.rows(withIDs: ids)
+        stream.selectedIDs = ids
+        stream.detailRows = stream.rows.rows(withIDs: ids)
         if !ids.isEmpty {
             pause()
         }
@@ -440,26 +432,26 @@ struct EventStreamView: View, Equatable {
     }
 
     private func reveal(eventWithID id: RuntimeEvent.ID) {
-        if rows.rows(withIDs: [id]).isEmpty, displayedEvents.contains(where: { $0.id == id }) {
+        if stream.rows.rows(withIDs: [id]).isEmpty, stream.displayedEvents.contains(where: { $0.id == id }) {
             clearFilters()
         }
-        guard !rows.rows(withIDs: [id]).isEmpty else { return }
+        guard !stream.rows.rows(withIDs: [id]).isEmpty else { return }
         select([id])
     }
 
     private func clearFilters() {
-        searchText = ""
-        sourceFilter = nil
-        selectedProcessName = nil
+        stream.searchText = ""
+        stream.sourceFilter = nil
+        stream.selectedProcessName = nil
         rebuildRows()
     }
 
     private func pause() {
-        isPaused = true
+        stream.isPaused = true
     }
 
     private func togglePause() {
-        if isPaused {
+        if stream.isPaused {
             goLive()
         } else {
             pause()
@@ -467,9 +459,9 @@ struct EventStreamView: View, Equatable {
     }
 
     private func goLive() {
-        isPaused = false
-        pendingNewEvents = 0
-        lastEventsVersion = engine.eventLog.totalReceived
+        stream.isPaused = false
+        stream.pendingNewEvents = 0
+        stream.lastEventsVersion = engine.eventLog.totalReceived
         syncWithLog()
     }
 
@@ -479,11 +471,11 @@ struct EventStreamView: View, Equatable {
             return
         }
 
-        let arrived = max(0, total - lastEventsVersion)
-        lastEventsVersion = total
+        let arrived = max(0, total - stream.lastEventsVersion)
+        stream.lastEventsVersion = total
 
-        if isPaused {
-            pendingNewEvents += arrived
+        if stream.isPaused {
+            stream.pendingNewEvents += arrived
             return
         }
 
@@ -492,35 +484,35 @@ struct EventStreamView: View, Equatable {
 
     private func syncWithLog() {
         let events = engine.eventLog.events
-        guard let last = displayedEvents.last, let kept = events.lastIndex(where: { $0.id == last.id }) else {
+        guard let last = stream.displayedEvents.last, let kept = events.lastIndex(where: { $0.id == last.id }) else {
             rebuild(from: events)
             return
         }
         let added = events[(kept + 1)...]
-        let evicted = displayedEvents.prefix(displayedEvents.count + added.count - events.count)
-        displayedEvents = events
-        rows.slide(dropping: Set(evicted.map(\.id)), appending: makeRows(added, after: rows.all.last?.event.timestamp))
+        let evicted = stream.displayedEvents.prefix(stream.displayedEvents.count + added.count - events.count)
+        stream.displayedEvents = events
+        stream.rows.slide(dropping: Set(evicted.map(\.id)), appending: makeRows(added, after: stream.rows.all.last?.event.timestamp))
         noteProcesses(of: added)
     }
 
     private func rebuild(from events: [RuntimeEvent]) {
-        displayedEvents = events
-        processNames = []
+        stream.displayedEvents = events
+        stream.processNames = []
         noteProcesses(of: events)
         rebuildRows()
     }
 
     private func rebuildRows() {
-        rows.replace(with: makeRows(displayedEvents, after: nil))
+        stream.rows.replace(with: makeRows(stream.displayedEvents, after: nil))
     }
 
     private func makeRows(_ events: some Sequence<RuntimeEvent>, after previous: Date?) -> [EventStreamRow] {
         let query = searchQuery
         var previous = previous
         var made: [EventStreamRow] = []
-        for event in events where sourceFilter.map({ $0 == EventSourceFilter(event.source) }) ?? true {
+        for event in events where stream.sourceFilter.map({ $0 == EventSourceFilter(event.source) }) ?? true {
             let summary = engine.eventSummary(for: event)
-            guard selectedProcessName.map({ $0 == summary.process }) ?? true, query.isEmpty || summary.matches(query) else {
+            guard stream.selectedProcessName.map({ $0 == summary.process }) ?? true, query.isEmpty || summary.matches(query) else {
                 continue
             }
             let delta = previous.flatMap { EventSummary.delta(from: $0, to: event.timestamp) }
@@ -531,29 +523,29 @@ struct EventStreamView: View, Equatable {
     }
 
     private func noteProcesses(of events: some Sequence<RuntimeEvent>) {
-        let names = Set(processNames).union(events.compactMap { engine.eventSummary(for: $0).process })
-        if names.count != processNames.count {
-            processNames = names.sorted()
+        let names = Set(stream.processNames).union(events.compactMap { engine.eventSummary(for: $0).process })
+        if names.count != stream.processNames.count {
+            stream.processNames = names.sorted()
         }
     }
 
     private func applyUpdatedEvent() {
         guard let updated = engine.eventLog.lastUpdated else { return }
-        if let index = displayedEvents.lastIndex(where: { $0.id == updated.id }) {
-            displayedEvents[index] = updated
+        if let index = stream.displayedEvents.lastIndex(where: { $0.id == updated.id }) {
+            stream.displayedEvents[index] = updated
         }
-        rows.revise(updated, engine: engine)
-        if let index = detailRows.firstIndex(where: { $0.id == updated.id }) {
-            detailRows[index] = detailRows[index].revised(updated, engine: engine)
+        stream.rows.revise(updated, engine: engine)
+        if let index = stream.detailRows.firstIndex(where: { $0.id == updated.id }) {
+            stream.detailRows[index] = stream.detailRows[index].revised(updated, engine: engine)
         }
     }
 
     private func resetAllEventState() {
-        displayedEvents.removeAll()
-        rows.replace(with: [])
-        processNames.removeAll()
-        pendingNewEvents = 0
-        lastEventsVersion = 0
+        stream.displayedEvents.removeAll()
+        stream.rows.replace(with: [])
+        stream.processNames.removeAll()
+        stream.pendingNewEvents = 0
+        stream.lastEventsVersion = 0
         clearSelection()
     }
 
@@ -617,6 +609,23 @@ struct EventStreamView: View, Equatable {
             return (nil, "Engine (\(subsystem))")
         }
     }
+}
+
+@MainActor
+@Observable
+final class EventStreamState {
+    var displayedEvents: [RuntimeEvent] = []
+    var rows = EventRows()
+    var processNames: [String] = []
+    var isPaused = false
+    var pendingNewEvents = 0
+    var lastEventsVersion = 0
+    var searchText = ""
+    var sourceFilter: EventSourceFilter?
+    var selectedProcessName: String?
+    var selectedIDs: Set<RuntimeEvent.ID> = []
+    var detailRows: [EventStreamRow] = []
+    var detailExtents: [Bool: CGFloat] = [:]
 }
 
 private struct EmptyStateView: View {

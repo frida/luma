@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class EventStreamDock {
+    private let stream = EventStreamState()
     private var pane: PlatformHostingView?
     #if os(macOS)
         private var window: EventStreamWindow?
@@ -12,7 +13,7 @@ final class EventStreamDock {
         if let pane {
             return pane
         }
-        let made = PlatformHostingView(rootView: DockedEventStream(engine: engine))
+        let made = PlatformHostingView(rootView: DockedEventStream(engine: engine, stream: stream))
         pane = made
         return made
     }
@@ -68,10 +69,12 @@ struct EventStreamSlot: PlatformViewRepresentable {
 
 private struct DockedEventStream: View {
     let engine: Engine
+    let stream: EventStreamState
 
     var body: some View {
         EventStreamView(
             engine: engine,
+            stream: stream,
             selection: Binding(
                 get: { engine.selectedSidebarItem },
                 set: { engine.selectedSidebarItem = $0 }
