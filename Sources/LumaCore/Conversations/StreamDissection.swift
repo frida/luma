@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 final class StreamDissection {
     let streamID: UUID
+    private(set) var streamProtocol: StreamProtocol?
     private let declared: StreamProtocol?
     private var lanes: [LaneKey: Lane] = [:]
     private var dissectors: [DissectorKey: any ProtocolDissector] = [:]
@@ -20,6 +21,7 @@ final class StreamDissection {
 
     init(streamID: UUID, declared: StreamProtocol?) {
         self.streamID = streamID
+        self.streamProtocol = declared
         self.declared = declared
     }
 
@@ -68,7 +70,7 @@ final class StreamDissection {
         if let previous = dissectors[DissectorKey(mode: lane.mode, channel: dissectorChannel(of: lane.mode, in: key))] {
             previous.end(key, log: log)
         }
-        lanes[key]!.mode = mode
+        set(mode, of: key)
     }
 
     func framing(of key: LaneKey) -> PatternPlacement? {
@@ -79,7 +81,7 @@ final class StreamDissection {
         var rest = bytes
         while !rest.isEmpty {
             if lanes[key]!.mode == .undecided {
-                lanes[key]!.mode = ProtocolSniffer.sniff(rest, at: position + rest.startIndex, in: key, opposite: lanes[key.opposite]?.mode)
+                set(ProtocolSniffer.sniff(rest, at: position + rest.startIndex, in: key, opposite: lanes[key.opposite]?.mode), of: key)
             }
             let mode = lanes[key]!.mode
             guard let handoff = dissector(for: mode, in: key).take(rest, in: key, log: log) else {
@@ -87,6 +89,13 @@ final class StreamDissection {
             }
             switchLane(key, to: handoff.mode, log: log)
             rest = rest[handoff.resumeAt...]
+        }
+    }
+
+    private func set(_ mode: LaneMode, of key: LaneKey) {
+        lanes[key]!.mode = mode
+        if case .dissected(let learned) = mode {
+            streamProtocol = learned
         }
     }
 

@@ -91,6 +91,7 @@ public final class ConversationLog {
             note(stream: traffic, of: event)
             currentDissection = dissections[traffic.streamID] ?? openDissection(for: traffic)
             currentDissection.take(event, traffic: traffic, log: self)
+            learnProtocol(of: currentDissection)
             currentDissection = nil
         case .closed:
             if let dissection = dissections.removeValue(forKey: traffic.streamID) {
@@ -100,6 +101,7 @@ public final class ConversationLog {
             }
             note(stream: traffic, of: event)
             streams[traffic.streamID]?.isOpen = false
+            change.streams.insert(traffic.streamID)
             addEvent(event)
         }
         current = nil
@@ -109,7 +111,7 @@ public final class ConversationLog {
         guard streams[traffic.streamID] == nil else { return }
         streams[traffic.streamID] = ConversationStream(
             id: traffic.streamID, label: traffic.label, source: event.source, sessionID: event.sessionID, order: nextStreamOrder,
-            opened: event.timestamp)
+            opened: event.timestamp, streamProtocol: traffic.streamProtocol, local: traffic.local, remote: traffic.remote)
         nextStreamOrder += 1
     }
 
@@ -117,6 +119,12 @@ public final class ConversationLog {
         let dissection = StreamDissection(streamID: traffic.streamID, declared: nil)
         dissections[traffic.streamID] = dissection
         return dissection
+    }
+
+    private func learnProtocol(of dissection: StreamDissection) {
+        guard let learned = dissection.streamProtocol, streams[dissection.streamID]?.streamProtocol != learned else { return }
+        streams[dissection.streamID]?.streamProtocol = learned
+        change.streams.insert(dissection.streamID)
     }
 
     private func addEvent(_ event: RuntimeEvent) {
@@ -283,19 +291,37 @@ public struct ConversationStream: Identifiable, Sendable {
     public let sessionID: UUID?
     public let order: Int
     public let opened: Date
+    public internal(set) var streamProtocol: StreamProtocol?
+    public let local: StreamEndpoint?
+    public let remote: StreamEndpoint?
     public internal(set) var isOpen = true
     var entryCount = 0
+
+    public var caption: String? {
+        let parts = [streamProtocol?.displayName, route].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " \u{00b7} ")
+    }
+
+    public var route: String? {
+        switch (local, remote) {
+        case (let local?, let remote?): return "\(local) \u{2192} \(remote)"
+        case (let local?, nil): return "\(local) \u{2192}"
+        case (nil, let remote?): return "\u{2192} \(remote)"
+        case (nil, nil): return nil
+        }
+    }
 }
 
 public struct ConversationChange: Sendable {
     public internal(set) var added: [ConversationEntryID] = []
     public internal(set) var revised: Set<ConversationEntryID> = []
     public internal(set) var removed: [ConversationEntryID] = []
+    public internal(set) var streams: Set<UUID> = []
     public internal(set) var isReset = false
     private var addedIDs: Set<ConversationEntryID> = []
 
     var isEmpty: Bool {
-        added.isEmpty && revised.isEmpty && removed.isEmpty && !isReset
+        added.isEmpty && revised.isEmpty && removed.isEmpty && streams.isEmpty && !isReset
     }
 
     mutating func add(_ id: ConversationEntryID) {
