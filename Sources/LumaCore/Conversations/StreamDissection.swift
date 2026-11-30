@@ -112,7 +112,9 @@ final class StreamDissection {
 
     private func makeDissector(for mode: LaneMode) -> any ProtocolDissector {
         switch mode {
-        case .dissected(.http1), .dissected(.http2), .dissected(.http3), .dissected(.webSocket), .undecided, .fallback:
+        case .dissected(.http1):
+            return HTTP1Dissector()
+        case .dissected(.http2), .dissected(.http3), .dissected(.webSocket), .undecided, .fallback:
             return FallbackDissector()
         }
     }

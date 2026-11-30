@@ -27,7 +27,7 @@ enum ProtocolSniffer {
         return header[3] == 0x04 && header[4] == 0 && header[5...8].allSatisfy { $0 == 0 } && length % 6 == 0
     }
 
-    private static func startsHTTP1Message(_ bytes: ArraySlice<UInt8>) -> Bool {
+    static func startsHTTP1Message(_ bytes: ArraySlice<UInt8>) -> Bool {
         guard let end = bytes.prefix(maxStartLine).firstIndex(of: 0x0d), bytes.index(after: end) < bytes.endIndex,
             bytes[bytes.index(after: end)] == 0x0a
         else { return false }

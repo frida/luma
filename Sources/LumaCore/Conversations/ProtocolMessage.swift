@@ -68,6 +68,10 @@ public struct ProtocolMessage: Identifiable, Sendable {
         status = missingBytes > 0 ? .truncated : .complete
     }
 
+    mutating func cut() {
+        status = .truncated
+    }
+
     mutating func abandon() {
         guard status == .arriving else { return }
         status = .incomplete
