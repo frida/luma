@@ -298,16 +298,17 @@ final class ConversationView {
         var rounded = GskRoundedRect()
         gsk_rounded_rect_init_from_rect(&rounded, &bounds, Self.cornerRadius)
         gtk_snapshot_push_rounded_clip(snapshot, &rounded)
-        let text: (x: Double, y: Double)
+        let header = headerHeight(of: item, frame: frame, sizes: sizes)
+        let left: Double
         let outlineAlpha: Float
         switch item.span {
         case .column:
-            fillStreamCard(item, snapshot, frame: frame, tone: tone, sizes: sizes, palette: palette)
-            text = (frame.x + sizes.inset, frame.y + Self.layoutMetrics.cardPadding * sizes.line)
+            fillStreamCard(item, snapshot, frame: frame, header: header, tone: tone, sizes: sizes, palette: palette)
+            left = frame.x + sizes.inset
             outlineAlpha = 0.7
         case .allColumns:
             fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.note.mixed(with: tone, by: 0.08))
-            text = (max(frame.x, canvas.viewport.x + sizes.gap) + sizes.inset, frame.y + Self.layoutMetrics.notePadding * sizes.line)
+            left = max(frame.x, canvas.viewport.x + sizes.gap) + sizes.inset
             outlineAlpha = 0.35
         }
         if isSelected {
@@ -317,21 +318,29 @@ final class ConversationView {
         }
         gtk_snapshot_pop(snapshot)
         outline(snapshot, &rounded, width: isSelected ? 2 : 1, isSelected || isPartner ? palette.accent : tone.with(alpha: outlineAlpha))
+        let headline = frame.y + (header - sizes.line) / 2
+        let body = frame.y + Self.layoutMetrics.cardPadding * sizes.line
         for row in card.rows {
-            drawRow(row, snapshot, x: text.x, y: text.y + Double(row.line) * sizes.line, sizes: sizes, palette: palette, tone: tone)
+            let y = row.line == 0 ? headline : body + Double(row.line) * sizes.line
+            drawRow(row, snapshot, x: left, y: y, sizes: sizes, palette: palette, tone: tone)
         }
+    }
+
+    private func headerHeight(of item: ConversationItem, frame: (x: Double, y: Double, width: Double, height: Double), sizes: Sizes)
+        -> Double
+    {
+        item.span == .allColumns || item.lines.total == 1 ? frame.height : (Self.layoutMetrics.cardPadding + 1) * sizes.line
     }
 
     private func fillStreamCard(
         _ item: ConversationItem, _ snapshot: UnsafeMutablePointer<GtkSnapshot>, frame: (x: Double, y: Double, width: Double, height: Double),
-        tone: GdkRGBA, sizes: Sizes, palette: ConversationPalette
+        header: Double, tone: GdkRGBA, sizes: Sizes, palette: ConversationPalette
     ) {
         fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.card)
-        let headline = (Self.layoutMetrics.cardPadding + 1) * sizes.line
-        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: headline, tone.with(alpha: 0.16))
+        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: header, tone.with(alpha: 0.16))
         let headerLines = Double(item.lines.fields + (item.lines.hiddenFields > 0 ? 1 : 0))
         if headerLines > 0 {
-            fill(snapshot, x: frame.x, y: frame.y + headline, width: frame.width, height: headerLines * sizes.line, tone.with(alpha: 0.06))
+            fill(snapshot, x: frame.x, y: frame.y + header, width: frame.width, height: headerLines * sizes.line, tone.with(alpha: 0.06))
         }
     }
 
