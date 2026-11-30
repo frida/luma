@@ -3,6 +3,7 @@ import SwiftUI
 struct RowsFilterField: View {
     @Binding var text: String
     let rowsFocus: RowsFocus
+    var reach = RowsFilterReach.compact
 
     var body: some View {
         HStack(spacing: 3) {
@@ -33,7 +34,19 @@ struct RowsFilterField: View {
         }
         .font(.caption)
         .padding(.horizontal, 6)
-        .frame(maxWidth: 160, maxHeight: .infinity)
+        .frame(maxWidth: reach.maxWidth, maxHeight: .infinity)
         .background(Color.secondary.opacity(0.1), in: Capsule())
+    }
+}
+
+enum RowsFilterReach {
+    case compact
+    case filling
+
+    var maxWidth: CGFloat {
+        switch self {
+        case .compact: 160
+        case .filling: .infinity
+        }
     }
 }

@@ -23,6 +23,7 @@ struct EventStreamView: View, Equatable {
 
 
     @State private var rowsFocus = RowsFocus()
+    @State private var isSearchExpanded = false
 
     @State private var shape = EventStreamShape(width: 1200, height: 320)
     @State private var splitSize = CGSize.zero
@@ -126,71 +127,122 @@ struct EventStreamView: View, Equatable {
     private static let minListWidth: CGFloat = 320
     private static let minStackedExtent: CGFloat = 120
 
-    private var usesCompactHeader: Bool {
-        isCompactWidth || shape.isNarrow
-    }
-
     private var columns: [EventColumn] {
         !isCompactWidth && EventStreamShape.listShowsAllColumns(width: Double(listWidth)) ? EventColumn.allCases : EventColumn.compact
     }
 
     private var header: some View {
         Group {
-            if usesCompactHeader {
-                HStack(spacing: 8) {
-                    modePicker
-                    compactSourceFilter
-                    if !stream.processNames.isEmpty {
-                        compactProcessFilter
-                    }
-                    filterField
-                    Spacer(minLength: 0)
-                    showHiddenStreamsButton
-                    pauseButton
-                    overflowMenu
-                    collapseButton
-                }
+            if isSearchExpanded {
+                expandedSearchRow
             } else {
-                HStack(spacing: 8) {
-                    Label("Event Stream", systemImage: "waveform")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    modePicker
-
-                    regularSourceFilter
-
-                    if !stream.processNames.isEmpty {
-                        regularProcessFilter
+                ViewThatFits(in: .horizontal) {
+                    ForEach(HeaderDensity.allCases, id: \.self) { density in
+                        headerRow(density)
                     }
-
-                    filterField
-
-                    Spacer()
-
-                    if let notShown = engine.eventLog.notShown {
-                        notShownNote(notShown)
-                    }
-
-                    showHiddenStreamsButton
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .frame(width: 6, height: 6)
-                            .foregroundColor(stream.isPaused ? .gray : .green)
-                        Text(stream.isPaused ? "Paused" : "Live")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    pauseButton
-                    overflowMenu
-                    collapseButton
                 }
             }
         }
         .padding(.horizontal, isCompactWidth ? 16 : 8)
         .padding(.vertical, 4)
+    }
+
+    private func headerRow(_ density: HeaderDensity) -> some View {
+        HStack(spacing: 8) {
+            if density == .full {
+                Label("Event Stream", systemImage: "waveform")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            modePicker
+
+            switch density {
+            case .full:
+                regularSourceFilter
+                if !stream.processNames.isEmpty {
+                    regularProcessFilter
+                }
+            case .compactFilters, .collapsedSearch:
+                compactSourceFilter
+                if !stream.processNames.isEmpty {
+                    compactProcessFilter
+                }
+            case .foldedFilters:
+                EmptyView()
+            }
+
+            switch density {
+            case .full, .compactFilters:
+                filterField(reaching: .compact)
+                    .frame(minWidth: density == .full ? 140 : 100)
+            case .collapsedSearch, .foldedFilters:
+                searchButton
+            }
+
+            Spacer(minLength: 0)
+
+            if density == .full, let notShown = engine.eventLog.notShown {
+                notShownNote(notShown)
+            }
+
+            showHiddenStreamsButton
+
+            if density == .full {
+                liveIndicator
+            }
+
+            pauseButton
+            overflowMenu(foldingFilters: density == .foldedFilters)
+            collapseButton
+        }
+    }
+
+    private enum HeaderDensity: CaseIterable {
+        case full
+        case compactFilters
+        case collapsedSearch
+        case foldedFilters
+    }
+
+    private var expandedSearchRow: some View {
+        HStack(spacing: 8) {
+            filterField(reaching: .filling)
+            Button("Done") {
+                isSearchExpanded = false
+            }
+            .lineLimit(1)
+            .fixedSize()
+            .headerTapTarget()
+        }
+    }
+
+    private var searchButton: some View {
+        Button {
+            isSearchExpanded = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .symbolVariant(searchQuery.isEmpty ? .none : .circle.fill)
+        }
+        .buttonStyle(.borderless)
+        .headerTapTarget()
+        .accessibilityLabel("Search events")
+        .help("Search events")
+    }
+
+    private var liveIndicator: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .frame(width: 6, height: 6)
+                .foregroundColor(stream.isPaused ? .gray : .green)
+            Text(stream.isPaused ? "Paused" : "Live")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 
     private var modePicker: some View {
@@ -205,7 +257,7 @@ struct EventStreamView: View, Equatable {
         .pickerStyle(.segmented)
         .labelsHidden()
         .fixedSize()
-        .controlSize(.small)
+        .controlSize(Self.modePickerSize)
         .background {
             ForEach(EventStreamMode.allCases, id: \.self) { mode in
                 Button(mode.title) { modeChoice.wrappedValue = mode }
@@ -216,6 +268,12 @@ struct EventStreamView: View, Equatable {
             }
         }
     }
+
+    #if os(iOS)
+        private static let modePickerSize = ControlSize.large
+    #else
+        private static let modePickerSize = ControlSize.small
+    #endif
 
     private var modeChoice: Binding<EventStreamMode> {
         Binding(
@@ -233,6 +291,8 @@ struct EventStreamView: View, Equatable {
             Button("Show \(stream.hiddenStreamCount) Hidden") {
                 stream.conversations.showHiddenStreams()
             }
+            .lineLimit(1)
+            .fixedSize()
             .controlSize(.small)
             .help("Show the streams you hid")
         }
@@ -247,6 +307,7 @@ struct EventStreamView: View, Equatable {
                 Image(systemName: "chevron.down")
             }
             .buttonStyle(.borderless)
+            .headerTapTarget()
             .help("Hide the event stream")
         }
     }
@@ -255,8 +316,8 @@ struct EventStreamView: View, Equatable {
         LumaAppState.shared.eventStreamPosition == .window
     }
 
-    private var filterField: some View {
-        RowsFilterField(text: Bindable(stream).searchText, rowsFocus: rowsFocus)
+    private func filterField(reaching reach: RowsFilterReach) -> some View {
+        RowsFilterField(text: Bindable(stream).searchText, rowsFocus: rowsFocus, reach: reach)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -264,6 +325,8 @@ struct EventStreamView: View, Equatable {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
     }
 
     private var regularSourceFilter: some View {
@@ -271,6 +334,8 @@ struct EventStreamView: View, Equatable {
             sourceFilterOptions
         }
         .pickerStyle(.menu)
+        .lineLimit(1)
+        .fixedSize()
         .controlSize(.small)
         .help("Filter by event source")
     }
@@ -284,7 +349,12 @@ struct EventStreamView: View, Equatable {
             Image(systemName: "line.3.horizontal.decrease.circle")
                 .symbolVariant(stream.sourceFilter == nil ? .none : .fill)
         }
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .headerTapTarget()
         .accessibilityLabel("Filter by event source")
+        .help("Filter by event source")
     }
 
     @ViewBuilder
@@ -303,7 +373,9 @@ struct EventStreamView: View, Equatable {
                 stream.selectedProcessName ?? "All Processes",
                 systemImage: "line.3.horizontal.decrease.circle"
             )
+            .lineLimit(1)
         }
+        .fixedSize()
         .controlSize(.small)
         .help("Filter by process")
     }
@@ -315,7 +387,12 @@ struct EventStreamView: View, Equatable {
             Image(systemName: "cpu")
                 .symbolVariant(stream.selectedProcessName == nil ? .none : .fill)
         }
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .headerTapTarget()
         .accessibilityLabel("Filter by process")
+        .help("Filter by process")
     }
 
     @ViewBuilder
@@ -346,11 +423,34 @@ struct EventStreamView: View, Equatable {
             Image(systemName: stream.isPaused ? "play.fill" : "pause.fill")
         }
         .buttonStyle(.borderless)
+        .headerTapTarget()
+        .accessibilityLabel(stream.isPaused ? "Resume" : "Pause")
         .help(stream.isPaused ? "Resume live tail" : "Pause event stream")
     }
 
-    private var overflowMenu: some View {
+    private func overflowMenu(foldingFilters: Bool) -> some View {
         Menu {
+            if foldingFilters {
+                Menu {
+                    Picker("Source", selection: Bindable(stream).sourceFilter) {
+                        sourceFilterOptions
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(stream.sourceFilter?.menuTitle ?? "All Sources", systemImage: "line.3.horizontal.decrease.circle")
+                }
+
+                if !stream.processNames.isEmpty {
+                    Menu {
+                        processFilterContent
+                    } label: {
+                        Label(stream.selectedProcessName ?? "All Processes", systemImage: "cpu")
+                    }
+                }
+
+                Divider()
+            }
+
             Toggle(isOn: Binding(
                 get: { engine.eventChime.isEnabled },
                 set: { engine.eventChime.isEnabled = $0 }
@@ -385,9 +485,12 @@ struct EventStreamView: View, Equatable {
             #endif
         } label: {
             Image(systemName: "ellipsis.circle")
+                .symbolVariant(foldingFilters && (stream.sourceFilter != nil || stream.selectedProcessName != nil) ? .fill : .none)
         }
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
+        .fixedSize()
+        .headerTapTarget()
         .help("More actions")
     }
 
@@ -1049,6 +1152,17 @@ extension RuntimeEvent {
         }
 
         return ui.makeEventContextMenuItems(self, engine: engine, selection: selection)
+    }
+}
+
+extension View {
+    fileprivate func headerTapTarget() -> some View {
+        #if os(iOS)
+            frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        #else
+            self
+        #endif
     }
 }
 
