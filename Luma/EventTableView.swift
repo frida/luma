@@ -9,7 +9,8 @@ struct EventStreamRow: Identifiable {
     var id: RuntimeEvent.ID { event.id }
 
     var sourceColor: PlatformColor {
-        Self.sourcePalette[summary.sourceColor]
+        let index = summary.sourceColor
+        return .conversation { $0.sources[index] }
     }
 
     func revised(_ event: RuntimeEvent, engine: Engine) -> EventStreamRow {
@@ -38,10 +39,6 @@ struct EventStreamRow: Identifiable {
         case .summary: summary.level.flatMap(\.summaryColor) ?? .platformLabel
         }
     }
-
-    private static let sourcePalette: [PlatformColor] = [
-        .systemBlue, .systemGreen, .systemOrange, .systemPurple, .systemPink, .systemTeal, .systemIndigo, .systemBrown,
-    ]
 }
 
 struct EventRows {
@@ -176,19 +173,15 @@ struct EventTableActions {
 
 extension RuntimeEvent.Traffic.Kind {
     var color: PlatformColor {
-        switch self {
-        case .sent: PlatformColor(red: 0.42, green: 0.53, blue: 0.70, alpha: 1)
-        case .received: .systemGreen
-        case .opened, .closed: .platformSecondaryLabel
-        }
+        .conversation { $0.traffic(self) }
     }
 }
 
 extension ConsoleLevel {
     fileprivate var summaryColor: PlatformColor? {
         switch self {
-        case .error: .systemRed
-        case .warning: .systemOrange
+        case .error: .conversation(\.error)
+        case .warning: .conversation(\.warning)
         case .info, .debug: nil
         }
     }
@@ -510,7 +503,7 @@ private final class EventSourceCell: NSTableCellView {
     private func paint() {
         let shown = backgroundStyle == .emphasized ? NSColor.alternateSelectedControlTextColor : color
         label.textColor = shown
-        badge.layer?.backgroundColor = shown.withAlphaComponent(0.15).cgColor
+        badge.layer?.backgroundColor = shown.withAlphaComponent(EventPalette.sourceBadgeAlpha).cgColor
     }
 }
 

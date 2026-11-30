@@ -1117,7 +1117,7 @@ private struct EventSourceBadge: View {
             .font(.caption2)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.15))
+            .background(color.opacity(EventPalette.sourceBadgeAlpha))
             .foregroundStyle(color)
             .clipShape(RoundedRectangle(cornerRadius: 4))
     }

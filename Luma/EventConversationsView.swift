@@ -60,9 +60,7 @@ struct ConversationChrome: Equatable {
     let minimapBackground: ConversationColor
 
     init(_ environment: EnvironmentValues) {
-        palette = ConversationPalette(
-            foreground: ConversationColor(Color.primary, in: environment), accent: ConversationColor(Color.accentColor, in: environment),
-            appearance: environment.colorScheme == .dark ? .dark : .light)
+        palette = .platform(environment.colorScheme == .dark ? .dark : .light)
         minimapBackground = ConversationColor(Color.platformWindowBackground, in: environment).with(alpha: 0.94)
     }
 }
@@ -297,11 +295,45 @@ class ConversationDrawnView: PlatformView {
     }
 }
 
+extension ConversationPalette {
+    static func platform(_ appearance: ConversationAppearance) -> ConversationPalette {
+        #if canImport(AppKit)
+            let named = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)!
+            var colors: (foreground: ConversationColor, accent: ConversationColor)!
+            named.performAsCurrentDrawingAppearance {
+                colors = (ConversationColor(NSColor.labelColor.cgColor), ConversationColor(NSColor.controlAccentColor.cgColor))
+            }
+            return ConversationPalette(foreground: colors.foreground, accent: colors.accent, appearance: appearance)
+        #else
+            let traits = UITraitCollection(userInterfaceStyle: appearance == .dark ? .dark : .light)
+            return ConversationPalette(
+                foreground: ConversationColor(UIColor.label.resolvedColor(with: traits).cgColor),
+                accent: ConversationColor(UIColor.tintColor.resolvedColor(with: traits).cgColor), appearance: appearance)
+        #endif
+    }
+}
+
+extension PlatformColor {
+    static func conversation(_ pick: @escaping (ConversationPalette) -> ConversationColor) -> PlatformColor {
+        #if canImport(AppKit)
+            NSColor(name: nil) { appearance in
+                NSColor(cgColor: pick(.platform(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light)).cgColor)!
+            }
+        #else
+            UIColor { traits in
+                UIColor(cgColor: pick(.platform(traits.userInterfaceStyle == .dark ? .dark : .light)).cgColor)
+            }
+        #endif
+    }
+}
+
 extension ConversationColor {
-    init(_ color: Color, in environment: EnvironmentValues) {
-        let resolved = color.resolve(in: environment).cgColor.converted(
-            to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)!
-        let components = resolved.components!
+    init(_ color: CGColor) {
+        let components = color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil)!.components!
         self.init(red: components[0], green: components[1], blue: components[2], alpha: components[3])
+    }
+
+    init(_ color: Color, in environment: EnvironmentValues) {
+        self.init(color.resolve(in: environment).cgColor)
     }
 }
