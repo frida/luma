@@ -5,6 +5,16 @@ extension Engine {
         eventLog.summary(of: event, making: summarize)
     }
 
+    public func admits(_ event: RuntimeEvent, to filter: EventFilter) -> Bool {
+        guard filter.sources.contains(EventSourceFilter(event.source)) else { return false }
+        guard filter.process != nil || !filter.query.isEmpty else { return true }
+        let summary = eventSummary(for: event)
+        if let process = filter.process, summary.process != process {
+            return false
+        }
+        return filter.query.isEmpty || summary.matches(filter.query)
+    }
+
     private func summarize(_ event: RuntimeEvent) -> EventSummary {
         let origin = origin(of: event)
         let source = sourceName(for: event)
@@ -139,6 +149,18 @@ public struct EventSummary: Sendable {
             return String(format: "+%.2f s", dt)
         }
         return String(format: "+%.0f s", dt)
+    }
+}
+
+public struct EventFilter: Hashable, Sendable {
+    public var sources: Set<EventSourceFilter>
+    public var process: String?
+    public var query: String
+
+    public init(sources: Set<EventSourceFilter> = Set(EventSourceFilter.allCases), process: String? = nil, query: String = "") {
+        self.sources = sources
+        self.process = process
+        self.query = query
     }
 }
 

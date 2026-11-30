@@ -294,7 +294,7 @@ extension RuntimeEvent.Traffic {
 }
 
 extension RandomAccessCollection {
-    fileprivate func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Index {
+    func partitioningIndex(where belongsInSecondPartition: (Element) -> Bool) -> Index {
         var low = startIndex
         var count = distance(from: low, to: endIndex)
         while count > 0 {
