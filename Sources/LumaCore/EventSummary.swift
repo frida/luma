@@ -20,6 +20,7 @@ extension Engine {
         let source = sourceName(for: event)
         let time = eventTimeFormatter.string(from: event.timestamp)
         let size = event.byteCount
+        let summary = singleLine(summaryText(of: event))
         return EventSummary(
             revision: event.revision,
             index: event.index,
@@ -31,9 +32,9 @@ extension Engine {
             source: source,
             sourceColor: colorIndex(of: source),
             level: event.level,
-            summary: singleLine(summaryText(of: event)),
+            summary: summary,
             size: size,
-            searchText: "\(sourceLabel(for: event)) \(transcriptBody(for: event, bytes: .summary))"
+            searchText: "\(sourceLabel(for: event)) \(summary) \(transcriptBody(for: event, bytes: .summary))"
         )
     }
 
