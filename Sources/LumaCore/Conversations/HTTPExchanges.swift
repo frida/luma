@@ -118,11 +118,28 @@ struct HTTPExchanges {
         }
     }
 
-    mutating func end(_ direction: StreamDirection, log: ConversationLog) {
+    mutating func end(_ direction: StreamDirection, as ending: Ending, log: ConversationLog) {
         for stream in exchanges.keys {
             guard let id = exchanges[stream]!.open.removeValue(forKey: direction) else { continue }
-            log.revise(id) { $0.abandon() }
+            switch ending {
+            case .abandoned:
+                log.revise(id) { $0.abandon() }
+            case .finished:
+                log.revise(id) {
+                    $0.settleBodyEncoding()
+                    $0.finish()
+                }
+            }
         }
+    }
+
+    enum Ending {
+        case abandoned
+        case finished
+    }
+
+    func openMessage(on stream: Int, in direction: StreamDirection) -> ProtocolMessage.ID? {
+        exchanges[stream]?.open[direction]
     }
 
     private func begin(

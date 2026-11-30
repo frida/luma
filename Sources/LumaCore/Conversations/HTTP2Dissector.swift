@@ -162,7 +162,7 @@ final class HTTP2Dissector: ProtocolDissector {
     }
 
     func end(_ lane: LaneKey, log: ConversationLog) {
-        exchanges.end(lane.direction, log: log)
+        exchanges.end(lane.direction, as: .abandoned, log: log)
         if let id = readers[lane.direction]!.outOfSync {
             log.revise(id) { $0.finish() }
         }

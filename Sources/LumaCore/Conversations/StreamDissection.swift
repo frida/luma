@@ -118,7 +118,9 @@ final class StreamDissection {
             return HTTP2Dissector()
         case .dissected(.webSocket):
             return WebSocketDissector()
-        case .dissected(.http3), .undecided, .fallback:
+        case .dissected(.http3):
+            return HTTP3Dissector()
+        case .undecided, .fallback:
             return FallbackDissector()
         }
     }
