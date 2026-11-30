@@ -43,15 +43,15 @@ final class StreamDissection {
             lose(gap, in: key, log: log)
         }
         let bytes = (event.data ?? [])[...]
-        if let switched = traffic.streamProtocol {
-            let offset = min(switchOffset, bytes.count)
-            feed(bytes[..<offset], at: traffic.position, in: key, log: log)
-            switchLane(key, to: .dissected(switched), log: log)
-            feed(bytes[offset...], at: traffic.position, in: key, log: log)
-        } else {
-            feed(bytes, at: traffic.position, in: key, log: log)
+        let switchAt = traffic.streamProtocol == nil ? traffic.length : min(switchOffset, traffic.length)
+        feed(bytes[..<min(switchAt, bytes.count)], at: traffic.position, in: key, log: log)
+        if switchAt > bytes.count {
+            lose(switchAt - bytes.count, in: key, log: log)
         }
-        let cut = traffic.length - bytes.count
+        guard let switched = traffic.streamProtocol else { return }
+        switchLane(key, to: .dissected(switched), log: log)
+        feed(bytes[min(switchAt, bytes.count)...], at: traffic.position, in: key, log: log)
+        let cut = traffic.length - max(switchAt, bytes.count)
         if cut > 0 {
             lose(cut, in: key, log: log)
         }
@@ -116,7 +116,9 @@ final class StreamDissection {
             return HTTP1Dissector()
         case .dissected(.http2):
             return HTTP2Dissector()
-        case .dissected(.http3), .dissected(.webSocket), .undecided, .fallback:
+        case .dissected(.webSocket):
+            return WebSocketDissector()
+        case .dissected(.http3), .undecided, .fallback:
             return FallbackDissector()
         }
     }

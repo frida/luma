@@ -193,6 +193,28 @@ final class HTTP1Dissector: ProtocolDissector {
     }
 
     private func beginMessage(_ parser: inout Parser, in lane: LaneKey, log: ConversationLog) -> LaneMode? {
+        let framing = openMessage(&parser, in: lane, log: log)
+        switch framing {
+        case .none:
+            finishMessage(&parser, log: log)
+        case .length(let length):
+            parser.state = .body(remaining: length)
+            if length == 0 {
+                finishMessage(&parser, log: log)
+            }
+        case .chunked:
+            parser.state = .chunkSize
+        case .untilClose:
+            parser.state = .untilClose
+        case .handOver(let mode):
+            finishMessage(&parser, log: log)
+            log.switchLane(lane.opposite, to: mode)
+            return mode
+        }
+        return nil
+    }
+
+    private func openMessage(_ parser: inout Parser, in lane: LaneKey, log: ConversationLog) -> BodyFraming {
         let fields = parser.fields
         let framing: BodyFraming
         let id: ProtocolMessage.ID
@@ -218,24 +240,7 @@ final class HTTP1Dissector: ProtocolDissector {
         parser.message = id
         parser.fields = []
         parser.provenance = Provenance()
-        switch framing {
-        case .none:
-            finishMessage(&parser, log: log)
-        case .length(let length):
-            parser.state = .body(remaining: length)
-            if length == 0 {
-                finishMessage(&parser, log: log)
-            }
-        case .chunked:
-            parser.state = .chunkSize
-        case .untilClose:
-            parser.state = .untilClose
-        case .handOver(let mode):
-            finishMessage(&parser, log: log)
-            log.switchLane(lane.opposite, to: mode)
-            return mode
-        }
-        return nil
+        return framing
     }
 
     private func answer(in direction: StreamDirection) -> Request? {
@@ -303,6 +308,9 @@ final class HTTP1Dissector: ProtocolDissector {
     }
 
     private func loseSync(_ parser: inout Parser, in lane: LaneKey, log: ConversationLog) {
+        if case .headers = parser.state {
+            _ = openMessage(&parser, in: lane, log: log)
+        }
         if let id = parser.message {
             log.revise(id) {
                 $0.cut()
