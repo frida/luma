@@ -11,6 +11,7 @@ public struct HeaderField: Hashable, Sendable {
 enum HeaderDecodingError: Error {
     case malformed
     case unknownEntry
+    case endOfInput
 }
 
 struct HeaderBlockReader {
@@ -26,8 +27,12 @@ struct HeaderBlockReader {
         cursor == bytes.endIndex
     }
 
+    var consumed: Int {
+        cursor - bytes.startIndex
+    }
+
     func peek() throws -> UInt8 {
-        guard cursor < bytes.endIndex else { throw HeaderDecodingError.malformed }
+        guard cursor < bytes.endIndex else { throw HeaderDecodingError.endOfInput }
         return bytes[cursor]
     }
 
@@ -48,7 +53,7 @@ struct HeaderBlockReader {
     mutating func string(prefix bits: Int) throws -> TableString {
         let isHuffman = try peek() & (1 << bits) != 0
         let count = try integer(prefix: bits)
-        guard count <= bytes.endIndex - cursor else { throw HeaderDecodingError.malformed }
+        guard count <= bytes.endIndex - cursor else { throw HeaderDecodingError.endOfInput }
         let raw = bytes[cursor..<cursor + count]
         cursor += count
         guard isHuffman else { return TableString(raw) }
