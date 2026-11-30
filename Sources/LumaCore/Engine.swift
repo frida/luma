@@ -305,8 +305,8 @@ public final class Engine {
             }
         }
 
-        eventLog.conversations.onBodyPlaced = { [weak self] id, event in
-            self?.decodeCarriedBody(of: id, in: event)
+        eventLog.conversations.onBodyPlaced = { [weak self] id, placement, bytes, sessionID in
+            self?.decodeCarriedBody(of: id, placedAs: placement, in: bytes, forSession: sessionID)
         }
 
         eventLogTask = Task { @MainActor [weak self] in

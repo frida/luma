@@ -19,18 +19,25 @@ extension Engine {
             query: filter.query, hiddenStreams: hiddenStreams)
     }
 
-    func decodeCarriedBody(of id: ProtocolMessage.ID, in event: RuntimeEvent) {
-        guard let placement = event.placements.placed(at: nil).first, let data = event.data else { return }
+    func decodeCarriedBody(
+        of id: ProtocolMessage.ID, placedAs placement: PatternPlacement, in bytes: [UInt8], forSession sessionID: UUID?
+    ) {
         Task { @MainActor [weak self] in
-            guard let self, let decoded = try? await self.decode(placement, in: Data(data), at: 0, forSession: event.sessionID) else {
-                return
+            guard let self else { return }
+            let lines: [String]
+            do {
+                lines = Self.previewLines(of: try await self.decode(placement, in: Data(bytes), at: 0, forSession: sessionID))
+            } catch {
+                lines = [error.localizedDescription]
             }
-            self.eventLog.conversations.show(decoded: Self.previewLines(of: decoded), asBodyOf: id)
+            self.eventLog.conversations.show(decoded: lines, asBodyOf: id)
         }
     }
 
     private static func previewLines(of decoded: DecodedPattern) -> [String] {
         let shown = decoded.visibleChildren.isEmpty ? [decoded] : decoded.visibleChildren
-        return shown.map { "\($0.title) = \($0.summary)" }
+        let fields = shown.map { "\($0.title) = \($0.summary)" }
+        guard let failure = decoded.originatedFailure else { return fields }
+        return [failure] + fields
     }
 }

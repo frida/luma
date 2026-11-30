@@ -17,7 +17,7 @@ public final class ConversationLog {
     private var observers: [WeakObserver] = []
     private(set) var current: RuntimeEvent!
     private var currentDissection: StreamDissection!
-    var onBodyPlaced: (@MainActor (ProtocolMessage.ID, RuntimeEvent) -> Void)?
+    var onBodyPlaced: (@MainActor (ProtocolMessage.ID, PatternPlacement, [UInt8], UUID?) -> Void)?
 
     public init() {}
 
@@ -62,10 +62,10 @@ public final class ConversationLog {
 
     func placementsChanged(in event: RuntimeEvent) {
         guard let id = carriedBytes[event.id] else { return }
-        if event.placements.placed(at: nil).isEmpty {
-            show(decoded: [], asBodyOf: id)
+        if let placement = event.placements.placed(at: nil).first {
+            onBodyPlaced?(id, placement, event.data ?? [], event.sessionID)
         } else {
-            onBodyPlaced?(id, event)
+            show(decoded: [], asBodyOf: id)
         }
     }
 
@@ -137,20 +137,14 @@ public final class ConversationLog {
         nextStreamOrder += 1
     }
 
-    private func dissect(_ event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
-        currentDissection = dissections[traffic.streamID] ?? openDissection(for: traffic)
-        currentDissection.take(event, traffic: traffic, log: self)
-        learnProtocol(of: currentDissection)
-        currentDissection = nil
-    }
-
     private func addCarried(_ carried: RuntimeEvent.Traffic.Message, of event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
         var message = ProtocolMessage(
             id: allocateID(), streamID: traffic.streamID, direction: traffic.kind == .sent ? .sent : .received, channel: traffic.channel,
             streamProtocol: nil, kind: carried.kind, start: event.timestamp, headline: carried.headline)
         message.fields = carried.fields
-        message.sources = [source(of: 0..<(event.data?.count ?? 0))]
-        message.carryBody(carried.body, bytes: event.data ?? [])
+        let bytes = event.data ?? []
+        message.sources = [source(of: 0..<bytes.count)]
+        message.carryBody(carried.body, bytes: bytes)
         message.finish()
         insert(message)
         if let replyTo = carried.replyTo, let request = awaitingReplies[traffic.streamID]?.removeValue(forKey: replyTo) {
@@ -161,9 +155,16 @@ public final class ConversationLog {
         }
         guard carried.body == .bytes else { return }
         carriedBytes[event.id] = message.id
-        if !event.placements.placed(at: nil).isEmpty {
-            onBodyPlaced?(message.id, event)
+        if let placement = event.placements.placed(at: nil).first {
+            onBodyPlaced?(message.id, placement, bytes, event.sessionID)
         }
+    }
+
+    private func dissect(_ event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
+        currentDissection = dissections[traffic.streamID] ?? openDissection(for: traffic)
+        currentDissection.take(event, traffic: traffic, log: self)
+        learnProtocol(of: currentDissection)
+        currentDissection = nil
     }
 
     private func openDissection(for traffic: RuntimeEvent.Traffic) -> StreamDissection {
@@ -199,12 +200,6 @@ public final class ConversationLog {
         return message.id
     }
 
-    private func insert(_ message: ProtocolMessage) {
-        messages[message.id] = message
-        streams[message.streamID]?.entryCount += 1
-        change.add(message.id)
-    }
-
     func beginMessage(
         _ kind: ProtocolMessage.Kind, headline: String, in lane: LaneKey, protocol streamProtocol: StreamProtocol?,
         covering bytes: Range<Int>
@@ -212,6 +207,12 @@ public final class ConversationLog {
         var provenance = Provenance()
         provenance.add(bytes, of: self)
         return beginMessage(kind, headline: headline, in: lane, protocol: streamProtocol, provenance: provenance)
+    }
+
+    private func insert(_ message: ProtocolMessage) {
+        messages[message.id] = message
+        streams[message.streamID]?.entryCount += 1
+        change.add(message.id)
     }
 
     func revise(_ id: ProtocolMessage.ID, covering bytes: Range<Int>? = nil, _ update: (inout ProtocolMessage) -> Void) {

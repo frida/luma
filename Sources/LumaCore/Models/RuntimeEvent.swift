@@ -383,20 +383,11 @@ public struct RuntimeEvent: Identifiable, Sendable {
     private static func encodePayload(_ payload: Payload) -> [String: Any]? {
         switch payload {
         case .consoleMessage(let msg):
-            guard let data = try? payloadEncoder.encode(msg),
-                let body = try? JSONSerialization.jsonObject(with: data)
-            else { return nil }
-            return ["kind": "console-message", "value": body]
+            return ["kind": "console-message", "value": jsonObject(encoding: msg)]
         case .jsError(let err):
-            guard let data = try? payloadEncoder.encode(err),
-                let body = try? JSONSerialization.jsonObject(with: data)
-            else { return nil }
-            return ["kind": "js-error", "value": body]
+            return ["kind": "js-error", "value": jsonObject(encoding: err)]
         case .jsValue(let value):
-            guard let data = try? payloadEncoder.encode(value),
-                let body = try? JSONSerialization.jsonObject(with: data)
-            else { return nil }
-            return ["kind": "js-value", "value": body]
+            return ["kind": "js-value", "value": jsonObject(encoding: value)]
         case .raw:
             return nil
         }
@@ -503,11 +494,13 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case .bytes:
             obj["body"] = ["kind": "bytes"]
         case .value(let value):
-            if let data = try? payloadEncoder.encode(value), let body = try? JSONSerialization.jsonObject(with: data) {
-                obj["body"] = ["kind": "value", "value": body]
-            }
+            obj["body"] = ["kind": "value", "value": jsonObject(encoding: value)]
         }
         return obj
+    }
+
+    private static func jsonObject(encoding value: some Encodable) -> Any {
+        try! JSONSerialization.jsonObject(with: try! payloadEncoder.encode(value))
     }
 
     private static func decodeMessage(_ raw: Any?) -> Traffic.Message? {
