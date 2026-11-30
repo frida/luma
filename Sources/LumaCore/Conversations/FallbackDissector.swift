@@ -4,7 +4,7 @@ import Foundation
 final class FallbackDissector: ProtocolDissector {
     private var latest: [LaneKey: ProtocolMessage.ID] = [:]
 
-    func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff? {
+    func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff? {
         if let framing = log.framing(of: lane) {
             takeFrames(bytes, framedBy: framing, in: lane, log: log)
         } else {

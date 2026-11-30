@@ -69,7 +69,7 @@ final class HTTP3Dissector: ProtocolDissector {
         case maxPushID = 0xd
     }
 
-    func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff? {
+    func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff? {
         if channels[lane] == nil, let id = lane.channel, id & 0x2 != 0 {
             exchanges.clientDirection = id & 0x1 == 0 ? lane.direction : lane.direction.opposite
         }

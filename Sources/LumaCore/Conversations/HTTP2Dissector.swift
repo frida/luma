@@ -87,7 +87,7 @@ final class HTTP2Dissector: ProtocolDissector {
         var streams = 0
     }
 
-    func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff? {
+    func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff? {
         var reader = readers[lane.direction]!
         defer { readers[lane.direction] = reader }
         var cursor = bytes.startIndex

@@ -40,7 +40,7 @@ final class HTTP1Dissector: ProtocolDissector {
         case handOver(LaneMode)
     }
 
-    func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff? {
+    func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff? {
         var parser = parsers[lane.direction]!
         defer { parsers[lane.direction] = parser }
         var cursor = bytes.startIndex

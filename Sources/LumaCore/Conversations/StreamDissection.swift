@@ -82,7 +82,7 @@ final class StreamDissection {
                 lanes[key]!.mode = ProtocolSniffer.sniff(rest, at: position + rest.startIndex, in: key, opposite: lanes[key.opposite]?.mode)
             }
             let mode = lanes[key]!.mode
-            guard let handoff = dissector(for: mode, in: key).take(rest, at: position + rest.startIndex, in: key, log: log) else {
+            guard let handoff = dissector(for: mode, in: key).take(rest, in: key, log: log) else {
                 return
             }
             switchLane(key, to: handoff.mode, log: log)
@@ -148,7 +148,7 @@ struct Handoff {
 
 @MainActor
 protocol ProtocolDissector: AnyObject {
-    func take(_ bytes: ArraySlice<UInt8>, at position: Int, in lane: LaneKey, log: ConversationLog) -> Handoff?
+    func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff?
     func lose(_ count: Int, in lane: LaneKey, log: ConversationLog)
     func end(_ lane: LaneKey, log: ConversationLog)
 }
