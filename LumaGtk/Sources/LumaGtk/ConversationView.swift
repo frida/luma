@@ -22,6 +22,8 @@ final class ConversationView {
     private let headings = DrawingArea()
     private let ruler = DrawingArea()
     private let corner = Box(orientation: .horizontal, spacing: 0)
+    private let overlay = Overlay()
+    private let minimap = ConversationMinimapView()
     private weak var engine: Engine?
     private var layout: ConversationLayout?
     private var filter = EventFilter()
@@ -32,6 +34,7 @@ final class ConversationView {
     private var focused: ConversationEntryID?
     private var hovered: ConversationEntryID?
     private var revealing: ConversationEntryID?
+    private var minimapRefresh: Task<Void, Never>?
     private var hoveredHeading: HeadingSpot?
     private var sizes: Sizes?
     private var palette: ConversationPalette?
@@ -51,21 +54,28 @@ final class ConversationView {
         scroller.hexpand = true
         scroller.vexpand = true
         scroller.set(child: canvas.widget)
+        overlay.set(child: WidgetRef(scroller))
+        overlay.addOverlay(widget: minimap.widget)
+        minimap.onPan = { [weak self] point in self?.center(on: point) }
+        overlay.hexpand = true
+        overlay.vexpand = true
 
         widget.attach(child: corner, column: 0, row: 0, width: 1, height: 1)
         widget.attach(child: headings, column: 1, row: 0, width: 1, height: 1)
         widget.attach(child: ruler, column: 0, row: 1, width: 1, height: 1)
-        widget.attach(child: scroller, column: 1, row: 1, width: 1, height: 1)
+        widget.attach(child: overlay, column: 1, row: 1, width: 1, height: 1)
 
         canvas.widget.setAccessibleLabel("Conversations")
         canvas.onDraw = { [weak self] snapshot, width, height in self?.draw(snapshot, width: width, height: height) }
         canvas.onScrolled = { [weak self] in
             self?.headings.queueDraw()
             self?.ruler.queueDraw()
+            self?.showViewportInMinimap()
         }
         canvas.onStyleChanged = { [weak self] in self?.restyle() }
         canvas.onResized = { [weak self] in
             guard let self else { return }
+            self.refreshMinimap()
             if let revealing = self.revealing {
                 self.reveal(revealing, centered: true)
             } else if self.following == .newest {
@@ -176,6 +186,47 @@ final class ConversationView {
         if change?.columnsChanged ?? true {
             headings.queueDraw()
         }
+        scheduleMinimapRefresh()
+    }
+
+    private func scheduleMinimapRefresh() {
+        guard minimapRefresh == nil else { return }
+        minimapRefresh = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.minimapRefreshInterval)
+            self?.minimapRefresh = nil
+            self?.refreshMinimap()
+        }
+    }
+
+    private static let minimapRefreshInterval: UInt64 = 200_000_000
+
+    private func refreshMinimap() {
+        guard let layout, let sizes = ensureSizes() else { return }
+        let viewport = canvas.viewport
+        let fits =
+            Double(layout.columns.count) * sizes.pitch + sizes.gap <= viewport.width
+            && sizes.top + layout.height * sizes.line + sizes.gap <= viewport.height
+        guard !fits else {
+            minimap.widget.visible = false
+            return
+        }
+        minimap.show(layout.minimap, version: layout.version, palette: ensurePalette(), room: (viewport.width, viewport.height))
+        showViewportInMinimap()
+    }
+
+    private func showViewportInMinimap() {
+        guard let sizes = ensureSizes() else { return }
+        let viewport = canvas.viewport
+        minimap.show(
+            viewport: ConversationRect(
+                x: (viewport.x - sizes.gap) / sizes.pitch, y: (viewport.y - sizes.top) / sizes.line, width: viewport.width / sizes.pitch,
+                height: viewport.height / sizes.line))
+    }
+
+    private func center(on point: ConversationPoint) {
+        guard let sizes = ensureSizes() else { return }
+        let viewport = canvas.viewport
+        canvas.scroll(toX: sizes.x(of: point.x) - viewport.width / 2, y: sizes.top + point.y * sizes.line - viewport.height / 2)
     }
 
     private func refreshSelection() {

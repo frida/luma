@@ -379,6 +379,13 @@ enum StyleSheet {
         border-right: 1px solid alpha(@theme_fg_color, 0.12);
     }
 
+    .luma-conversation-minimap {
+        background-color: alpha(@theme_base_color, 0.94);
+        border: 1px solid alpha(@theme_fg_color, 0.18);
+        border-radius: 6px;
+        box-shadow: 0 1px 4px alpha(black, 0.18);
+    }
+
     listview.luma-event-detail {
         background: none;
     }
