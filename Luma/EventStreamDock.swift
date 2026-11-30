@@ -20,7 +20,7 @@ final class EventStreamDock {
 
     #if os(macOS)
         func showWindow(of engine: Engine, projectName: String) {
-            window = EventStreamWindow(showing: pane(showing: engine), engine: engine, projectName: projectName) { [weak self] in
+            window = EventStreamWindow(showing: pane(showing: engine), projectName: projectName) { [weak self] in
                 self?.window = nil
                 LumaAppState.shared.dockEventStream()
             }
@@ -79,7 +79,7 @@ private struct DockedEventStream: View {
                 get: { engine.selectedSidebarItem },
                 set: { engine.selectedSidebarItem = $0 }
             ),
-            onCollapseRequested: { engine.setEventStreamCollapsed(true) }
+            onCollapseRequested: { LumaAppState.shared.isEventStreamCollapsed = true }
         )
         .errorAlertHost()
         .background(Color.platformWindowBackground)
@@ -90,20 +90,16 @@ private struct DockedEventStream: View {
     @MainActor
     private final class EventStreamWindow: NSObject, NSWindowDelegate {
         private let window: NSWindow
-        private let engine: Engine
         private let onClosed: () -> Void
 
-        init(showing pane: PlatformHostingView, engine: Engine, projectName: String, onClosed: @escaping () -> Void) {
-            let state = engine.projectUIState
-            let size = NSSize(
-                width: state.eventStreamWindowWidth > 0 ? state.eventStreamWindowWidth : 900,
-                height: state.eventStreamWindowHeight > 0 ? state.eventStreamWindowHeight : 600)
+        init(showing pane: PlatformHostingView, projectName: String, onClosed: @escaping () -> Void) {
+            let appState = LumaAppState.shared
+            let size = NSSize(width: appState.eventStreamWindowWidth ?? 900, height: appState.eventStreamWindowHeight ?? 600)
             window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false)
-            self.engine = engine
             self.onClosed = onClosed
             super.init()
             window.isReleasedWhenClosed = false
@@ -136,7 +132,7 @@ private struct DockedEventStream: View {
 
         private func recordSize() {
             let size = window.contentRect(forFrameRect: window.frame).size
-            engine.setEventStreamWindowSize(width: size.width, height: size.height)
+            LumaAppState.shared.setEventStreamWindowSize(width: size.width, height: size.height)
         }
     }
 #endif

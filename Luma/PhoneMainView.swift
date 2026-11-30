@@ -180,7 +180,7 @@ private struct PhoneContentView: View {
             await EngineRegistry.shared.startIfNeeded(for: projectURL)
             engine.attachInstrumentUIs()
             if engine.associatedLabID != nil {
-                engine.setSidePanel(.collaboration)
+                LumaAppState.shared.sidePanel = .collaboration
             }
             eventsBaseline = engine.eventLog.totalReceived
         }

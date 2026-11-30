@@ -541,7 +541,7 @@ final class BootVirtualMachineDialog {
                     agentPath: agentPath.map { URL(fileURLWithPath: $0) }
                 ) { record in
                     self.showBootingView(record)
-                    engine.setSidePanel(.virtualMachines)
+                    LumaAppState.shared.sidePanel = .virtualMachines
                 }
                 bootButton.label = "Mark Ready"
             } catch {

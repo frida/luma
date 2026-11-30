@@ -512,7 +512,7 @@ struct BootVirtualMachineSheet: View {
                     agentPath: agentPath
                 ) { record in
                     self.record = record
-                    engine.setSidePanel(.virtualMachines)
+                    LumaAppState.shared.sidePanel = .virtualMachines
                 }
             } catch {
                 record = nil

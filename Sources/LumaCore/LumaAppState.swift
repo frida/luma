@@ -61,6 +61,14 @@ public final class LumaAppState {
         var eventStreamPosition: EventStreamPosition?
         var eventStreamDock: EventStreamPosition?
         var eventStreamMode: EventStreamMode?
+        var isEventStreamCollapsed: Bool?
+        var eventStreamBottomHeight: Double?
+        var eventStreamRightWidth: Double?
+        var eventStreamWindowWidth: Double?
+        var eventStreamWindowHeight: Double?
+        var sidePanel: SidePanel?
+        var pharoPageWidth: Double?
+        var pharoPageMaximized: Bool?
     }
 
     private var stored: Stored
@@ -201,6 +209,79 @@ public final class LumaAppState {
         }
     }
 
+    public var isEventStreamCollapsed: Bool {
+        get { stored.isEventStreamCollapsed ?? true }
+        set {
+            guard stored.isEventStreamCollapsed != newValue else { return }
+            stored.isEventStreamCollapsed = newValue
+            persist()
+        }
+    }
+
+    public var eventStreamBottomHeight: Double? {
+        get { stored.eventStreamBottomHeight }
+        set {
+            guard stored.eventStreamBottomHeight != newValue else { return }
+            stored.eventStreamBottomHeight = newValue
+            persist()
+        }
+    }
+
+    public var eventStreamRightWidth: Double? {
+        get { stored.eventStreamRightWidth }
+        set {
+            guard stored.eventStreamRightWidth != newValue else { return }
+            stored.eventStreamRightWidth = newValue
+            persist()
+        }
+    }
+
+    public var eventStreamWindowWidth: Double? {
+        stored.eventStreamWindowWidth
+    }
+
+    public var eventStreamWindowHeight: Double? {
+        stored.eventStreamWindowHeight
+    }
+
+    public func setEventStreamWindowSize(width: Double, height: Double) {
+        guard stored.eventStreamWindowWidth != width || stored.eventStreamWindowHeight != height else { return }
+        stored.eventStreamWindowWidth = width
+        stored.eventStreamWindowHeight = height
+        persist()
+    }
+
+    public var sidePanel: SidePanel? {
+        get { stored.sidePanel }
+        set {
+            guard stored.sidePanel != newValue else { return }
+            stored.sidePanel = newValue
+            persist()
+        }
+    }
+
+    public func toggleSidePanel(_ panel: SidePanel) {
+        sidePanel = sidePanel == panel ? nil : panel
+    }
+
+    public var pharoPageWidth: Double? {
+        get { stored.pharoPageWidth }
+        set {
+            guard stored.pharoPageWidth != newValue else { return }
+            stored.pharoPageWidth = newValue
+            persist()
+        }
+    }
+
+    public var pharoPageMaximized: Bool {
+        get { stored.pharoPageMaximized ?? false }
+        set {
+            guard stored.pharoPageMaximized != newValue else { return }
+            stored.pharoPageMaximized = newValue
+            persist()
+        }
+    }
+
     public var missionDefaults: MissionDefaults {
         get { stored.missionDefaults ?? .initial }
         set {
@@ -311,4 +392,9 @@ public final class LumaAppState {
             )
         }
     }
+}
+
+public enum SidePanel: String, Codable, Sendable {
+    case collaboration
+    case virtualMachines
 }

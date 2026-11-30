@@ -100,8 +100,8 @@ private struct ProjectContentView: View {
     @Environment(\.errorPresenter) private var errorPresenter
 
     @State private var availableHeight: CGFloat = 800
-    @State private var dragStartHeight: Double?
-    @State private var dragStartWidth: Double?
+    @State private var bottomEventStreamDrag: ExtentDrag?
+    @State private var rightEventStreamDrag: ExtentDrag?
     @State private var eventStreamDock = EventStreamDock()
     @State private var detailColumnWidth: CGFloat = 800
     @State private var maxSidePanelWidth: CGFloat = Self.sidePanelWidthRange.upperBound
@@ -168,7 +168,7 @@ private struct ProjectContentView: View {
                     engine.attachLocalNotifier()
                 #endif
                 if engine.associatedLabID != nil {
-                    engine.setSidePanel(.collaboration)
+                    LumaAppState.shared.sidePanel = .collaboration
                 }
                 if engine.selectedSidebarItem == nil {
                     engine.selectedSidebarItem = .notebook
@@ -183,7 +183,7 @@ private struct ProjectContentView: View {
             #if os(macOS)
                 .onChange(of: eventStreamPlacement == .window, initial: true) { _, inWindow in
                     if inWindow {
-                        engine.setEventStreamCollapsed(false)
+                        LumaAppState.shared.isEventStreamCollapsed = false
                         eventStreamDock.showWindow(of: engine, projectName: projectName)
                     } else {
                         eventStreamDock.closeWindow()
@@ -230,7 +230,7 @@ private struct ProjectContentView: View {
 
     private var eventStreamPlacement: EventStreamPlacement {
         EventStreamPlacement(
-            position: LumaAppState.shared.eventStreamPosition, isCollapsed: engine.projectUIState.isEventStreamCollapsed)
+            position: LumaAppState.shared.eventStreamPosition, isCollapsed: LumaAppState.shared.isEventStreamCollapsed)
     }
 
     private func isAboutThisProject(_ note: Notification) -> Bool {
@@ -250,7 +250,7 @@ private struct ProjectContentView: View {
                 .frame(maxWidth: .infinity)
                 .clipped()
 
-            if let panel = engine.projectUIState.sidePanel {
+            if let panel = LumaAppState.shared.sidePanel {
                 ResizeHandle(axis: .horizontal, onDrag: resizeSidePanel, onEnd: { sidePanelResizingFrom = nil })
                 sidePanel(panel)
                     .frame(width: displayedSidePanelWidth)
@@ -258,7 +258,7 @@ private struct ProjectContentView: View {
             }
 
             if eventStreamPlacement == .right {
-                ResizeHandle(axis: .horizontal, onDrag: resizeRightEventStream, onEnd: { dragStartWidth = nil })
+                ResizeHandle(axis: .horizontal, onDrag: resizeRightEventStream, onEnd: finishResizingRightEventStream)
                 EventStreamSlot(pane: eventStreamDock.pane(showing: engine))
                     .frame(width: currentEventStreamWidth)
             }
@@ -296,19 +296,25 @@ private struct ProjectContentView: View {
     }
 
     private var currentEventStreamWidth: CGFloat {
-        let saved = engine.projectUIState.eventStreamRightWidth
-        return CGFloat(min(max(saved > 0 ? saved : Self.defaultEventStreamWidth, Self.minEventStreamWidth), maxEventStreamWidth))
+        let width = rightEventStreamDrag?.extent ?? LumaAppState.shared.eventStreamRightWidth ?? Self.defaultEventStreamWidth
+        return CGFloat(min(max(width, Self.minEventStreamWidth), maxEventStreamWidth))
     }
 
     private var maxEventStreamWidth: Double {
-        let sidePanel = engine.projectUIState.sidePanel == nil ? 0 : displayedSidePanelWidth
+        let sidePanel = LumaAppState.shared.sidePanel == nil ? 0 : displayedSidePanelWidth
         return max(Self.minEventStreamWidth, Double(detailColumnWidth - Self.minDetailWidth - sidePanel))
     }
 
     private func resizeRightEventStream(by translation: CGFloat) {
-        let start = dragStartWidth ?? Double(currentEventStreamWidth)
-        dragStartWidth = start
-        engine.setEventStreamRightWidth(min(max(start - Double(translation), Self.minEventStreamWidth), maxEventStreamWidth))
+        let start = rightEventStreamDrag?.start ?? Double(currentEventStreamWidth)
+        let width = min(max(start - Double(translation), Self.minEventStreamWidth), maxEventStreamWidth)
+        rightEventStreamDrag = ExtentDrag(start: start, extent: width)
+    }
+
+    private func finishResizingRightEventStream() {
+        guard let drag = rightEventStreamDrag else { return }
+        LumaAppState.shared.eventStreamRightWidth = drag.extent
+        rightEventStreamDrag = nil
     }
 
     private nonisolated static func maxSidePanelWidth(forDetailWidth detailWidth: CGFloat) -> CGFloat {
@@ -386,7 +392,7 @@ private struct ProjectContentView: View {
             .background(eventStreamBackground)
         case .bottom:
             VStack(spacing: 0) {
-                ResizeHandle(axis: .vertical, onDrag: resizeBottomEventStream, onEnd: { dragStartHeight = nil })
+                ResizeHandle(axis: .vertical, onDrag: resizeBottomEventStream, onEnd: finishResizingBottomEventStream)
                 EventStreamSlot(pane: eventStreamDock.pane(showing: engine))
             }
             .frame(maxWidth: .infinity)
@@ -405,17 +411,30 @@ private struct ProjectContentView: View {
     }
 
     private var currentEventStreamHeight: CGFloat {
-        let maxHeight = max(Self.minEventStreamHeight, Double(availableHeight - Self.minMainContentHeight))
-        return CGFloat(min(max(engine.projectUIState.eventStreamBottomHeight, Self.minEventStreamHeight), maxHeight))
+        let height = bottomEventStreamDrag?.extent ?? LumaAppState.shared.eventStreamBottomHeight ?? Self.minEventStreamHeight
+        return CGFloat(min(max(height, Self.minEventStreamHeight), maxEventStreamHeight))
+    }
+
+    private var maxEventStreamHeight: Double {
+        max(Self.minEventStreamHeight, Double(availableHeight - Self.minMainContentHeight))
     }
 
     private func resizeBottomEventStream(by translation: CGFloat) {
-        let start = dragStartHeight ?? engine.projectUIState.eventStreamBottomHeight
-        dragStartHeight = start
-        let maxHeight = max(Self.minEventStreamHeight, Double(availableHeight - Self.minMainContentHeight))
-        let proposed = start - Double(translation)
-        engine.setEventStreamBottomHeight(min(max(proposed, Self.minEventStreamHeight), maxHeight))
+        let start = bottomEventStreamDrag?.start ?? Double(currentEventStreamHeight)
+        let height = min(max(start - Double(translation), Self.minEventStreamHeight), maxEventStreamHeight)
+        bottomEventStreamDrag = ExtentDrag(start: start, extent: height)
     }
+
+    private func finishResizingBottomEventStream() {
+        guard let drag = bottomEventStreamDrag else { return }
+        LumaAppState.shared.eventStreamBottomHeight = drag.extent
+        bottomEventStreamDrag = nil
+    }
+}
+
+private struct ExtentDrag {
+    let start: Double
+    let extent: Double
 }
 
 private struct CollapsedEventStreamBar: View {
@@ -432,7 +451,7 @@ private struct CollapsedEventStreamBar: View {
     var body: some View {
         HStack {
             Button {
-                engine.setEventStreamCollapsed(false)
+                LumaAppState.shared.isEventStreamCollapsed = false
             } label: {
                 if newEvents > 0 {
                     Label("Show Event Stream (\(newEvents) new)", systemImage: "chevron.up")
@@ -558,11 +577,11 @@ struct ProjectToolbar: ToolbarContent {
             GlobalActionQueueToolbarItem(engine: engine)
 
             Button {
-                engine.toggleSidePanel(.virtualMachines)
+                LumaAppState.shared.toggleSidePanel(.virtualMachines)
             } label: {
                 Label(
                     "Machines",
-                    systemImage: engine.projectUIState.sidePanel == .virtualMachines
+                    systemImage: LumaAppState.shared.sidePanel == .virtualMachines
                         ? "desktopcomputer.and.arrow.down"
                         : "desktopcomputer"
                 )
@@ -570,11 +589,11 @@ struct ProjectToolbar: ToolbarContent {
             .help("Show or hide the virtual machines panel")
 
             Button {
-                engine.toggleSidePanel(.collaboration)
+                LumaAppState.shared.toggleSidePanel(.collaboration)
             } label: {
                 Label(
                     "Collaboration",
-                    systemImage: engine.projectUIState.sidePanel == .collaboration
+                    systemImage: LumaAppState.shared.sidePanel == .collaboration
                         ? "person.2.wave.2.fill"
                         : "person.2.wave.2"
                 )

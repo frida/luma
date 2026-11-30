@@ -97,7 +97,7 @@ struct CollaborationPanel: View {
             }
 
             Button {
-                engine.setSidePanel(nil)
+                LumaAppState.shared.sidePanel = nil
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))

@@ -365,7 +365,7 @@ final class MainWindow: InstrumentUIHost {
         eventStreamPane.onCollapsedChanged = { [weak self] collapsed in
             guard let self else { return }
             self.applyEventStreamLayout()
-            self.engine?.setEventStreamCollapsed(collapsed)
+            LumaAppState.shared.isEventStreamCollapsed = collapsed
         }
         eventStreamPane.onPositionChosen = { position in
             LumaAppState.shared.eventStreamPosition = position
@@ -461,7 +461,7 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func showSidePanel(_ panel: SidePanel?) {
-        engine?.setSidePanel(panel)
+        LumaAppState.shared.sidePanel = panel
         displayedSidePanel = panel
 
         let active: Widget?
@@ -624,20 +624,20 @@ final class MainWindow: InstrumentUIHost {
         recordEventStreamExtent()
         detachEventStream()
         eventStreamPlacement = placement
-        let state = engine?.projectUIState
+        let appState = LumaAppState.shared
         switch placement {
         case .collapsed:
             eventStreamHost.append(child: eventStreamPane.widget)
         case .bottom:
-            dockEventStream(in: eventStreamPaned, extent: Self.extent(state?.eventStreamBottomHeight, otherwise: 240))
+            dockEventStream(in: eventStreamPaned, extent: Self.extent(appState.eventStreamBottomHeight, otherwise: 240))
         case .right:
-            dockEventStream(in: eventStreamSidePaned, extent: Self.extent(state?.eventStreamRightWidth, otherwise: Int(EventStreamShape.rightDockMinimumWidth)))
+            dockEventStream(in: eventStreamSidePaned, extent: Self.extent(appState.eventStreamRightWidth, otherwise: Int(EventStreamShape.rightDockMinimumWidth)))
         case .window:
             eventStreamWindow = EventStreamWindow(
                 showing: eventStreamPane.widget,
                 projectName: document.displayName,
-                width: Self.extent(state?.eventStreamWindowWidth, otherwise: 900),
-                height: Self.extent(state?.eventStreamWindowHeight, otherwise: 600)
+                width: Self.extent(appState.eventStreamWindowWidth, otherwise: 900),
+                height: Self.extent(appState.eventStreamWindowHeight, otherwise: 600)
             ) { [weak self] in
                 self?.eventStreamWindowClosed()
             }
@@ -645,15 +645,16 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func recordEventStreamExtent() {
-        guard let engine, pendingEventStreamDock == nil else { return }
+        guard pendingEventStreamDock == nil else { return }
+        let appState = LumaAppState.shared
         switch eventStreamPlacement {
         case .bottom:
-            engine.setEventStreamBottomHeight(Double(eventStreamPaned.height - eventStreamPaned.position))
+            appState.eventStreamBottomHeight = Double(eventStreamPaned.height - eventStreamPaned.position)
         case .right:
-            engine.setEventStreamRightWidth(Double(eventStreamSidePaned.width - eventStreamSidePaned.position))
+            appState.eventStreamRightWidth = Double(eventStreamSidePaned.width - eventStreamSidePaned.position)
         case .window:
             if let size = eventStreamWindow?.size {
-                engine.setEventStreamWindowSize(width: Double(size.width), height: Double(size.height))
+                appState.setEventStreamWindowSize(width: Double(size.width), height: Double(size.height))
             }
         case .collapsed, nil:
             break
@@ -707,7 +708,7 @@ final class MainWindow: InstrumentUIHost {
         observeProjectCommits(storeInstanceID: engine.store.instanceID)
         showPartnerContactQuestion(for: engine.storefront)
 
-        eventStreamPane.setInitialCollapsed(engine.projectUIState.isEventStreamCollapsed)
+        eventStreamPane.setInitialCollapsed(LumaAppState.shared.isEventStreamCollapsed)
         followEventStreamPosition()
         engine.onSessionListChanged = { [weak self] change in self?.handleSessionListChange(change) }
         observeModuleAnalysis()
@@ -813,7 +814,7 @@ final class MainWindow: InstrumentUIHost {
         )
         virtualMachinePanel = machines
 
-        showSidePanel(engine.projectUIState.sidePanel)
+        showSidePanel(LumaAppState.shared.sidePanel)
         notebookPane = NotebookPane(engine: engine)
         pharoPane = PharoPlaygroundPane(engine: engine)
         if case .notebook = selection {

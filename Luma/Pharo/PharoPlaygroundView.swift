@@ -45,11 +45,11 @@ struct PharoPlaygroundView: View {
         .task { await start() }
         .onAppear {
             snippets = engine.pharoSnippets
-            pageWidth = engine.pharoPageWidth.map { CGFloat($0) } ?? 420
-            isPageMaximized = engine.pharoPageMaximized
+            pageWidth = LumaAppState.shared.pharoPageWidth.map { CGFloat($0) } ?? 420
+            isPageMaximized = LumaAppState.shared.pharoPageMaximized
         }
         .onChange(of: snippets) { engine.setPharoSnippets(snippets) }
-        .onChange(of: isPageMaximized) { engine.setPharoPageMaximized(isPageMaximized) }
+        .onChange(of: isPageMaximized) { LumaAppState.shared.pharoPageMaximized = isPageMaximized }
     }
 
     private var chatOrigin: PharoChatOrigin? {
@@ -186,7 +186,7 @@ struct PharoPlaygroundView: View {
                     }
                     .onEnded { _ in
                         resizingFrom = nil
-                        engine.setPharoPageWidth(pageWidth)
+                        LumaAppState.shared.pharoPageWidth = pageWidth
                     })
     }
 

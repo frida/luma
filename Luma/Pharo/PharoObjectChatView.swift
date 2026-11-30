@@ -167,7 +167,7 @@ extension Engine {
     func showSubject(_ subject: ObjectChatSubjectPlace) throws {
         switch subject {
         case .project:
-            setSidePanel(.collaboration)
+            LumaAppState.shared.sidePanel = .collaboration
         case .instruction(let place):
             let insight = try disassemblyInsight(at: place)
             DisassemblyJumpRequests.shared.request(place.address!, in: insight.id)

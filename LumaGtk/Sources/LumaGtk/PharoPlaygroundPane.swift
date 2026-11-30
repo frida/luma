@@ -81,7 +81,7 @@ final class PharoPlaygroundPane {
         paned.resizeEndChild = true
         paned.shrinkStartChild = false
         paned.shrinkEndChild = false
-        paned.position = Int(engine.pharoPageWidth ?? Double(defaultPageWidth))
+        paned.position = Int(LumaAppState.shared.pharoPageWidth ?? Double(defaultPageWidth))
         paned.startChild = WidgetRef(pageScroll)
         paned.endChild = WidgetRef(inspector.widget)
 
@@ -93,8 +93,8 @@ final class PharoPlaygroundPane {
         widget.append(child: contentSeparator)
         widget.append(child: inspectorOverlay)
 
-        paned.onNotifyPosition { [weak self] paned, _ in
-            MainActor.assumeIsolated { self?.engine?.setPharoPageWidth(Double(paned.position)) }
+        widget.onUnmap { [weak self] _ in
+            MainActor.assumeIsolated { self?.recordPageWidth() }
         }
 
         inspector.drive(overviewBar) { "Snippets" }
@@ -103,6 +103,10 @@ final class PharoPlaygroundPane {
 
         rebuildPage()
         refreshChrome()
+    }
+
+    private func recordPageWidth() {
+        LumaAppState.shared.pharoPageWidth = Double(paned.position)
     }
 
     private var chatOrigin: PharoChatOrigin? {
