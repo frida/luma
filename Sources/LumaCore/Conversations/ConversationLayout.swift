@@ -171,7 +171,8 @@ public final class ConversationLayout: ConversationObserver {
         switch entry {
         case .message(let message):
             return ConversationCardText(
-                headline: message.headline, fields: Array(message.fields.prefix(lines.fields)),
+                headline: message.headline,
+                fields: message.fields.prefix(lines.fields).map { $0.withValue(String($0.value.withoutTrailing(where: \.isWhitespace))) },
                 moreFields: lines.hiddenFields > 0 ? "\(lines.hiddenFields) more \(lines.hiddenFields == 1 ? "field" : "fields")" : nil,
                 body: bodyText(of: message, lines: lines.body), cut: lines.isBodyCut ? cutText(of: message) : nil)
         case .event(_, let event):
@@ -409,7 +410,7 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func bodyLines(of message: ProtocolMessage) -> (shown: Int, isCut: Bool) {
-        let bytes = message.body.bytes
+        let bytes = shownBytes(of: message.body)
         guard !bytes.isEmpty else { return (0, false) }
         switch message.body.encoding {
         case .text:
@@ -428,7 +429,7 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func bodyText(of message: ProtocolMessage, lines: Int) -> [String] {
-        let bytes = message.body.bytes
+        let bytes = shownBytes(of: message.body)
         switch message.body.encoding {
         case .text:
             return bytes.split(separator: 0x0a, maxSplits: lines, omittingEmptySubsequences: false).prefix(lines).map { line in
@@ -443,6 +444,13 @@ public final class ConversationLayout: ConversationObserver {
                 let ascii = String(chunk.map { (0x20...0x7e).contains($0) ? Character(UnicodeScalar($0)) : "." })
                 return "\(hex)\(padding)  \(ascii)"
             }
+        }
+    }
+
+    private func shownBytes(of body: ProtocolMessage.Body) -> ArraySlice<UInt8> {
+        switch body.encoding {
+        case .text: return body.bytes.withoutTrailing { $0 < 0x80 && Character(Unicode.Scalar($0)).isWhitespace }
+        case .binary: return body.bytes[...]
         }
     }
 

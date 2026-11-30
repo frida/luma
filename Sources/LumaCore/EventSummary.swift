@@ -242,7 +242,7 @@ extension RuntimeEvent {
     }
 
     public var trafficText: String? {
-        printableText(Data(data ?? [])).map { String($0.withoutTrailingNewlines) }
+        printableText(Data(data ?? [])).map { String($0.withoutTrailing(where: \.isNewline)) }
     }
 
     public static func summaryText(ofArguments arguments: [JSInspectValue]) -> String {
@@ -280,12 +280,8 @@ private let eventTimeFormatter: DateFormatter = {
     return formatter
 }()
 
-private extension String {
-    var withoutTrailingNewlines: Substring {
-        var trimmed = self[...]
-        while trimmed.last?.isNewline == true {
-            trimmed.removeLast()
-        }
-        return trimmed
+extension BidirectionalCollection {
+    func withoutTrailing(where isTrimmed: (Element) -> Bool) -> SubSequence {
+        self[..<(lastIndex { !isTrimmed($0) }.map(index(after:)) ?? startIndex)]
     }
 }
