@@ -94,6 +94,7 @@ struct FrameWalk: Sendable {
                 held = rest
                 return chunk
             case .malformed:
+                chunk.frameOffsets.append(offset)
                 chunk.isInSync = false
                 return chunk
             }
