@@ -78,7 +78,8 @@ struct PatternDecodeView: View {
                     .textSelection(.enabled)
             }
         }
-        .modifier(AvailableWidthReader(sizing: sizing, width: $availableWidth))
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { availableWidth = $0 }
         .alignmentGuide(.firstTextBaseline) { [baseline = TreeMetrics.inset + HexMetrics.regular.baseline] _ in baseline }
         .onAppear {
             expanded.formUnion(placements.map(\.id))
@@ -122,7 +123,7 @@ struct PatternDecodeView: View {
 
     private var hexLayout: HexLayout {
         let baseAddress = baseAddress ?? 0
-        guard sizing == .fill, let availableWidth else {
+        guard let availableWidth else {
             return HexLayout(
                 byteCount: data.count, baseAddress: baseAddress, isCompactWidth: isCompactWidth, bytesPerRow: HexLayout.widestBytesPerRow)
         }
@@ -651,22 +652,6 @@ private struct CallOutcome: Equatable {
 enum PatternDecodeSizing {
     case capped
     case fill
-}
-
-private struct AvailableWidthReader: ViewModifier {
-    let sizing: PatternDecodeSizing
-    @Binding var width: CGFloat?
-
-    func body(content: Content) -> some View {
-        switch sizing {
-        case .capped:
-            content
-        case .fill:
-            content
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
-        }
-    }
 }
 
 private struct DecodePane<Content: View>: View {
