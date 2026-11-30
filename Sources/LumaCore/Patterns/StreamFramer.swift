@@ -20,8 +20,7 @@ final class StreamFramer {
         case .opened:
             return event
         case .closed:
-            walks[RuntimeEvent.Traffic.Direction(streamID: traffic.streamID, kind: .sent)] = nil
-            walks[RuntimeEvent.Traffic.Direction(streamID: traffic.streamID, kind: .received)] = nil
+            walks = walks.filter { $0.key.streamID != traffic.streamID }
             return event
         }
     }

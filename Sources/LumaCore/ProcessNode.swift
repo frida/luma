@@ -471,7 +471,9 @@ public final class ProcessNode: Identifiable {
                 guard let found = agentStream(in: dict), let label = dict["label"] as? String, let tree = dict["details"],
                     let details = try? JSInspectValue.decodePacked(tree: tree, blobBytes: data)
                 else { return false }
-                let opened = RuntimeEvent.Traffic(streamID: UUID(), label: label, kind: .opened)
+                let opened = RuntimeEvent.Traffic(
+                    streamID: UUID(), label: label, kind: .opened,
+                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)))
                 openStreams[found.stream] = opened
                 yieldTraffic(opened, of: found.instrument, details: details, data: nil, placements: [])
                 return true
@@ -487,7 +489,8 @@ public final class ProcessNode: Identifiable {
                 else { return false }
                 let transfer = RuntimeEvent.Traffic(
                     streamID: opened.streamID, label: opened.label, kind: kind, position: position, length: length,
-                    framing: RuntimeEvent.Traffic.Framing(json: dict["framing"]))
+                    channel: dict["channel"] as? Int, framing: RuntimeEvent.Traffic.Framing(json: dict["framing"]),
+                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)))
                 yieldTraffic(
                     transfer, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
                     placements: placements.compactMap(PatternPlacement.init(streamJSON:)))

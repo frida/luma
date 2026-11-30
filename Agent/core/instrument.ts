@@ -54,7 +54,10 @@ export interface ChildRef {
 export interface StreamOptions {
     label: string;
     details?: unknown;
+    protocol?: StreamProtocol;
 }
+
+export type StreamProtocol = "http/1.1" | "h2" | "h3" | "websocket";
 
 export interface StreamHandle {
     sent(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
@@ -67,6 +70,8 @@ export interface StreamTransferOptions {
     length?: number;
     placements?: StreamPlacement[];
     framing?: StreamPlacement | null;
+    protocol?: StreamProtocol;
+    channel?: number;
 }
 
 export interface StreamPlacement {
@@ -874,7 +879,8 @@ function postChild(post: Post, child: ChildRef, row: ChildRow): void {
 
 function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post: Post): (options: StreamOptions) => StreamHandle {
     let lastStream = 0;
-    return ({ label, details }) => {
+    return ({ label, details, protocol }) => {
+        checkStreamProtocol(label, protocol);
         const stream = ++lastStream;
         let isOpen = true;
         const checkOpen = () => {
@@ -882,19 +888,24 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
                 throw new Error(`stream ${JSON.stringify(label)} was already closed`);
             }
         };
-        const positions = { sent: 0, received: 0 };
+        const positions = new Map<string, number>();
         const transfer = (direction: "sent" | "received") => (
             bytes: ArrayBuffer | ArrayBufferView,
-            { details, length, placements = [], framing }: StreamTransferOptions = {},
+            { details, length, placements = [], framing, protocol, channel }: StreamTransferOptions = {},
         ) => {
             checkOpen();
+            checkStreamProtocol(label, protocol);
+            if (channel !== undefined && !(Number.isSafeInteger(channel) && channel >= 0)) {
+                throw new TypeError(`stream ${JSON.stringify(label)}: a channel is a non-negative integer, not ${JSON.stringify(channel)}`);
+            }
             const packet = bytesOf(bytes);
             const packetLength = length ?? packet.byteLength;
             if (packetLength < packet.byteLength) {
                 throw new TypeError(`stream ${JSON.stringify(label)}: a length of ${packetLength} is less than the ${packet.byteLength} bytes given`);
             }
-            const position = positions[direction];
-            positions[direction] += packetLength;
+            const lane = (channel === undefined) ? direction : `${direction}:${channel}`;
+            const position = positions.get(lane) ?? 0;
+            positions.set(lane, position + packetLength);
             const placed = placements.map(placement => placedPattern(placement, patterns));
             const framed = (framing === undefined || framing === null) ? framing : placedPattern(framing, patterns);
             const [tree, blob] = encodeValue(details);
@@ -907,16 +918,18 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
             post("instrument-stream-data", {
                 stream,
                 direction,
+                channel,
                 details: tree,
                 size: packet.byteLength,
                 position,
                 length: packetLength,
                 placements: placed,
                 framing: framed,
+                protocol,
             }, data);
         };
         const [tree, blob] = encodeValue(details);
-        post("instrument-stream-open", { stream, label, details: tree }, blob);
+        post("instrument-stream-open", { stream, label, details: tree, protocol }, blob);
         const instanceStreams = openInstrumentStreams.get(instanceId) ?? new Set();
         openInstrumentStreams.set(instanceId, instanceStreams);
         const handle: StreamHandle = {
@@ -932,6 +945,14 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
         instanceStreams.add(handle);
         return handle;
     };
+}
+
+const streamProtocols: StreamProtocol[] = ["http/1.1", "h2", "h3", "websocket"];
+
+function checkStreamProtocol(label: string, protocol: StreamProtocol | undefined): void {
+    if (protocol !== undefined && !streamProtocols.includes(protocol)) {
+        throw new TypeError(`stream ${JSON.stringify(label)}: ${JSON.stringify(protocol)} is not a protocol; use one of ${streamProtocols.join(", ")}`);
+    }
 }
 
 function placedPattern({ pattern, type, offset }: StreamPlacement, patterns: InstrumentPatterns): object {

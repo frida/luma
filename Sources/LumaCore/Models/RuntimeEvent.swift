@@ -33,7 +33,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         public let kind: Kind
         public let position: Int
         public let length: Int
+        public let channel: Int?
         public let framing: Framing?
+        public let streamProtocol: StreamProtocol?
         public internal(set) var continuation: Continuation?
 
         public enum Kind: String, Sendable {
@@ -84,22 +86,25 @@ public struct RuntimeEvent: Identifiable, Sendable {
         struct Direction: Hashable {
             let streamID: UUID
             let kind: Kind
+            let channel: Int?
         }
 
         var direction: Direction {
-            Direction(streamID: streamID, kind: kind)
+            Direction(streamID: streamID, kind: kind, channel: channel)
         }
 
         public init(
-            streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, framing: Framing? = nil,
-            continuation: Continuation? = nil
+            streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, channel: Int? = nil,
+            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, continuation: Continuation? = nil
         ) {
             self.streamID = streamID
             self.label = label
             self.kind = kind
             self.position = position
             self.length = length
+            self.channel = channel
             self.framing = framing
+            self.streamProtocol = streamProtocol
             self.continuation = continuation
         }
     }
@@ -389,8 +394,14 @@ public struct RuntimeEvent: Identifiable, Sendable {
             "stream_id": traffic.streamID.uuidString, "label": traffic.label, "kind": traffic.kind.rawValue,
             "position": traffic.position, "length": traffic.length,
         ]
+        if let channel = traffic.channel {
+            obj["channel"] = channel
+        }
         if let framing = traffic.framing {
             obj["framing"] = framing.json
+        }
+        if let streamProtocol = traffic.streamProtocol {
+            obj["protocol"] = streamProtocol.rawValue
         }
         if let continuation = traffic.continuation {
             obj["continuation"] = ["frame_start": continuation.frameStart, "length": continuation.length]
@@ -407,8 +418,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
             let length = obj["length"] as? Int
         else { return nil }
         return Traffic(
-            streamID: streamID, label: label, kind: kind, position: position, length: length,
-            framing: Traffic.Framing(json: obj["framing"]), continuation: decodeContinuation(obj["continuation"]))
+            streamID: streamID, label: label, kind: kind, position: position, length: length, channel: obj["channel"] as? Int,
+            framing: Traffic.Framing(json: obj["framing"]), streamProtocol: (obj["protocol"] as? String).flatMap(StreamProtocol.init),
+            continuation: decodeContinuation(obj["continuation"]))
     }
 
     private static func decodeContinuation(_ raw: Any?) -> Traffic.Continuation? {
@@ -439,4 +451,11 @@ public struct RuntimeEvent: Identifiable, Sendable {
         if let arr = message as? [Any], JSONSerialization.isValidJSONObject(arr) { return arr }
         return String(describing: message)
     }
+}
+
+public enum StreamProtocol: String, CaseIterable, Sendable {
+    case http1 = "http/1.1"
+    case http2 = "h2"
+    case http3 = "h3"
+    case webSocket = "websocket"
 }
