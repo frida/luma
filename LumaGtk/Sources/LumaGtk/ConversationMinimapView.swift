@@ -61,11 +61,10 @@ final class ConversationMinimapView {
     }
 
     private func draw(_ ctx: Cairo.ContextRef, width: Double, height: Double) {
-        guard let map, let palette, map.height > 0 else { return }
         let size = ConversationSize(width: width, height: height)
+        guard let map, let palette, let frame = map.frame(showing: viewport, in: size) else { return }
         cairo_set_source_surface(ctx._ptr, cardSurface(map, palette: palette, size: size), 0, 0)
         cairo_paint(ctx._ptr)
-        let frame = map.frame(showing: viewport, in: size)
         ctx.setSource(palette.accent.with(alpha: 0.18))
         cairo_rectangle(ctx._ptr, frame.x, frame.y, frame.width, frame.height)
         cairo_fill_preserve(ctx._ptr)
@@ -124,7 +123,8 @@ final class ConversationMinimapView {
     }
 
     private func pan(to point: ConversationPoint) {
-        guard let map else { return }
-        onPan(map.point(at: point.x, point.y, in: ConversationSize(width: Double(widget.width), height: Double(widget.height))))
+        guard let point = map?.point(at: point.x, point.y, in: ConversationSize(width: Double(widget.width), height: Double(widget.height)))
+        else { return }
+        onPan(point)
     }
 }

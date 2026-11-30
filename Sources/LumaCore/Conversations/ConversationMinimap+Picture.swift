@@ -1,10 +1,12 @@
 import Foundation
 
 extension ConversationMinimap {
-    public func size(fitting room: ConversationSize) -> ConversationSize {
-        ConversationSize(
-            width: min(width * Self.columnWidth, Self.maximumWidth, max(room.width * Self.share, Self.minimumSide)),
-            height: min(height * Self.pixelsPerLine, max(room.height * Self.share, Self.minimumSide)).rounded(.up))
+    public func size(fitting room: ConversationSize) -> ConversationSize? {
+        extent.map { extent in
+            ConversationSize(
+                width: min(extent.width * Self.columnWidth, Self.maximumWidth, max(room.width * Self.share, Self.minimumSide)),
+                height: min(extent.height * Self.pixelsPerLine, max(room.height * Self.share, Self.minimumSide)).rounded(.up))
+        }
     }
 
     public static let margin = 12.0
@@ -16,7 +18,7 @@ extension ConversationMinimap {
     private static let share = 0.3
 
     public func cardFills(in size: ConversationSize, palette: ConversationPalette) -> [ConversationFill] {
-        let scale = self.scale(in: size)
+        guard let scale = scale(in: size) else { return [] }
         let inset = min(scale.x * 0.15, 2)
         return ConversationTone.allCases.flatMap { tone in
             let color = palette.tone(tone).with(alpha: 0.85)
@@ -34,17 +36,18 @@ extension ConversationMinimap {
         }
     }
 
-    public func frame(showing rect: ConversationRect, in size: ConversationSize) -> ConversationFrame {
-        let scale = self.scale(in: size)
-        return ConversationFrame(
-            x: rect.x * scale.x, y: rect.y * scale.y, width: max(rect.width * scale.x, 4), height: max(rect.height * scale.y, 4))
+    public func frame(showing rect: ConversationRect, in size: ConversationSize) -> ConversationFrame? {
+        scale(in: size).map { scale in
+            ConversationFrame(
+                x: rect.x * scale.x, y: rect.y * scale.y, width: max(rect.width * scale.x, 4), height: max(rect.height * scale.y, 4))
+        }
     }
 
-    public func point(at x: Double, _ y: Double, in size: ConversationSize) -> ConversationPoint {
-        ConversationPoint(x: x / size.width * width, y: y / size.height * height)
+    public func point(at x: Double, _ y: Double, in size: ConversationSize) -> ConversationPoint? {
+        extent.map { extent in ConversationPoint(x: x / size.width * extent.width, y: y / size.height * extent.height) }
     }
 
-    private func scale(in size: ConversationSize) -> (x: Double, y: Double) {
-        (size.width / width, size.height / height)
+    private func scale(in size: ConversationSize) -> (x: Double, y: Double)? {
+        extent.map { extent in (size.width / extent.width, size.height / extent.height) }
     }
 }

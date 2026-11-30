@@ -766,8 +766,7 @@ public struct ConversationRulerMark: Sendable {
 
 @MainActor
 public final class ConversationMinimap {
-    public private(set) var width = 0.0
-    public private(set) var height = 0.0
+    public private(set) var extent: ConversationSize?
     public private(set) var cards: [Card] = []
     public private(set) var version = 0
     private var positions: [ConversationEntryID: Int] = [:]
@@ -797,8 +796,7 @@ public final class ConversationMinimap {
     }
 
     func resize(width: Double, height: Double) {
-        self.width = width
-        self.height = height
+        extent = height > 0 ? ConversationSize(width: width, height: height) : nil
         version &+= 1
     }
 }

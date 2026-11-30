@@ -109,7 +109,7 @@ public final class ConversationBrowser {
     }
 
     public var minimapSize: ConversationSize? {
-        guard let layout else { return nil }
+        guard let layout, !viewport.isEmpty else { return nil }
         let content = contentSize
         guard content.width > viewport.width || content.height > viewport.height else { return nil }
         return layout.minimap.size(fitting: ConversationSize(width: viewport.width, height: viewport.height))

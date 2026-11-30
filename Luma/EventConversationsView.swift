@@ -156,8 +156,8 @@ final class EventConversationsController {
     }
 
     private func showMinimapViewport() {
-        guard let minimapSize, let layout = browser.layout else { return }
-        pane.showMinimapViewport(CGRect(layout.minimap.frame(showing: browser.shownRect, in: minimapSize)))
+        guard let minimapSize, let frame = browser.layout?.minimap.frame(showing: browser.shownRect, in: minimapSize) else { return }
+        pane.showMinimapViewport(CGRect(frame))
     }
 
     func resized(to viewport: ConversationFrame) {
@@ -228,8 +228,9 @@ final class EventConversationsController {
     }
 
     func panMinimap(to point: CGPoint, in size: CGSize) {
-        guard let layout = browser.layout else { return }
-        browser.center(on: layout.minimap.point(at: point.x, point.y, in: ConversationSize(width: size.width, height: size.height)))
+        guard let point = browser.layout?.minimap.point(at: point.x, point.y, in: ConversationSize(width: size.width, height: size.height))
+        else { return }
+        browser.center(on: point)
     }
 }
 

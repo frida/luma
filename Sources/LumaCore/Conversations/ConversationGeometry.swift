@@ -72,6 +72,10 @@ public struct ConversationFrame: Equatable, Sendable {
     public var maxY: Double {
         y + height
     }
+
+    public var isEmpty: Bool {
+        width <= 0 || height <= 0
+    }
 }
 
 public struct ConversationSize: Equatable, Sendable {
