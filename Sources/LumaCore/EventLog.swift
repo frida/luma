@@ -11,6 +11,7 @@ public final class EventLog {
     public private(set) var lastUpdated: RuntimeEvent?
 
     public let maxInMemory: Int
+    @ObservationIgnored public let conversations = ConversationLog()
 
     @ObservationIgnored public var onEventsAppended: ((@MainActor (ArraySlice<RuntimeEvent>) -> Void))?
     @ObservationIgnored public var onEventUpdated: ((@MainActor (RuntimeEvent) -> Void))?
@@ -147,6 +148,8 @@ public final class EventLog {
         summaries.removeAll()
         transfers = TransferIndex()
         transfers.note(self.events)
+        conversations.reset()
+        conversations.take(self.events)
         totalReceived = events.count
         nextIndex = (events.last?.index ?? 0) + 1
         flushVersion &+= 1
@@ -157,6 +160,7 @@ public final class EventLog {
         events.removeAll()
         summaries.removeAll()
         transfers = TransferIndex()
+        conversations.reset()
         pendingPersist.removeAll()
         totalReceived = 0
         nextIndex = 1
@@ -187,12 +191,14 @@ public final class EventLog {
             arrived.removeAll(keepingCapacity: true)
             events.append(contentsOf: batch)
             transfers.note(batch)
+            conversations.take(batch)
             if events.count > maxInMemory {
                 let excess = events.count - maxInMemory
                 for evicted in events.prefix(excess) {
                     summaries.removeValue(forKey: evicted.id)
                 }
                 transfers.evict(events.prefix(excess))
+                conversations.evict(through: events[excess - 1].index)
                 events.removeFirst(excess)
             }
             pendingPersist.append(contentsOf: batch)
