@@ -175,14 +175,6 @@ struct EventTableActions {
 }
 
 extension RuntimeEvent.Traffic.Kind {
-    var arrow: String {
-        switch self {
-        case .sent: "→"
-        case .received: "←"
-        case .opened, .closed: "·"
-        }
-    }
-
     var color: PlatformColor {
         switch self {
         case .sent: PlatformColor(red: 0.42, green: 0.53, blue: 0.70, alpha: 1)
@@ -435,26 +427,38 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         guard row >= 0 else { return }
         let event = rows.all[row].event
         let copied = tableView.selectedRowIndexes.contains(row) ? selectedEvents : [event]
-        let items = actions.menuItems(for: event, copying: copied) { [weak self] in self?.selectStream(of: row) }
-        for item in items {
-            let menuItem = NSMenuItem(title: item.title, action: #selector(runMenuItem(_:)), keyEquivalent: "")
-            menuItem.target = self
-            menuItem.image = item.systemImage.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-            menuItem.representedObject = EventMenuAction(item.action)
-            menu.addItem(menuItem)
-        }
+        menu.add(eventItems: actions.menuItems(for: event, copying: copied) { [weak self] in self?.selectStream(of: row) })
+    }
+}
+
+extension NSMenu {
+    convenience init(eventItems items: [InstrumentEventMenuItem]) {
+        self.init()
+        autoenablesItems = false
+        add(eventItems: items)
     }
 
-    @objc private func runMenuItem(_ sender: NSMenuItem) {
-        (sender.representedObject as! EventMenuAction).run()
+    func add(eventItems items: [InstrumentEventMenuItem]) {
+        for item in items {
+            let action = EventMenuAction(item.action)
+            let menuItem = NSMenuItem(title: item.title, action: #selector(EventMenuAction.run), keyEquivalent: "")
+            menuItem.target = action
+            menuItem.representedObject = action
+            menuItem.image = item.systemImage.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+            addItem(menuItem)
+        }
     }
 }
 
 private final class EventMenuAction: NSObject {
-    let run: () -> Void
+    private let action: () -> Void
 
-    init(_ run: @escaping () -> Void) {
-        self.run = run
+    init(_ action: @escaping () -> Void) {
+        self.action = action
+    }
+
+    @objc func run() {
+        action()
     }
 }
 
@@ -682,15 +686,19 @@ final class EventTableController: NSObject, UITableViewDataSource, UITableViewDe
         let selected = selectedIndexes
         let copied = selected.contains(row) ? selected.map { rows.all[$0].event } : [event]
         let items = actions.menuItems(for: event, copying: copied) { [weak self] in self?.selectStream(of: row) }
-        return UIContextMenuConfiguration(actionProvider: { _ in
-            UIMenu(
-                children: items.map { item in
-                    UIAction(
-                        title: item.title, image: item.systemImage.flatMap { UIImage(systemName: $0) },
-                        attributes: item.role == .destructive ? .destructive : []
-                    ) { _ in item.action() }
-                })
-        })
+        return UIContextMenuConfiguration(actionProvider: { _ in UIMenu(eventItems: items) })
+    }
+}
+
+extension UIMenu {
+    convenience init(eventItems items: [InstrumentEventMenuItem]) {
+        self.init(
+            children: items.map { item in
+                UIAction(
+                    title: item.title, image: item.systemImage.flatMap { UIImage(systemName: $0) },
+                    attributes: item.role == .destructive ? .destructive : []
+                ) { _ in item.action() }
+            })
     }
 }
 

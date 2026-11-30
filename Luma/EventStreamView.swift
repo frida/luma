@@ -82,6 +82,11 @@ struct EventStreamView: View, Equatable {
         .onChange(of: stream.selectedProcessName) { _, _ in
             rebuildRows()
         }
+        .onChange(of: mode) { _, mode in
+            if mode == .conversations, stream.isPaused, stream.pendingNewEvents > 0 {
+                catchUp()
+            }
+        }
     }
 
     private var split: some View {
@@ -133,12 +138,14 @@ struct EventStreamView: View, Equatable {
         Group {
             if usesCompactHeader {
                 HStack(spacing: 8) {
+                    modePicker
                     compactSourceFilter
                     if !stream.processNames.isEmpty {
                         compactProcessFilter
                     }
                     filterField
                     Spacer(minLength: 0)
+                    showHiddenStreamsButton
                     pauseButton
                     overflowMenu
                     collapseButton
@@ -148,6 +155,8 @@ struct EventStreamView: View, Equatable {
                     Label("Event Stream", systemImage: "waveform")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+
+                    modePicker
 
                     regularSourceFilter
 
@@ -162,6 +171,8 @@ struct EventStreamView: View, Equatable {
                     if let notShown = engine.eventLog.notShown {
                         notShownNote(notShown)
                     }
+
+                    showHiddenStreamsButton
 
                     HStack(spacing: 6) {
                         Circle()
@@ -180,6 +191,51 @@ struct EventStreamView: View, Equatable {
         }
         .padding(.horizontal, isCompactWidth ? 16 : 8)
         .padding(.vertical, 4)
+    }
+
+    private var modePicker: some View {
+        Picker("Mode", selection: modeChoice) {
+            ForEach(EventStreamMode.allCases, id: \.self) { mode in
+                Label(mode.title, systemImage: mode.systemImage)
+                    .labelStyle(.iconOnly)
+                    .help(mode.title)
+                    .tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .controlSize(.small)
+        .background {
+            ForEach(EventStreamMode.allCases, id: \.self) { mode in
+                Button(mode.title) { modeChoice.wrappedValue = mode }
+                    .keyboardShortcut(mode.shortcut, modifiers: .command)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var modeChoice: Binding<EventStreamMode> {
+        Binding(
+            get: { LumaAppState.shared.eventStreamMode },
+            set: { LumaAppState.shared.eventStreamMode = $0 })
+    }
+
+    private var mode: EventStreamMode {
+        LumaAppState.shared.eventStreamMode
+    }
+
+    @ViewBuilder
+    private var showHiddenStreamsButton: some View {
+        if mode == .conversations, stream.hiddenStreamCount > 0 {
+            Button("Show \(stream.hiddenStreamCount) Hidden") {
+                stream.conversations.showHiddenStreams()
+            }
+            .controlSize(.small)
+            .help("Show the streams you hid")
+        }
     }
 
     @ViewBuilder
@@ -349,9 +405,16 @@ struct EventStreamView: View, Equatable {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 4)
                 }
-                EventTableView(
-                    rows: stream.rows, selectedIDs: stream.selectedIDs, isLive: !stream.isPaused, columns: columns, focus: rowsFocus,
-                    actions: tableActions)
+                switch mode {
+                case .list:
+                    EventTableView(
+                        rows: stream.rows, selectedIDs: stream.selectedIDs, isLive: !stream.isPaused, columns: columns, focus: rowsFocus,
+                        actions: tableActions)
+                case .conversations:
+                    EventConversationsView(
+                        engine: engine, browser: stream.conversations, filter: stream.filter, selectedIDs: stream.selectedIDs,
+                        isLive: !stream.isPaused, actions: conversationActions)
+                }
             }
 
             if let empty = emptyStateReason {
@@ -370,9 +433,17 @@ struct EventStreamView: View, Equatable {
                         .clipShape(Capsule())
                 }
                 .padding()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pendingPillAlignment)
             }
         }
         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var pendingPillAlignment: Alignment {
+        switch mode {
+        case .list: .bottomTrailing
+        case .conversations: .bottom
+        }
     }
 
     private var tableActions: EventTableActions {
@@ -381,6 +452,33 @@ struct EventStreamView: View, Equatable {
             scrolledAway: pause,
             copy: { Platform.copyToClipboard(engine.transcript(of: $0)) },
             eventMenuItems: menuItems(for:))
+    }
+
+    private var conversationActions: EventConversationsActions {
+        EventConversationsActions(
+            select: selectConversation,
+            selectStream: selectStream,
+            scrolledAway: pause,
+            hiddenStreamsChanged: { stream.hiddenStreamCount = stream.conversations.hiddenStreams.count },
+            copy: { Platform.copyToClipboard(engine.transcript(of: stream.rows.rows(withIDs: Set($0)).map(\.event))) },
+            menuItems: conversationMenuItems(for:))
+    }
+
+    private func selectConversation(_ ids: Set<RuntimeEvent.ID>) {
+        if stream.isPaused, stream.pendingNewEvents > 0, !ids.isSubset(of: Set(stream.rows.rows(withIDs: ids).map(\.id))) {
+            catchUp()
+        }
+        select(ids)
+    }
+
+    private func selectStream(_ id: UUID) {
+        selectConversation(Set(engine.eventLog.events(inStream: id).map(\.id)))
+    }
+
+    private func conversationMenuItems(for id: RuntimeEvent.ID) -> [InstrumentEventMenuItem] {
+        guard let event = stream.rows.rows(withIDs: [id]).first?.event else { return [] }
+        let copied = stream.selectedIDs.contains(id) ? stream.rows.rows(withIDs: stream.selectedIDs).map(\.event) : [event]
+        return tableActions.menuItems(for: event, copying: copied) { selectStream(event.traffic!.streamID) }
     }
 
     private var isShowingCompactDetail: Binding<Bool> {
@@ -460,6 +558,10 @@ struct EventStreamView: View, Equatable {
 
     private func goLive() {
         stream.isPaused = false
+        catchUp()
+    }
+
+    private func catchUp() {
         stream.pendingNewEvents = 0
         stream.lastEventsVersion = engine.eventLog.totalReceived
         syncWithLog()
@@ -507,14 +609,11 @@ struct EventStreamView: View, Equatable {
     }
 
     private func makeRows(_ events: some Sequence<RuntimeEvent>, after previous: Date?) -> [EventStreamRow] {
-        let query = searchQuery
+        let filter = stream.filter
         var previous = previous
         var made: [EventStreamRow] = []
-        for event in events where stream.sourceFilter.map({ $0 == EventSourceFilter(event.source) }) ?? true {
+        for event in events where engine.admits(event, to: filter) {
             let summary = engine.eventSummary(for: event)
-            guard stream.selectedProcessName.map({ $0 == summary.process }) ?? true, query.isEmpty || summary.matches(query) else {
-                continue
-            }
             let delta = previous.flatMap { EventSummary.delta(from: $0, to: event.timestamp) }
             made.append(EventStreamRow(event: event, summary: summary, delta: delta))
             previous = event.timestamp
@@ -626,6 +725,14 @@ final class EventStreamState {
     var selectedIDs: Set<RuntimeEvent.ID> = []
     var detailRows: [EventStreamRow] = []
     var detailExtents: [Bool: CGFloat] = [:]
+    var hiddenStreamCount = 0
+    @ObservationIgnored lazy var conversations = ConversationBrowser(geometry: ConversationFonts.shared.geometry)
+
+    var filter: EventFilter {
+        EventFilter(
+            sources: sourceFilter.map { [$0] } ?? Set(EventSourceFilter.allCases), process: selectedProcessName,
+            query: searchText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
 }
 
 private struct EmptyStateView: View {
@@ -942,6 +1049,22 @@ extension RuntimeEvent {
         }
 
         return ui.makeEventContextMenuItems(self, engine: engine, selection: selection)
+    }
+}
+
+extension EventStreamMode {
+    fileprivate var systemImage: String {
+        switch self {
+        case .list: "list.bullet"
+        case .conversations: "rectangle.split.3x1"
+        }
+    }
+
+    fileprivate var shortcut: KeyEquivalent {
+        switch self {
+        case .list: "1"
+        case .conversations: "2"
+        }
     }
 }
 
