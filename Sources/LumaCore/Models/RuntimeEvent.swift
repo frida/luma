@@ -36,6 +36,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
         public let channel: Int?
         public let framing: Framing?
         public let streamProtocol: StreamProtocol?
+        public let local: StreamEndpoint?
+        public let remote: StreamEndpoint?
         public internal(set) var continuation: Continuation?
 
         public enum Kind: String, Sendable {
@@ -95,7 +97,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
 
         public init(
             streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, channel: Int? = nil,
-            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, continuation: Continuation? = nil
+            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, local: StreamEndpoint? = nil, remote: StreamEndpoint? = nil,
+            continuation: Continuation? = nil
         ) {
             self.streamID = streamID
             self.label = label
@@ -105,6 +108,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
             self.channel = channel
             self.framing = framing
             self.streamProtocol = streamProtocol
+            self.local = local
+            self.remote = remote
             self.continuation = continuation
         }
     }
@@ -403,6 +408,12 @@ public struct RuntimeEvent: Identifiable, Sendable {
         if let streamProtocol = traffic.streamProtocol {
             obj["protocol"] = streamProtocol.rawValue
         }
+        if let local = traffic.local {
+            obj["local"] = local.json
+        }
+        if let remote = traffic.remote {
+            obj["remote"] = remote.json
+        }
         if let continuation = traffic.continuation {
             obj["continuation"] = ["frame_start": continuation.frameStart, "length": continuation.length]
         }
@@ -420,6 +431,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         return Traffic(
             streamID: streamID, label: label, kind: kind, position: position, length: length, channel: obj["channel"] as? Int,
             framing: Traffic.Framing(json: obj["framing"]), streamProtocol: (obj["protocol"] as? String).flatMap(StreamProtocol.init),
+            local: StreamEndpoint(json: obj["local"]), remote: StreamEndpoint(json: obj["remote"]),
             continuation: decodeContinuation(obj["continuation"]))
     }
 
@@ -458,4 +470,47 @@ public enum StreamProtocol: String, CaseIterable, Sendable {
     case http2 = "h2"
     case http3 = "h3"
     case webSocket = "websocket"
+
+    public var displayName: String {
+        switch self {
+        case .http1: return "HTTP/1.1"
+        case .http2: return "HTTP/2"
+        case .http3: return "HTTP/3"
+        case .webSocket: return "WebSocket"
+        }
+    }
+}
+
+public enum StreamEndpoint: Hashable, Sendable, CustomStringConvertible {
+    case ip(String, port: Int)
+    case unix(path: String)
+
+    public init?(json: Any?) {
+        guard let obj = json as? [String: Any] else { return nil }
+        if let ip = obj["ip"] as? String, let port = obj["port"] as? Int {
+            self = .ip(ip, port: port)
+        } else if let path = obj["path"] as? String {
+            self = .unix(path: path)
+        } else {
+            return nil
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .ip(let address, let port):
+            return address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)"
+        case .unix(let path):
+            return path
+        }
+    }
+
+    var json: [String: Any] {
+        switch self {
+        case .ip(let address, let port):
+            return ["ip": address, "port": port]
+        case .unix(let path):
+            return ["path": path]
+        }
+    }
 }

@@ -55,6 +55,8 @@ export interface StreamOptions {
     label: string;
     details?: unknown;
     protocol?: StreamProtocol;
+    local?: SocketEndpointAddress | null;
+    remote?: SocketEndpointAddress | null;
 }
 
 export type StreamProtocol = "http/1.1" | "h2" | "h3" | "websocket";
@@ -879,8 +881,10 @@ function postChild(post: Post, child: ChildRef, row: ChildRow): void {
 
 function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post: Post): (options: StreamOptions) => StreamHandle {
     let lastStream = 0;
-    return ({ label, details, protocol }) => {
+    return ({ label, details, protocol, local, remote }) => {
         checkStreamProtocol(label, protocol);
+        checkStreamEndpoint(label, "local", local);
+        checkStreamEndpoint(label, "remote", remote);
         const stream = ++lastStream;
         let isOpen = true;
         const checkOpen = () => {
@@ -929,7 +933,7 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
             }, data);
         };
         const [tree, blob] = encodeValue(details);
-        post("instrument-stream-open", { stream, label, details: tree, protocol }, blob);
+        post("instrument-stream-open", { stream, label, details: tree, protocol, local, remote }, blob);
         const instanceStreams = openInstrumentStreams.get(instanceId) ?? new Set();
         openInstrumentStreams.set(instanceId, instanceStreams);
         const handle: StreamHandle = {
@@ -952,6 +956,17 @@ const streamProtocols: StreamProtocol[] = ["http/1.1", "h2", "h3", "websocket"];
 function checkStreamProtocol(label: string, protocol: StreamProtocol | undefined): void {
     if (protocol !== undefined && !streamProtocols.includes(protocol)) {
         throw new TypeError(`stream ${JSON.stringify(label)}: ${JSON.stringify(protocol)} is not a protocol; use one of ${streamProtocols.join(", ")}`);
+    }
+}
+
+function checkStreamEndpoint(label: string, end: string, endpoint: SocketEndpointAddress | null | undefined): void {
+    if (endpoint === undefined || endpoint === null) {
+        return;
+    }
+    const isIP = "ip" in endpoint && typeof endpoint.ip === "string" && Number.isSafeInteger(endpoint.port);
+    const isPath = "path" in endpoint && typeof endpoint.path === "string";
+    if (!isIP && !isPath) {
+        throw new TypeError(`stream ${JSON.stringify(label)}: ${end} is { ip, port } or { path }, not ${JSON.stringify(endpoint)}`);
     }
 }
 

@@ -473,7 +473,8 @@ public final class ProcessNode: Identifiable {
                 else { return false }
                 let opened = RuntimeEvent.Traffic(
                     streamID: UUID(), label: label, kind: .opened,
-                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)))
+                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)),
+                    local: StreamEndpoint(json: dict["local"]), remote: StreamEndpoint(json: dict["remote"]))
                 openStreams[found.stream] = opened
                 yieldTraffic(opened, of: found.instrument, details: details, data: nil, placements: [])
                 return true
