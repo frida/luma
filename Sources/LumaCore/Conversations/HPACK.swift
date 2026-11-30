@@ -17,24 +17,28 @@ struct HPACKDecoder {
             if first & 0x80 != 0 {
                 fields.append(try field(at: try reader.integer(prefix: 7)))
             } else if first & 0x40 != 0 {
-                let name = try name(from: &reader, prefix: 6)
-                let value = try reader.string(prefix: 7)
-                table.insert(name: name, value: value)
-                fields.append(HeaderField(name: name.text, value: value.text))
+                let literal = try literal(from: &reader, prefix: 6)
+                table.insert(literal.field, octets: literal.octets)
+                fields.append(literal.field)
             } else if first & 0x20 != 0 {
                 table.resize(to: try reader.integer(prefix: 5))
             } else {
-                let name = try name(from: &reader, prefix: 4)
-                fields.append(HeaderField(name: name.text, value: try reader.string(prefix: 7).text))
+                fields.append(try literal(from: &reader, prefix: 4).field)
             }
         }
         return fields
     }
 
-    private func name(from reader: inout HeaderBlockReader, prefix bits: Int) throws -> TableString {
+    private func literal(from reader: inout HeaderBlockReader, prefix bits: Int) throws -> (field: HeaderField, octets: Int) {
         let index = try reader.integer(prefix: bits)
-        guard index != 0 else { return try reader.string(prefix: 7) }
-        return TableString(try field(at: index).name)
+        guard index == 0 else {
+            let named = try field(at: index)
+            let value = try reader.string(prefix: 7)
+            return (named.withValue(value.text), named.name.utf8.count + value.octets)
+        }
+        let name = try reader.string(prefix: 7)
+        let value = try reader.string(prefix: 7)
+        return (HeaderField(name: name.text, value: value.text), name.octets + value.octets)
     }
 
     private func field(at index: Int) throws -> HeaderField {
@@ -42,7 +46,7 @@ struct HPACKDecoder {
         if index <= Self.staticTable.count {
             return Self.staticTable[index - 1]
         }
-        return try table.field(absolute: table.insertCount - (index - Self.staticTable.count))
+        return table.field(absolute: table.insertCount - (index - Self.staticTable.count)) ?? .missingEntry
     }
 
     private static let staticTable: [HeaderField] = [

@@ -44,6 +44,13 @@ final class HTTP3Dissector: ProtocolDissector {
         var instructions: [UInt8] = []
         var state = QPACKState.intact
         var blocked: [Section] = []
+        var encoderStream = EncoderStream.unseen
+    }
+
+    private enum EncoderStream {
+        case unseen
+        case followed
+        case missed
     }
 
     private enum QPACKState {
@@ -73,7 +80,7 @@ final class HTTP3Dissector: ProtocolDissector {
         if channels[lane] == nil, let id = lane.channel, id & 0x2 != 0 {
             exchanges.clientDirection = id & 0x1 == 0 ? lane.direction : lane.direction.opposite
         }
-        var channel = channels[lane] ?? Self.channel(for: lane)
+        var channel = channels[lane] ?? openChannel(lane, beginningWith: bytes, log: log)
         var cursor = bytes.startIndex
         while cursor < bytes.endIndex {
             switch channel.phase {
@@ -108,7 +115,7 @@ final class HTTP3Dissector: ProtocolDissector {
     }
 
     func lose(_ count: Int, in lane: LaneKey, log: ConversationLog) {
-        var channel = channels[lane] ?? Self.channel(for: lane)
+        var channel = channels[lane] ?? openChannel(lane, beginningWith: [], log: log)
         defer { channels[lane] = channel }
         switch channel.phase {
         case .payload:
@@ -147,9 +154,25 @@ final class HTTP3Dissector: ProtocolDissector {
         channels[lane] = nil
     }
 
-    private static func channel(for lane: LaneKey) -> Channel {
+    private func openChannel(_ lane: LaneKey, beginningWith bytes: ArraySlice<UInt8>, log: ConversationLog) -> Channel {
         let isUnidirectional = (lane.channel ?? 0) & 0x2 != 0
-        return Channel(role: isUnidirectional ? .ignored : .request, phase: isUnidirectional ? .streamType : .frameType)
+        switch (isUnidirectional, log.current.traffic?.start) {
+        case (true, nil):
+            return Channel(role: .ignored, phase: .streamType)
+        case (true, .missed):
+            skipMissedStream(from: lane.direction, log: log)
+            return Channel(role: .ignored, phase: .instructions)
+        case (false, nil):
+            return Channel(role: .request, phase: .frameType)
+        case (false, .missed):
+            return Channel(role: .request, phase: bytes.first == UInt8(FrameType.headers.rawValue) ? .frameType : .lost)
+        }
+    }
+
+    private func skipMissedStream(from direction: StreamDirection, log: ConversationLog) {
+        guard decoders[direction]!.encoderStream == .unseen else { return }
+        decoders[direction]!.encoderStream = .missed
+        retryBlocked(in: direction, log: log)
     }
 
     private func takeVarint(_ value: Int, into channel: inout Channel, in lane: LaneKey, log: ConversationLog) {
@@ -165,6 +188,7 @@ final class HTTP3Dissector: ProtocolDissector {
             case 0x2:
                 channel.role = .encoder
                 channel.phase = .instructions
+                decoders[lane.direction]!.encoderStream = .followed
             case 0x3:
                 channel.role = .decoder
                 channel.phase = .instructions
@@ -285,10 +309,7 @@ final class HTTP3Dissector: ProtocolDissector {
         let decoder = decoders[direction]!
         let fields: [HeaderField]?
         do {
-            guard let required = try decoder.qpack.requiredInsertCount(of: section.bytes[...]), required <= decoder.qpack.insertCount else {
-                throw HeaderDecodingError.endOfInput
-            }
-            fields = try decoder.qpack.decode(section.bytes[...], requiredInsertCount: required)
+            fields = try decoder.qpack.decode(section.bytes[...], requiredInsertCount: try requiredInsertCount(of: section))
         } catch HeaderDecodingError.endOfInput {
             throw HeaderDecodingError.endOfInput
         } catch {
@@ -318,6 +339,16 @@ final class HTTP3Dissector: ProtocolDissector {
             finishIfWhole(data, on: section.exchange, in: deferred.direction, log: log)
         }
         finishIfWhole(id, on: section.exchange, in: direction, log: log)
+    }
+
+    private func requiredInsertCount(of section: Section) throws -> Int? {
+        let direction = section.lane.direction
+        guard decoders[direction]!.encoderStream != .missed else { return nil }
+        let qpack = decoders[direction]!.qpack
+        guard let required = try qpack.requiredInsertCount(of: section.bytes[...]), required <= qpack.insertCount else {
+            throw HeaderDecodingError.endOfInput
+        }
+        return required
     }
 
     private func finishIfWhole(_ id: ProtocolMessage.ID, on exchange: Int, in direction: StreamDirection, log: ConversationLog) {

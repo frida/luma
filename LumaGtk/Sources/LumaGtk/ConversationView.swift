@@ -444,10 +444,11 @@ final class ConversationView {
             rows.append(arrow)
             rows.append(typesetter.row(text.headline, line: 0, x: arrow.width + 6, font: .bold, ink: .text))
             for (index, field) in text.fields.enumerated() {
+                let isMissing = field.decoding == .missingEntry
                 rows.append(
                     typesetter.row(
-                        "\(field.name): \(field.value)", line: 1 + index, x: 0, font: .regular, ink: .text,
-                        boldPrefix: field.name.utf8.count + 1))
+                        "\(field.name): \(field.value)", line: 1 + index, x: 0, font: isMissing ? .italic : .regular,
+                        ink: isMissing ? .dim : .text, boldPrefix: field.name.utf8.count + 1))
             }
         case .event(_, let event):
             let kind = event.traffic!.kind

@@ -1,10 +1,27 @@
 public struct HeaderField: Hashable, Sendable {
     public let name: String
     public let value: String
+    public let decoding: Decoding
+
+    public enum Decoding: Sendable {
+        case complete
+        case missingEntry
+    }
 
     public init(name: String, value: String) {
+        self.init(name: name, value: value, decoding: .complete)
+    }
+
+    private init(name: String, value: String, decoding: Decoding) {
         self.name = name
         self.value = value
+        self.decoding = decoding
+    }
+
+    static let missingEntry = HeaderField(name: "unknown", value: "indexed before capture", decoding: .missingEntry)
+
+    func withValue(_ value: String) -> HeaderField {
+        HeaderField(name: name, value: value, decoding: decoding)
     }
 }
 
@@ -76,11 +93,6 @@ struct TableString {
         text = String(decoding: bytes, as: UTF8.self)
         octets = bytes.count
     }
-
-    init(_ text: String) {
-        self.text = text
-        octets = text.utf8.count
-    }
 }
 
 struct DynamicHeaderTable {
@@ -103,15 +115,15 @@ struct DynamicHeaderTable {
         evicted + entries.count - head
     }
 
-    func field(absolute index: Int) throws -> HeaderField {
-        guard index >= evicted, index < insertCount else { throw HeaderDecodingError.unknownEntry }
+    func field(absolute index: Int) -> HeaderField? {
+        guard index >= evicted, index < insertCount else { return nil }
         return entries[head + index - evicted].field
     }
 
-    mutating func insert(name: TableString, value: TableString) {
-        let entrySize = name.octets + value.octets + 32
+    mutating func insert(_ field: HeaderField, octets: Int) {
+        let entrySize = octets + 32
         size += entrySize
-        entries.append(Entry(field: HeaderField(name: name.text, value: value.text), size: entrySize))
+        entries.append(Entry(field: field, size: entrySize))
         evictToFit()
     }
 

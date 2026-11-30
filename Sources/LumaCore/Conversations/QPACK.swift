@@ -41,13 +41,15 @@ struct QPACKDecoder {
         return required
     }
 
-    func decode(_ section: ArraySlice<UInt8>, requiredInsertCount required: Int) throws -> [HeaderField] {
+    func decode(_ section: ArraySlice<UInt8>, requiredInsertCount required: Int?) throws -> [HeaderField] {
         var reader = HeaderBlockReader(section)
         _ = try reader.integer(prefix: 8)
         let isNegative = try reader.peek() & 0x80 != 0
         let delta = try reader.integer(prefix: 7)
-        guard !isNegative || delta < required else { throw HeaderDecodingError.malformed }
-        let base = isNegative ? required - delta - 1 : required + delta
+        let base = try required.map { required in
+            guard !isNegative || delta < required else { throw HeaderDecodingError.malformed }
+            return isNegative ? required - delta - 1 : required + delta
+        }
         var fields: [HeaderField] = []
         while !reader.isAtEnd {
             let first = try reader.peek()
@@ -57,16 +59,18 @@ struct QPACKDecoder {
                 fields.append(try field(at: index, isStatic: isStatic, base: base))
             } else if first & 0x40 != 0 {
                 let isStatic = first & 0x10 != 0
-                let name = try field(at: try reader.integer(prefix: 4), isStatic: isStatic, base: base).name
-                fields.append(HeaderField(name: name, value: try reader.string(prefix: 7).text))
+                let named = try field(at: try reader.integer(prefix: 4), isStatic: isStatic, base: base)
+                fields.append(named.withValue(try reader.string(prefix: 7).text))
             } else if first & 0x20 != 0 {
                 let name = try reader.string(prefix: 3).text
                 fields.append(HeaderField(name: name, value: try reader.string(prefix: 7).text))
             } else if first & 0x10 != 0 {
-                fields.append(try table.field(absolute: base + (try reader.integer(prefix: 4))))
+                let index = try reader.integer(prefix: 4)
+                fields.append(try dynamicField(at: base.map { $0 + index }))
             } else {
-                let name = try table.field(absolute: base + (try reader.integer(prefix: 3))).name
-                fields.append(HeaderField(name: name, value: try reader.string(prefix: 7).text))
+                let index = try reader.integer(prefix: 3)
+                let named = try dynamicField(at: base.map { $0 + index })
+                fields.append(named.withValue(try reader.string(prefix: 7).text))
             }
         }
         return fields
@@ -77,23 +81,33 @@ struct QPACKDecoder {
         if first & 0x80 != 0 {
             let isStatic = first & 0x40 != 0
             let index = try reader.integer(prefix: 6)
-            let name = try (isStatic ? staticField(at: index) : table.field(absolute: table.insertCount - 1 - index)).name
+            let name = try (isStatic ? staticField(at: index) : entry(absolute: table.insertCount - 1 - index)).name
             let value = try reader.string(prefix: 7)
-            table.insert(name: TableString(name), value: value)
+            table.insert(HeaderField(name: name, value: value.text), octets: name.utf8.count + value.octets)
         } else if first & 0x40 != 0 {
             let name = try reader.string(prefix: 5)
             let value = try reader.string(prefix: 7)
-            table.insert(name: name, value: value)
+            table.insert(HeaderField(name: name.text, value: value.text), octets: name.octets + value.octets)
         } else if first & 0x20 != 0 {
             table.resize(to: try reader.integer(prefix: 5))
         } else {
-            let duplicated = try table.field(absolute: table.insertCount - 1 - (try reader.integer(prefix: 5)))
-            table.insert(name: TableString(duplicated.name), value: TableString(duplicated.value))
+            let duplicated = try entry(absolute: table.insertCount - 1 - (try reader.integer(prefix: 5)))
+            table.insert(duplicated, octets: duplicated.name.utf8.count + duplicated.value.utf8.count)
         }
     }
 
-    private func field(at index: Int, isStatic: Bool, base: Int) throws -> HeaderField {
-        try isStatic ? staticField(at: index) : table.field(absolute: base - 1 - index)
+    private func field(at index: Int, isStatic: Bool, base: Int?) throws -> HeaderField {
+        try isStatic ? staticField(at: index) : dynamicField(at: base.map { $0 - 1 - index })
+    }
+
+    private func dynamicField(at absolute: Int?) throws -> HeaderField {
+        guard let absolute else { return .missingEntry }
+        return try entry(absolute: absolute)
+    }
+
+    private func entry(absolute index: Int) throws -> HeaderField {
+        guard let field = table.field(absolute: index) else { throw HeaderDecodingError.unknownEntry }
+        return field
     }
 
     private func staticField(at index: Int) throws -> HeaderField {

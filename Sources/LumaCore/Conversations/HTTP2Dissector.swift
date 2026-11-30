@@ -77,7 +77,13 @@ final class HTTP2Dissector: ProtocolDissector {
         var fragments: [UInt8] = []
         var endsStream = false
         var provenance = Provenance()
-        var isLost = false
+        var state = BlockState.whole
+    }
+
+    private enum BlockState {
+        case whole
+        case lost
+        case begunOutOfView
     }
 
     private struct WindowUpdates {
@@ -90,49 +96,16 @@ final class HTTP2Dissector: ProtocolDissector {
     func take(_ bytes: ArraySlice<UInt8>, in lane: LaneKey, log: ConversationLog) -> Handoff? {
         var reader = readers[lane.direction]!
         defer { readers[lane.direction] = reader }
-        var cursor = bytes.startIndex
-        while cursor < bytes.endIndex {
-            switch reader.phase {
-            case .start:
-                reader.phase = bytes[cursor] == ProtocolSniffer.http2Preface[0] ? .preface(matched: 0) : .header
-                if case .preface = reader.phase {
-                    exchanges.clientDirection = lane.direction
-                }
-            case .preface(let matched):
-                let expected = ProtocolSniffer.http2Preface[matched...]
-                let piece = bytes[cursor..<min(cursor + expected.count, bytes.endIndex)]
-                guard piece.elementsEqual(expected.prefix(piece.count)) else {
-                    loseSync(&reader, in: lane, log: log)
-                    continue
-                }
-                cursor = piece.endIndex
-                reader.phase =
-                    matched + piece.count == ProtocolSniffer.http2Preface.count ? .header : .preface(matched: matched + piece.count)
-            case .header:
-                let piece = bytes[cursor..<min(cursor + 9 - reader.header.count, bytes.endIndex)]
-                reader.header += piece
-                reader.provenance.add(piece.indices, of: log)
-                cursor = piece.endIndex
-                if reader.header.count == 9 {
-                    beginFrame(&reader, in: lane, log: log)
-                }
-            case .payload:
-                let piece = bytes[cursor..<min(cursor + reader.frame.length - reader.payloadSeen, bytes.endIndex)]
-                cursor = piece.endIndex
-                takePayload(piece, into: &reader, in: lane, log: log)
-            case .lost:
-                if cursor == 0, resynchronizes(bytes) {
-                    if let id = reader.outOfSync {
-                        log.revise(id) { $0.finish() }
-                    }
-                    reader.outOfSync = nil
-                    reader.phase = .header
-                    continue
-                }
-                log.takeOutOfSync(bytes[cursor...], into: &reader.outOfSync, in: lane, protocol: .http2)
-                cursor = bytes.endIndex
-            }
+        if case .start = reader.phase, log.current.traffic?.start == .missed {
+            reader.phase = .lost
         }
+        guard let frameStart = declaredFrameStart(within: bytes, log: log) else {
+            read(bytes, into: &reader, in: lane, log: log)
+            return nil
+        }
+        takeLead(bytes[..<frameStart], into: &reader, in: lane, log: log)
+        startFrames(&reader, in: lane, log: log)
+        read(bytes[frameStart...], into: &reader, in: lane, log: log)
         return nil
     }
 
@@ -172,12 +145,90 @@ final class HTTP2Dissector: ProtocolDissector {
         readers[lane.direction] = Reader()
     }
 
+    private func declaredFrameStart(within bytes: ArraySlice<UInt8>, log: ConversationLog) -> Int? {
+        guard case .frames(let frames) = log.current.traffic?.framing, frames.offset <= bytes.endIndex else { return nil }
+        return frames.offset
+    }
+
+    private func takeLead(_ lead: ArraySlice<UInt8>, into reader: inout Reader, in lane: LaneKey, log: ConversationLog) {
+        switch reader.phase {
+        case .start where lead.first != ProtocolSniffer.http2Preface[0], .lost:
+            if !lead.isEmpty {
+                log.takeOutOfSync(lead, into: &reader.outOfSync, in: lane, protocol: .http2)
+            }
+        case .start, .preface, .header, .payload:
+            read(lead, into: &reader, in: lane, log: log)
+        }
+    }
+
+    private func startFrames(_ reader: inout Reader, in lane: LaneKey, log: ConversationLog) {
+        switch reader.phase {
+        case .header where reader.header.isEmpty:
+            return
+        case .start, .lost:
+            break
+        case .preface, .header, .payload:
+            loseSync(&reader, in: lane, log: log)
+        }
+        resynchronize(&reader, log: log)
+    }
+
+    private func read(_ bytes: ArraySlice<UInt8>, into reader: inout Reader, in lane: LaneKey, log: ConversationLog) {
+        var cursor = bytes.startIndex
+        while cursor < bytes.endIndex {
+            switch reader.phase {
+            case .start:
+                reader.phase = bytes[cursor] == ProtocolSniffer.http2Preface[0] ? .preface(matched: 0) : .lost
+                if case .preface = reader.phase {
+                    exchanges.clientDirection = lane.direction
+                }
+            case .preface(let matched):
+                let expected = ProtocolSniffer.http2Preface[matched...]
+                let piece = bytes[cursor..<min(cursor + expected.count, bytes.endIndex)]
+                guard piece.elementsEqual(expected.prefix(piece.count)) else {
+                    loseSync(&reader, in: lane, log: log)
+                    continue
+                }
+                cursor = piece.endIndex
+                reader.phase =
+                    matched + piece.count == ProtocolSniffer.http2Preface.count ? .header : .preface(matched: matched + piece.count)
+            case .header:
+                let piece = bytes[cursor..<min(cursor + 9 - reader.header.count, bytes.endIndex)]
+                reader.header += piece
+                reader.provenance.add(piece.indices, of: log)
+                cursor = piece.endIndex
+                if reader.header.count == 9 {
+                    beginFrame(&reader, in: lane, log: log)
+                }
+            case .payload:
+                let piece = bytes[cursor..<min(cursor + reader.frame.length - reader.payloadSeen, bytes.endIndex)]
+                cursor = piece.endIndex
+                takePayload(piece, into: &reader, in: lane, log: log)
+            case .lost:
+                if cursor == 0, resynchronizes(bytes) {
+                    resynchronize(&reader, log: log)
+                    continue
+                }
+                log.takeOutOfSync(bytes[cursor...], into: &reader.outOfSync, in: lane, protocol: .http2)
+                cursor = bytes.endIndex
+            }
+        }
+    }
+
+    private func resynchronize(_ reader: inout Reader, log: ConversationLog) {
+        if let id = reader.outOfSync {
+            log.revise(id) { $0.finish() }
+        }
+        reader.outOfSync = nil
+        reader.phase = .header
+    }
+
     private func loseSync(_ reader: inout Reader, in lane: LaneKey, log: ConversationLog) {
         exchanges.damage(in: lane.direction, log: log)
         reader.phase = .lost
         reader.header = []
         reader.provenance = Provenance()
-        reader.headerBlock = HeaderBlock(isLost: true)
+        reader.headerBlock = HeaderBlock(state: .lost)
         reader.hpackState = .desynchronized
         reader.latestCard = nil
     }
@@ -258,7 +309,7 @@ final class HTTP2Dissector: ProtocolDissector {
         reader.provenance = Provenance()
         reader.phase = .header
         if reader.payloadLost {
-            reader.headerBlock.isLost = true
+            reader.headerBlock.state = .lost
             guard isHeaderBlockFrame(frame.type) else { return }
         }
         switch FrameType(rawValue: frame.type) {
@@ -271,14 +322,17 @@ final class HTTP2Dissector: ProtocolDissector {
             if frame.has(.priority) {
                 fragment = fragment.dropFirst(5)
             }
-            reader.headerBlock = HeaderBlock(stream: frame.stream, endsStream: frame.has(.endStream), isLost: reader.headerBlock.isLost)
+            reader.headerBlock = HeaderBlock(stream: frame.stream, endsStream: frame.has(.endStream), state: reader.headerBlock.state)
             continueHeaderBlock(fragment, of: frame, provenance: provenance, into: &reader, in: lane, log: log)
         case .pushPromise:
             let fragment = unpadded(payload[...], of: frame)
             let promised = fragment.prefix(4).reduce(0) { $0 << 8 | Int($1) } & 0x7fff_ffff
-            reader.headerBlock = HeaderBlock(stream: frame.stream, promised: promised, isLost: reader.headerBlock.isLost)
+            reader.headerBlock = HeaderBlock(stream: frame.stream, promised: promised, state: reader.headerBlock.state)
             continueHeaderBlock(fragment.dropFirst(4), of: frame, provenance: provenance, into: &reader, in: lane, log: log)
         case .continuation:
+            if reader.headerBlock.stream == 0, reader.headerBlock.state == .whole {
+                reader.headerBlock = HeaderBlock(stream: frame.stream, state: .begunOutOfView)
+            }
             continueHeaderBlock(payload[...], of: frame, provenance: provenance, into: &reader, in: lane, log: log)
         case .settings:
             takeSettings(payload, of: frame, provenance: provenance, into: &reader, in: lane, log: log)
@@ -323,18 +377,7 @@ final class HTTP2Dissector: ProtocolDissector {
         let block = reader.headerBlock
         reader.headerBlock = HeaderBlock()
         reader.latestCard = nil
-        let fields: [HeaderField]?
-        if block.isLost {
-            reader.hpackState = .desynchronized
-            fields = nil
-        } else {
-            do {
-                fields = try reader.hpack.decode(block.fragments[...])
-            } catch {
-                reader.hpackState = .desynchronized
-                fields = nil
-            }
-        }
+        let fields = decodedFields(of: block, into: &reader)
         if let fields, let promised = block.promised {
             exchanges.promise(fields, on: promised, in: lane, provenance: block.provenance, log: log)
         } else if let fields {
@@ -347,6 +390,23 @@ final class HTTP2Dissector: ProtocolDissector {
         }
         if block.endsStream {
             exchanges.endStream(block.stream, in: lane.direction, log: log)
+        }
+    }
+
+    private func decodedFields(of block: HeaderBlock, into reader: inout Reader) -> [HeaderField]? {
+        switch block.state {
+        case .whole:
+            do {
+                return try reader.hpack.decode(block.fragments[...])
+            } catch {
+                reader.hpackState = .desynchronized
+                return nil
+            }
+        case .lost:
+            reader.hpackState = .desynchronized
+            return nil
+        case .begunOutOfView:
+            return nil
         }
     }
 
