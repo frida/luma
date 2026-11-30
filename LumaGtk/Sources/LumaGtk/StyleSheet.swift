@@ -1,17 +1,12 @@
 import CGtk
 import Gtk
+import LumaCore
 
 @MainActor
 enum StyleSheet {
-    nonisolated static let eventSourceColors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf"]
-    nonisolated static let eventSourceBadgeAlpha = 0.18
-    nonisolated static let errorColor = "#c01c28"
-    nonisolated static let warningColor = "#c64600"
-    nonisolated static let sentColor = "#5e7ea8"
-
     private static var eventSourceRules: String {
-        eventSourceColors.enumerated().map { index, color in
-            ".luma-event-source-\(index) { background-color: alpha(\(color), \(eventSourceBadgeAlpha)); color: \(color); }"
+        EventPalette.sources.enumerated().map { index, color in
+            ".luma-event-source-\(index) { background-color: alpha(\(color), \(EventPalette.sourceBadgeAlpha)); color: \(color); }"
         }.joined(separator: "\n    ")
     }
 
@@ -362,26 +357,26 @@ enum StyleSheet {
     .luma-event-level-warn { background-color: alpha(#e5a50a, 0.22); color: #c64600; }
     .luma-event-level-error { background-color: alpha(#c01c28, 0.22); color: #c01c28; }
 
-    .luma-event-error { color: \(errorColor); }
-    .luma-event-warning { color: \(warningColor); }
+    .luma-event-error { color: \(EventPalette.error); }
+    .luma-event-warning { color: \(EventPalette.warning); }
 
-    .luma-traffic-sent { color: mix(\(sentColor), @theme_fg_color, 0.2); font-weight: bold; }
+    .luma-traffic-sent { color: mix(\(EventPalette.sent), @theme_fg_color, 0.2); font-weight: bold; }
     .luma-traffic-received { color: var(--success-color); font-weight: bold; }
     .luma-traffic-control { color: alpha(@theme_fg_color, 0.45); }
 
     .luma-conversation-heading, .luma-conversation-ruler, .luma-conversation-corner {
-        background-color: alpha(@theme_fg_color, 0.035);
+        background-color: alpha(@theme_fg_color, \(ConversationPalette.marginAlpha));
     }
     .luma-conversation-heading, .luma-conversation-corner {
-        border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+        border-bottom: 1px solid alpha(@theme_fg_color, \(ConversationPalette.ruleAlpha));
     }
     .luma-conversation-ruler, .luma-conversation-corner {
-        border-right: 1px solid alpha(@theme_fg_color, 0.12);
+        border-right: 1px solid alpha(@theme_fg_color, \(ConversationPalette.ruleAlpha));
     }
 
     .luma-conversation-minimap {
         background-color: alpha(@theme_base_color, 0.94);
-        border: 1px solid alpha(@theme_fg_color, 0.18);
+        border: 1px solid alpha(@theme_fg_color, \(ConversationPalette.minimapBorderAlpha));
         border-radius: 6px;
         box-shadow: 0 1px 4px alpha(black, 0.18);
     }

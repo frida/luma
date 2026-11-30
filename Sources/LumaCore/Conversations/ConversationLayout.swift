@@ -697,7 +697,7 @@ public struct ConversationCardText: Sendable {
     public let cut: String?
 }
 
-public enum ConversationTone: Sendable {
+public enum ConversationTone: CaseIterable, Sendable {
     case request
     case response
     case notification

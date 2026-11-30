@@ -1,10 +1,11 @@
 import Foundation
 
 extension Engine {
-    public func conversationLayout(filter: EventFilter, metrics: ConversationLayout.Metrics = ConversationLayout.Metrics())
-        -> ConversationLayout
-    {
-        ConversationLayout(log: eventLog.conversations, admission: conversationAdmission(for: filter), metrics: metrics)
+    public func conversationLayout(
+        filter: EventFilter, hiding hiddenStreams: Set<UUID> = [], metrics: ConversationLayout.Metrics = ConversationLayout.Metrics()
+    ) -> ConversationLayout {
+        ConversationLayout(
+            log: eventLog.conversations, admission: conversationAdmission(for: filter, hiding: hiddenStreams), metrics: metrics)
     }
 
     public func conversationAdmission(for filter: EventFilter, hiding hiddenStreams: Set<UUID> = []) -> ConversationAdmission {

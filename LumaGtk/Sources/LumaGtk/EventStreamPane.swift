@@ -1065,17 +1065,8 @@ final class EventStreamPane {
     }
 
     private static func show(_ traffic: RuntimeEvent.Traffic.Kind?, inDirection label: LabelRef) {
-        label.setText(str: traffic.map(arrow) ?? "")
+        label.setText(str: traffic?.arrow ?? "")
         swapClass(of: label, to: traffic.map(trafficClass), among: trafficClasses)
-    }
-
-    static func arrow(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
-        switch traffic {
-        case .opened: return "+"
-        case .sent: return "\u{2192}"
-        case .received: return "\u{2190}"
-        case .closed: return "\u{2212}"
-        }
     }
 
     private static func trafficClass(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
