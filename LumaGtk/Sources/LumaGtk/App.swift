@@ -4,6 +4,8 @@ import CGtk
 import CLuma
 import Foundation
 import Gdk
+import class GIO.Resource
+import class GLib.Bytes
 import Gtk
 import GtkSource
 import LumaCore
@@ -61,7 +63,7 @@ final class LumaApplication {
         gtk_source_init()
         StyleSheet.install()
         keepFocusedLabelsUnselected()
-        registerDevelopmentIconPaths()
+        registerIcons()
         installActions()
         purgeStaleWorkingCopies()
         PangoGlyphAtlas.install()
@@ -97,6 +99,11 @@ final class LumaApplication {
         SettingsRef(gtk_settings_get_default()).set(property: .gtkLabelSelectOnFocus, value: false)
     }
 
+    private func registerIcons() {
+        let icons = PackageResources.Icons_gresource
+        try! Resource(data: Bytes(data: icons, size: icons.count)).Register()
+    }
+
     private func purgeStaleWorkingCopies() {
         let fm = FileManager.default
         let workingDir = LumaAppPaths.shared.workingDirectory
@@ -105,20 +112,6 @@ final class LumaApplication {
         for entry in entries where !kept.contains(entry.standardizedFileURL.path) {
             try? fm.removeItem(at: entry)
         }
-    }
-
-    private func registerDevelopmentIconPaths() {
-        let sourceTreeIcons = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Data/icons")
-        guard FileManager.default.fileExists(
-            atPath: sourceTreeIcons.appendingPathComponent("hicolor").path
-        ) else { return }
-        guard let display = Display.getDefault(),
-              let theme = Gtk.IconThemeRef.getFor(display: display) else { return }
-        theme.addSearch(path: sourceTreeIcons.path)
     }
 
     private func activate() {

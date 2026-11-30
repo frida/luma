@@ -114,6 +114,7 @@ let package = Package(
             resources: [
                 .copy("Resources/nowsecure-logo.svg"),
                 .copy("Resources/pharo"),
+                .embedInCode("Generated/Icons.gresource"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),

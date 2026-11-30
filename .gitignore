@@ -13,6 +13,7 @@
 /LumaGtk/build/
 /LumaGtk/.swiftpm/
 /LumaGtk/Packages/
+/LumaGtk/Sources/LumaGtk/Generated/
 LumaGtk/screenshots/
 LumaGtk/Sources/LumaGtk/luma.res
 /.claude/

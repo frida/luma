@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/re/frida/Luma/icons">
+    <file>scalable/actions/cpu-symbolic.svg</file>
+    <file>scalable/actions/funnel-symbolic.svg</file>
+  </gresource>
+</gresources>

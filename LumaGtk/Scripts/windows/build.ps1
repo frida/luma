@@ -63,6 +63,14 @@ try {
         -R2Prefix    $R2Prefix `
         -PharoPrefix $PharoPrefix
 
+    $glibTools = Join-Path ($env:VCPKG_PREFIX -replace '-release$', '') 'tools\glib'
+    New-Item -ItemType Directory -Force -Path 'Sources\LumaGtk\Generated' | Out-Null
+    & (Join-Path $glibTools 'glib-compile-resources.exe') `
+        --sourcedir Data\icons\hicolor `
+        --target Sources\LumaGtk\Generated\Icons.gresource `
+        Data\icons.gresource.xml
+    if ($LASTEXITCODE -ne 0) { throw "glib-compile-resources failed ($LASTEXITCODE)" }
+
     # /ignore:importeddllmain silences vcpkg libxml2's DllMain re-export.
     # /ignore:4217 silences LNK4217 — Swift-on-Windows marks every C
     # module import as dllimport even when the C target links into the

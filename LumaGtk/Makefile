@@ -54,6 +54,9 @@ SHADER_SOURCES := $(wildcard $(PROJECT_ROOT)/Shaders/*.frag.glsl)
 
 VERSION_SOURCE := $(GENERATED_DIR)/LumaVersion.swift
 
+ICON_RESOURCE := Sources/LumaGtk/Generated/Icons.gresource
+ICON_SOURCES := $(wildcard Data/icons/hicolor/scalable/actions/*.svg)
+
 TOOLS_BIN := $(PROJECT_ROOT)/.build/debug
 SWIFT_BUILD_SYSTEM := --build-system native
 
@@ -87,6 +90,10 @@ swiftpm-pkg-config: $(PHARO_VM) | $(GENERATED_DIR)
 $(GENERATED_DIR):
 	mkdir -p $@
 
+$(ICON_RESOURCE): Data/icons.gresource.xml $(ICON_SOURCES)
+	mkdir -p $(@D)
+	glib-compile-resources --sourcedir Data/icons/hicolor --target $@ $<
+
 soak: build
 	LUMA_SOAK=$(LUMA_SOAK) LUMA_SOAK_SECONDS=$(or $(SECONDS),180) \
 	    .build/debug/LumaGtk
@@ -98,7 +105,7 @@ render-tests: build
 # named on the link line to be found again at run time.
 PHARO_VM_RPATH := $(if $(PHARO_VM),-Xlinker -rpath -Xlinker $(PHARO_VM_PREFIX)/lib)
 
-build: bundle $(PHARO_IMAGE) $(PHARO_VM) | swiftpm-pkg-config
+build: bundle $(ICON_RESOURCE) $(PHARO_IMAGE) $(PHARO_VM) | swiftpm-pkg-config
 	$(IN_BUILD_ENVIRONMENT) swift build $(SWIFT_BUILD_SYSTEM) $(SWIFT_BUILD_FLAGS) $(PHARO_VM_RPATH)
 
 ifneq ($(PHARO_VM_PC),)
