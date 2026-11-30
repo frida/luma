@@ -289,6 +289,7 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .wholesale:
             tableView.reloadData()
             showSelection(of: newSelectedIDs)
+            revealSelection()
         case .incremental(let removals, let insertions, let reloads):
             tableView.apply(removals: removals, insertions: insertions, reloads: reloads)
         }
@@ -574,6 +575,7 @@ final class EventTableController: NSObject, UITableViewDataSource, UITableViewDe
         case (.wholesale, _), (_, true):
             tableView.reloadData()
             showSelection(of: newSelectedIDs)
+            revealSelection()
         case (.incremental(let removals, let insertions, let reloads), false):
             tableView.apply(removals: removals, insertions: insertions, reloads: reloads)
         case (.none, false):
