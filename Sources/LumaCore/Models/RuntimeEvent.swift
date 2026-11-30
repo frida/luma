@@ -36,6 +36,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         public let channel: Int?
         public let framing: Framing?
         public let streamProtocol: StreamProtocol?
+        public let start: LaneStart?
         public let local: StreamEndpoint?
         public let remote: StreamEndpoint?
         public internal(set) var continuation: Continuation?
@@ -80,6 +81,10 @@ public struct RuntimeEvent: Identifiable, Sendable {
             }
         }
 
+        public enum LaneStart: String, Sendable {
+            case missed
+        }
+
         public struct Continuation: Hashable, Sendable {
             public let frameStart: Int
             public let length: Int
@@ -97,8 +102,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
 
         public init(
             streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, channel: Int? = nil,
-            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, local: StreamEndpoint? = nil, remote: StreamEndpoint? = nil,
-            continuation: Continuation? = nil
+            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, start: LaneStart? = nil, local: StreamEndpoint? = nil,
+            remote: StreamEndpoint? = nil, continuation: Continuation? = nil
         ) {
             self.streamID = streamID
             self.label = label
@@ -108,6 +113,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             self.channel = channel
             self.framing = framing
             self.streamProtocol = streamProtocol
+            self.start = start
             self.local = local
             self.remote = remote
             self.continuation = continuation
@@ -408,6 +414,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
         if let streamProtocol = traffic.streamProtocol {
             obj["protocol"] = streamProtocol.rawValue
         }
+        if let start = traffic.start {
+            obj["start"] = start.rawValue
+        }
         if let local = traffic.local {
             obj["local"] = local.json
         }
@@ -431,8 +440,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
         return Traffic(
             streamID: streamID, label: label, kind: kind, position: position, length: length, channel: obj["channel"] as? Int,
             framing: Traffic.Framing(json: obj["framing"]), streamProtocol: (obj["protocol"] as? String).flatMap(StreamProtocol.init),
-            local: StreamEndpoint(json: obj["local"]), remote: StreamEndpoint(json: obj["remote"]),
-            continuation: decodeContinuation(obj["continuation"]))
+            start: (obj["start"] as? String).flatMap(Traffic.LaneStart.init), local: StreamEndpoint(json: obj["local"]),
+            remote: StreamEndpoint(json: obj["remote"]), continuation: decodeContinuation(obj["continuation"]))
     }
 
     private static func decodeContinuation(_ raw: Any?) -> Traffic.Continuation? {

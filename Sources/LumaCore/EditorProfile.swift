@@ -227,9 +227,12 @@ public enum CustomInstrumentTypings {
             framing?: CustomInstrumentPlacement | null;
             protocol?: CustomInstrumentStreamProtocol;
             channel?: number;
+            start?: CustomInstrumentStreamLaneStart;
         }
 
         declare type CustomInstrumentStreamProtocol = "http/1.1" | "h2" | "h3" | "websocket";
+
+        declare type CustomInstrumentStreamLaneStart = "missed";
 
         declare interface CustomInstrumentPlacement {
             pattern: string;

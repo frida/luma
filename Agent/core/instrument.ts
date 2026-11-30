@@ -61,6 +61,8 @@ export interface StreamOptions {
 
 export type StreamProtocol = "http/1.1" | "h2" | "h3" | "websocket";
 
+export type StreamLaneStart = "missed";
+
 export interface StreamHandle {
     sent(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
     received(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
@@ -74,6 +76,7 @@ export interface StreamTransferOptions {
     framing?: StreamPlacement | null;
     protocol?: StreamProtocol;
     channel?: number;
+    start?: StreamLaneStart;
 }
 
 export interface StreamPlacement {
@@ -895,10 +898,11 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
         const positions = new Map<string, number>();
         const transfer = (direction: "sent" | "received") => (
             bytes: ArrayBuffer | ArrayBufferView,
-            { details, length, placements = [], framing, protocol, channel }: StreamTransferOptions = {},
+            { details, length, placements = [], framing, protocol, channel, start }: StreamTransferOptions = {},
         ) => {
             checkOpen();
             checkStreamProtocol(label, protocol);
+            checkStreamLaneStart(label, start);
             if (channel !== undefined && !(Number.isSafeInteger(channel) && channel >= 0)) {
                 throw new TypeError(`stream ${JSON.stringify(label)}: a channel is a non-negative integer, not ${JSON.stringify(channel)}`);
             }
@@ -930,6 +934,7 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
                 placements: placed,
                 framing: framed,
                 protocol,
+                start,
             }, data);
         };
         const [tree, blob] = encodeValue(details);
@@ -967,6 +972,14 @@ function checkStreamEndpoint(label: string, end: string, endpoint: SocketEndpoin
     const isPath = "path" in endpoint && typeof endpoint.path === "string";
     if (!isIP && !isPath) {
         throw new TypeError(`stream ${JSON.stringify(label)}: ${end} is { ip, port } or { path }, not ${JSON.stringify(endpoint)}`);
+    }
+}
+
+const streamLaneStarts: StreamLaneStart[] = ["missed"];
+
+function checkStreamLaneStart(label: string, start: StreamLaneStart | undefined): void {
+    if (start !== undefined && !streamLaneStarts.includes(start)) {
+        throw new TypeError(`stream ${JSON.stringify(label)}: ${JSON.stringify(start)} is not a lane start; use one of ${streamLaneStarts.join(", ")}`);
     }
 }
 

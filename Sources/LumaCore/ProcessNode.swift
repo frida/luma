@@ -491,7 +491,8 @@ public final class ProcessNode: Identifiable {
                 let transfer = RuntimeEvent.Traffic(
                     streamID: opened.streamID, label: opened.label, kind: kind, position: position, length: length,
                     channel: dict["channel"] as? Int, framing: RuntimeEvent.Traffic.Framing(json: dict["framing"]),
-                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)))
+                    streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)),
+                    start: (dict["start"] as? String).flatMap(RuntimeEvent.Traffic.LaneStart.init(rawValue:)))
                 yieldTraffic(
                     transfer, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
                     placements: placements.compactMap(PatternPlacement.init(streamJSON:)))
