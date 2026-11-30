@@ -80,9 +80,7 @@ final class EventStreamPane {
     private var displayedEvents: [RuntimeEvent] = []
     private var rows: [RuntimeEvent] = []
 
-    private var enabledSources: Set<EventSourceFilter> = Set(EventSourceFilter.allCases)
-    private var selectedProcessName: String?
-    private var searchText: String = ""
+    private var filter = EventFilter()
 
     init() {
         column = Box(orientation: .vertical, spacing: 0)
@@ -315,7 +313,7 @@ final class EventStreamPane {
         searchEntry.onChanged { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.searchText = self.searchEntry.text ?? ""
+                self.filter.query = (self.searchEntry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 self.rebuildFiltered()
             }
         }
@@ -614,8 +612,7 @@ final class EventStreamPane {
             displayedEvents.removeFirst(displayedEvents.count - engine.eventLog.maxInMemory)
         }
 
-        let query = trimmedSearch
-        let admitted = newEvents.filter { admits($0, matching: query) }
+        let admitted = newEvents.filter { engine.admits($0, to: filter) }
         let excess = max(0, rows.count + admitted.count - engine.eventLog.maxInMemory)
         rows.removeFirst(excess)
         spliceRows(at: 0, removing: excess, adding: 0)
@@ -641,20 +638,6 @@ final class EventStreamPane {
                 awaitingContinuation[item] = nil
             }
         }
-    }
-
-    private var trimmedSearch: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func admits(_ event: RuntimeEvent, matching query: String) -> Bool {
-        guard enabledSources.contains(EventSourceFilter(event.source)) else { return false }
-        guard selectedProcessName != nil || !query.isEmpty else { return true }
-        let summary = engine!.eventSummary(for: event)
-        if let name = selectedProcessName, summary.process != name {
-            return false
-        }
-        return query.isEmpty || summary.matches(query)
     }
 
     private func showNotShown() {
@@ -708,9 +691,8 @@ final class EventStreamPane {
     }
 
     private func rebuildFiltered() {
-        let query = trimmedSearch
         let previousCount = rows.count
-        rows = displayedEvents.filter { admits($0, matching: query) }
+        rows = engine.map { engine in displayedEvents.filter { engine.admits($0, to: filter) } } ?? []
         listedIDs = Set(detailEvents.map(\.id))
         spliceRows(at: 0, removing: previousCount, adding: rows.count)
         emptyStateBox.visible = rows.isEmpty
@@ -775,13 +757,13 @@ final class EventStreamPane {
     }
 
     private func applyEmptyState() {
-        let hasSourceFilter = enabledSources != Set(EventSourceFilter.allCases)
-        let hasProcessFilter = selectedProcessName != nil
+        let hasSourceFilter = filter.sources != Set(EventSourceFilter.allCases)
+        let hasProcessFilter = filter.process != nil
 
         if displayedEvents.isEmpty {
             emptyStateTitle.setText(str: "No events yet")
             emptyStateSubtitle.setText(str: "Events from your sessions will appear here.")
-        } else if !trimmedSearch.isEmpty {
+        } else if !filter.query.isEmpty {
             emptyStateTitle.setText(str: "No events match your search")
             emptyStateSubtitle.setText(str: "Try a different search term.")
         } else if hasSourceFilter || hasProcessFilter {
@@ -837,16 +819,16 @@ final class EventStreamPane {
         box.marginTop = 8
         box.marginBottom = 8
 
-        for filter in EventSourceFilter.allCases {
-            let check = CheckButton(label: filter.menuTitle)
-            check.active = enabledSources.contains(filter)
+        for source in EventSourceFilter.allCases {
+            let check = CheckButton(label: source.menuTitle)
+            check.active = filter.sources.contains(source)
             check.onToggled { [weak self] ref in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if ref.active {
-                        self.enabledSources.insert(filter)
+                        self.filter.sources.insert(source)
                     } else {
-                        self.enabledSources.remove(filter)
+                        self.filter.sources.remove(source)
                     }
                     self.updateSourceFilterButtonLabel()
                     self.rebuildFiltered()
@@ -861,14 +843,14 @@ final class EventStreamPane {
     }
 
     private func updateSourceFilterButtonLabel() {
-        if enabledSources.count == EventSourceFilter.allCases.count {
+        if filter.sources.count == EventSourceFilter.allCases.count {
             sourceFilterButton.label = "All Sources"
-        } else if enabledSources.isEmpty {
+        } else if filter.sources.isEmpty {
             sourceFilterButton.label = "No Sources"
-        } else if enabledSources.count == 1, let only = enabledSources.first {
+        } else if filter.sources.count == 1, let only = filter.sources.first {
             sourceFilterButton.label = only.menuTitle
         } else {
-            sourceFilterButton.label = "\(enabledSources.count) Sources"
+            sourceFilterButton.label = "\(filter.sources.count) Sources"
         }
     }
 
@@ -885,7 +867,7 @@ final class EventStreamPane {
         allButton.add(cssClass: "flat")
         allButton.onClicked { [weak self, popover] _ in
             MainActor.assumeIsolated {
-                self?.selectedProcessName = nil
+                self?.filter.process = nil
                 self?.processFilterButton.label = "All Processes"
                 self?.rebuildFiltered()
                 popover.popdown()
@@ -902,7 +884,7 @@ final class EventStreamPane {
             item.add(cssClass: "flat")
             item.onClicked { [weak self, popover] _ in
                 MainActor.assumeIsolated {
-                    self?.selectedProcessName = name
+                    self?.filter.process = name
                     self?.processFilterButton.label = name
                     self?.rebuildFiltered()
                     popover.popdown()
@@ -914,8 +896,8 @@ final class EventStreamPane {
         popover.set(child: box)
         processFilterButton.set(popover: popover)
 
-        if let sel = selectedProcessName, !names.contains(sel) {
-            selectedProcessName = nil
+        if let process = filter.process, !names.contains(process) {
+            filter.process = nil
             processFilterButton.label = "All Processes"
         }
     }
@@ -1727,11 +1709,11 @@ final class EventStreamPane {
     }
 
     private func clearFilters() {
-        enabledSources = Set(EventSourceFilter.allCases)
+        filter.sources = Set(EventSourceFilter.allCases)
         rebuildSourceFilterMenu()
-        selectedProcessName = nil
+        filter.process = nil
         processFilterButton.label = "All Processes"
-        if searchText.isEmpty {
+        if (searchEntry.text ?? "").isEmpty {
             rebuildFiltered()
         } else {
             searchEntry.text = ""
