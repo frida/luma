@@ -118,6 +118,24 @@ public final class ConversationLayout: ConversationObserver {
         return nil
     }
 
+    public func text(of id: ConversationEntryID) -> ConversationCardText? {
+        guard let lines = placed[id]?.lines, let entry = log.entry(id) else { return nil }
+        switch entry {
+        case .message(let message):
+            return ConversationCardText(
+                headline: message.headline, fields: Array(message.fields.prefix(lines.fields)),
+                moreFields: lines.hiddenFields > 0 ? "\(lines.hiddenFields) more \(lines.hiddenFields == 1 ? "field" : "fields")" : nil,
+                body: bodyText(of: message, lines: lines.body), cut: lines.isBodyCut ? cutText(of: message) : nil)
+        case .event(_, let event):
+            let paragraphs = event.summaryText.split(whereSeparator: \.isNewline)
+            let hidden = paragraphs.count - 1 - lines.body
+            return ConversationCardText(
+                headline: paragraphs.first.map(String.init) ?? "", fields: [], moreFields: nil,
+                body: paragraphs.dropFirst().prefix(lines.body).map(String.init),
+                cut: lines.isBodyCut ? "\(hidden) more \(hidden == 1 ? "line" : "lines")" : nil)
+        }
+    }
+
     public func partner(of id: ConversationEntryID) -> ConversationItem? {
         log.message(id)?.partner.flatMap(item)
     }
@@ -325,6 +343,33 @@ public final class ConversationLayout: ConversationObserver {
         }
     }
 
+    private func bodyText(of message: ProtocolMessage, lines: Int) -> [String] {
+        let bytes = message.body.bytes
+        switch message.body.encoding {
+        case .text:
+            return bytes.split(separator: 0x0a, maxSplits: lines, omittingEmptySubsequences: false).prefix(lines).map { line in
+                String(decoding: line.last == 0x0d ? line.dropLast() : line, as: UTF8.self)
+            }
+        case .binary:
+            let width = metrics.bytesPerHexLine
+            return (0..<lines).map { row in
+                let chunk = bytes[(row * width)..<min((row + 1) * width, bytes.count)]
+                let hex = chunk.map { String(format: "%02x", $0) }.joined(separator: " ")
+                let padding = String(repeating: " ", count: (width - chunk.count) * 3)
+                let ascii = String(chunk.map { (0x20...0x7e).contains($0) ? Character(UnicodeScalar($0)) : "." })
+                return "\(hex)\(padding)  \(ascii)"
+            }
+        }
+    }
+
+    private func cutText(of message: ProtocolMessage) -> String {
+        let length = message.body.length
+        if message.missingBytes > 0 {
+            return "\(message.missingBytes) of \(length) bytes missing"
+        }
+        return "\(length) \(length == 1 ? "byte" : "bytes") in all"
+    }
+
     private static func tone(of message: ProtocolMessage) -> ConversationTone {
         switch message.status {
         case .truncated, .incomplete:
@@ -478,6 +523,14 @@ public struct ConversationCardLines: Equatable, Sendable {
     public var total: Int {
         1 + fields + (hiddenFields > 0 ? 1 : 0) + body + (isBodyCut ? 1 : 0)
     }
+}
+
+public struct ConversationCardText: Sendable {
+    public let headline: String
+    public let fields: [HeaderField]
+    public let moreFields: String?
+    public let body: [String]
+    public let cut: String?
 }
 
 public enum ConversationTone: Sendable {
