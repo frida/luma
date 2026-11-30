@@ -949,8 +949,10 @@ private struct EventDetailEntry: View {
     @ViewBuilder
     private var trafficPayload: some View {
         if let details = event.trafficDetails {
-            JSInspectValueView(value: details, sessionID: event.sessionID ?? UUID(), engine: engine, selection: $selection)
-                .font(.system(.footnote, design: .monospaced))
+            trafficValue(details)
+        }
+        if let body = event.trafficBody {
+            trafficValue(body)
         }
         if let data = event.data, !data.isEmpty {
             if !event.placements.isEmpty || event.traffic?.continuation != nil {
@@ -961,6 +963,11 @@ private struct EventDetailEntry: View {
                 HexView(data: Data(data), bytesPerRow: fittingBytesPerRow(count: data.count))
             }
         }
+    }
+
+    private func trafficValue(_ value: JSInspectValue) -> some View {
+        JSInspectValueView(value: value, sessionID: event.sessionID ?? UUID(), engine: engine, selection: $selection)
+            .font(.system(.footnote, design: .monospaced))
     }
 
     private func fittingBytesPerRow(count: Int) -> Int {

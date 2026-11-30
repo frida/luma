@@ -380,10 +380,12 @@ public final class ConversationLayout: ConversationObserver {
         func has(_ text: String) -> Bool {
             text.range(of: query, options: .caseInsensitive) != nil
         }
-        if has(message.headline) || has(stream.label) || message.fields.contains(where: { has($0.name) || has($0.value) }) {
+        if has(message.headline) || has(stream.label) || message.fields.contains(where: { has($0.name) || has($0.value) })
+            || message.decodedBody.contains(where: has)
+        {
             return true
         }
-        return message.body.encoding == .text && has(String(decoding: message.body.bytes.prefix(1 << 16), as: UTF8.self))
+        return message.body.encoding != .binary && has(String(decoding: message.body.bytes.prefix(1 << 16), as: UTF8.self))
     }
 
     private func measure(_ entry: ConversationEntry) -> Placement {
@@ -410,10 +412,14 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func bodyLines(of message: ProtocolMessage) -> (shown: Int, isCut: Bool) {
+        if !message.decodedBody.isEmpty {
+            let count = message.decodedBody.count
+            return (min(count, metrics.maxBodyLines), count > metrics.maxBodyLines)
+        }
         let bytes = shownBytes(of: message.body)
         guard !bytes.isEmpty else { return (0, false) }
         switch message.body.encoding {
-        case .text:
+        case .text, .value:
             var lines = 1
             for byte in bytes where byte == 0x0a {
                 lines += 1
@@ -429,9 +435,12 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func bodyText(of message: ProtocolMessage, lines: Int) -> [String] {
+        if !message.decodedBody.isEmpty {
+            return Array(message.decodedBody.prefix(lines))
+        }
         let bytes = shownBytes(of: message.body)
         switch message.body.encoding {
-        case .text:
+        case .text, .value:
             return bytes.split(separator: 0x0a, maxSplits: lines, omittingEmptySubsequences: false).prefix(lines).map { line in
                 String(decoding: line.last == 0x0d ? line.dropLast() : line, as: UTF8.self)
             }
@@ -449,12 +458,19 @@ public final class ConversationLayout: ConversationObserver {
 
     private func shownBytes(of body: ProtocolMessage.Body) -> ArraySlice<UInt8> {
         switch body.encoding {
-        case .text: return body.bytes.withoutTrailing { $0 < 0x80 && Character(Unicode.Scalar($0)).isWhitespace }
+        case .text, .value: return body.bytes.withoutTrailing { $0 < 0x80 && Character(Unicode.Scalar($0)).isWhitespace }
         case .binary: return body.bytes[...]
         }
     }
 
     private func cutText(of message: ProtocolMessage) -> String {
+        if !message.decodedBody.isEmpty {
+            return "\(message.decodedBody.count) decoded fields in all"
+        }
+        if message.body.encoding == .value {
+            let lines = message.body.bytes.count { $0 == 0x0a } + 1
+            return "\(lines) lines in all"
+        }
         let length = message.body.length
         if message.missingBytes > 0 {
             return "\(message.missingBytes) of \(length) bytes missing"

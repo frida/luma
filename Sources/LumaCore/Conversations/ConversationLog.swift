@@ -9,12 +9,15 @@ public final class ConversationLog {
     private var orderStart = 0
     private var lingering: [ConversationEntryID] = []
     private var dissections: [UUID: StreamDissection] = [:]
+    private var awaitingReplies: [UUID: [Int: ProtocolMessage.ID]] = [:]
+    private var carriedBytes: [RuntimeEvent.ID: ProtocolMessage.ID] = [:]
     private var nextID = 1
     private var nextStreamOrder = 0
     private var change = ConversationChange()
     private var observers: [WeakObserver] = []
     private(set) var current: RuntimeEvent!
     private var currentDissection: StreamDissection!
+    var onBodyPlaced: (@MainActor (ProtocolMessage.ID, RuntimeEvent) -> Void)?
 
     public init() {}
 
@@ -57,6 +60,20 @@ public final class ConversationLog {
         publish()
     }
 
+    func placementsChanged(in event: RuntimeEvent) {
+        guard let id = carriedBytes[event.id] else { return }
+        if event.placements.placed(at: nil).isEmpty {
+            show(decoded: [], asBodyOf: id)
+        } else {
+            onBodyPlaced?(id, event)
+        }
+    }
+
+    func show(decoded lines: [String], asBodyOf id: ProtocolMessage.ID) {
+        revise(id) { $0.decodedBody = lines }
+        publish()
+    }
+
     func reset() {
         streams.removeAll()
         messages.removeAll()
@@ -65,6 +82,8 @@ public final class ConversationLog {
         orderStart = 0
         lingering.removeAll()
         dissections.removeAll()
+        awaitingReplies.removeAll()
+        carriedBytes.removeAll()
         nextStreamOrder = 0
         change = ConversationChange()
         change.isReset = true
@@ -89,16 +108,18 @@ public final class ConversationLog {
             addEvent(event)
         case .sent, .received:
             note(stream: traffic, of: event)
-            currentDissection = dissections[traffic.streamID] ?? openDissection(for: traffic)
-            currentDissection.take(event, traffic: traffic, log: self)
-            learnProtocol(of: currentDissection)
-            currentDissection = nil
+            if let carried = traffic.message {
+                addCarried(carried, of: event, traffic: traffic)
+            } else {
+                dissect(event, traffic: traffic)
+            }
         case .closed:
             if let dissection = dissections.removeValue(forKey: traffic.streamID) {
                 currentDissection = dissection
                 dissection.end(log: self)
                 currentDissection = nil
             }
+            awaitingReplies[traffic.streamID] = nil
             note(stream: traffic, of: event)
             streams[traffic.streamID]?.isOpen = false
             change.streams.insert(traffic.streamID)
@@ -111,8 +132,38 @@ public final class ConversationLog {
         guard streams[traffic.streamID] == nil else { return }
         streams[traffic.streamID] = ConversationStream(
             id: traffic.streamID, label: traffic.label, source: event.source, sessionID: event.sessionID, order: nextStreamOrder,
-            opened: event.timestamp, streamProtocol: traffic.streamProtocol, local: traffic.local, remote: traffic.remote)
+            opened: event.timestamp, streamProtocol: traffic.streamProtocol, messageProtocol: traffic.messageProtocol, local: traffic.local,
+            remote: traffic.remote)
         nextStreamOrder += 1
+    }
+
+    private func dissect(_ event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
+        currentDissection = dissections[traffic.streamID] ?? openDissection(for: traffic)
+        currentDissection.take(event, traffic: traffic, log: self)
+        learnProtocol(of: currentDissection)
+        currentDissection = nil
+    }
+
+    private func addCarried(_ carried: RuntimeEvent.Traffic.Message, of event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
+        var message = ProtocolMessage(
+            id: allocateID(), streamID: traffic.streamID, direction: traffic.kind == .sent ? .sent : .received, channel: traffic.channel,
+            streamProtocol: nil, kind: carried.kind, start: event.timestamp, headline: carried.headline)
+        message.fields = carried.fields
+        message.sources = [source(of: 0..<(event.data?.count ?? 0))]
+        message.carryBody(carried.body, bytes: event.data ?? [])
+        message.finish()
+        insert(message)
+        if let replyTo = carried.replyTo, let request = awaitingReplies[traffic.streamID]?.removeValue(forKey: replyTo) {
+            pair(request, with: message.id)
+        }
+        if carried.kind == .request {
+            awaitingReplies[traffic.streamID, default: [:]][carried.number] = message.id
+        }
+        guard carried.body == .bytes else { return }
+        carriedBytes[event.id] = message.id
+        if !event.placements.placed(at: nil).isEmpty {
+            onBodyPlaced?(message.id, event)
+        }
     }
 
     private func openDissection(for traffic: RuntimeEvent.Traffic) -> StreamDissection {
@@ -140,15 +191,18 @@ public final class ConversationLog {
         _ kind: ProtocolMessage.Kind, headline: String, in lane: LaneKey, protocol streamProtocol: StreamProtocol?,
         provenance: Provenance
     ) -> ProtocolMessage.ID {
-        let id = allocateID()
         var message = ProtocolMessage(
-            id: id, streamID: currentDissection.streamID, direction: lane.direction, channel: lane.channel,
+            id: allocateID(), streamID: currentDissection.streamID, direction: lane.direction, channel: lane.channel,
             streamProtocol: streamProtocol, kind: kind, start: provenance.start ?? current.timestamp, headline: headline)
         message.sources = provenance.sources
-        messages[id] = message
+        insert(message)
+        return message.id
+    }
+
+    private func insert(_ message: ProtocolMessage) {
+        messages[message.id] = message
         streams[message.streamID]?.entryCount += 1
-        change.add(id)
-        return id
+        change.add(message.id)
     }
 
     func beginMessage(
@@ -222,6 +276,9 @@ public final class ConversationLog {
                 return
             }
             messages[id] = nil
+            for source in message.sources {
+                carriedBytes[source.eventID] = nil
+            }
             forget(entryOf: message.streamID)
         } else if let event = events.removeValue(forKey: id), let streamID = event.traffic?.streamID {
             forget(entryOf: streamID)
@@ -292,13 +349,14 @@ public struct ConversationStream: Identifiable, Sendable {
     public let order: Int
     public let opened: Date
     public internal(set) var streamProtocol: StreamProtocol?
+    public let messageProtocol: String?
     public let local: StreamEndpoint?
     public let remote: StreamEndpoint?
     public internal(set) var isOpen = true
     var entryCount = 0
 
     public var caption: String? {
-        let parts = [streamProtocol?.displayName, route].compactMap { $0 }
+        let parts = [messageProtocol ?? streamProtocol?.displayName, route].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00b7} ")
     }
 

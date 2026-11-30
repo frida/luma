@@ -13,6 +13,7 @@ public struct ProtocolMessage: Identifiable, Sendable {
     public internal(set) var headline: String
     public internal(set) var fields: [HeaderField] = []
     public internal(set) var body = Body()
+    public internal(set) var decodedBody: [String] = []
     public internal(set) var sources: [Source] = []
     public internal(set) var partner: ID?
     public internal(set) var status = Status.arriving
@@ -33,7 +34,7 @@ public struct ProtocolMessage: Identifiable, Sendable {
         self.headline = headline
     }
 
-    public enum Kind: Sendable {
+    public enum Kind: String, Sendable {
         case request
         case response
         case notification
@@ -67,6 +68,7 @@ public struct ProtocolMessage: Identifiable, Sendable {
     public enum BodyEncoding: Sendable {
         case text
         case binary
+        case value
     }
 
     public struct Source: Hashable, Sendable {
@@ -104,6 +106,22 @@ public struct ProtocolMessage: Identifiable, Sendable {
         body.length += bytes.count
         let room = Body.keptBytes - body.bytes.count
         body.bytes += bytes.prefix(room)
+    }
+
+    mutating func carryBody(_ carried: RuntimeEvent.Traffic.Message.Body, bytes: [UInt8]) {
+        switch carried {
+        case .empty:
+            break
+        case .bytes:
+            appendBody(bytes[...])
+            settleBodyEncoding()
+        case .value(.string(let text)):
+            appendBody(Array(text.utf8)[...])
+            settleBodyEncoding()
+        case .value(let value):
+            appendBody(Array(value.prettyDescription().utf8)[...])
+            body.encoding = .value
+        }
     }
 
     mutating func loseBody(_ count: Int) {

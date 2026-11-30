@@ -209,16 +209,56 @@ public enum CustomInstrumentTypings {
         declare interface CustomInstrumentStreamOptions {
             label: string;
             details?: unknown;
-            protocol?: CustomInstrumentStreamProtocol;
+            protocol?: CustomInstrumentStreamProtocol | CustomInstrumentMessageProtocol;
             local?: SocketEndpointAddress | null;
             remote?: SocketEndpointAddress | null;
+        }
+
+        declare interface CustomInstrumentMessageProtocol {
+            name: string;
         }
 
         declare interface CustomInstrumentStream {
             sent(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
             received(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
+            sentMessage(message: CustomInstrumentStreamMessage): CustomInstrumentStreamMessageId;
+            receivedMessage(message: CustomInstrumentStreamMessage): CustomInstrumentStreamMessageId;
             close(): void;
         }
+
+        declare type CustomInstrumentStreamMessageId = number;
+
+        declare type CustomInstrumentStreamMessage =
+            | CustomInstrumentStreamRequest
+            | CustomInstrumentStreamResponse
+            | CustomInstrumentStreamNotification;
+
+        declare interface CustomInstrumentStreamRequest extends CustomInstrumentStreamMessageContent {
+            kind: "request";
+        }
+
+        declare interface CustomInstrumentStreamResponse extends CustomInstrumentStreamMessageContent {
+            kind: "response";
+            replyTo?: CustomInstrumentStreamMessageId;
+        }
+
+        declare interface CustomInstrumentStreamNotification extends CustomInstrumentStreamMessageContent {
+            kind: "notification";
+        }
+
+        declare interface CustomInstrumentStreamMessageContent {
+            headline: string;
+            fields?: CustomInstrumentStreamMessageField[];
+            body?: CustomInstrumentStreamMessageBody;
+            channel?: number;
+            details?: unknown;
+        }
+
+        declare type CustomInstrumentStreamMessageField = [name: string, value: string];
+
+        declare type CustomInstrumentStreamMessageBody =
+            | { bytes: ArrayBuffer | ArrayBufferView, placements?: CustomInstrumentPlacement[] }
+            | { value: unknown };
 
         declare interface CustomInstrumentStreamTransfer {
             details?: unknown;

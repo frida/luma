@@ -1537,7 +1537,10 @@ final class EventStreamPane {
 
     private func appendTrafficBody(of event: RuntimeEvent, to cell: BoxRef, of item: ListItemRef) {
         if let details = event.trafficDetails {
-            cell.append(child: makeExpandablePayload(for: event) ?? makeTextPayload(details.summaryText))
+            cell.append(child: makeExpandableValue(details, of: event) ?? makeTextPayload(details.summaryText))
+        }
+        if let body = event.trafficBody {
+            cell.append(child: makeExpandableValue(body, of: event) ?? makeTextPayload(body.summaryText))
         }
         if event.placements.isEmpty, event.traffic?.continuation == nil, let text = event.trafficText {
             cell.append(child: makeTextPayload(text))
@@ -1738,11 +1741,12 @@ final class EventStreamPane {
     }
 
     private func makeExpandablePayload(for event: RuntimeEvent) -> Widget? {
-        guard case .jsValue(let value) = event.payload,
-            let engine,
-            let sessionID = event.sessionID,
-            isStructured(value)
-        else { return nil }
+        guard case .jsValue(let value) = event.payload else { return nil }
+        return makeExpandableValue(value, of: event)
+    }
+
+    private func makeExpandableValue(_ value: JSInspectValue, of event: RuntimeEvent) -> Widget? {
+        guard let engine, let sessionID = event.sessionID, isStructured(value) else { return nil }
 
         let wrapper = JSInspectValueWidget.make(value: value, engine: engine, sessionID: sessionID, stored: .event(event.id))
         builtOwners.append(wrapper)

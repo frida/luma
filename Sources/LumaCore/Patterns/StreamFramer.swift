@@ -13,7 +13,7 @@ final class StreamFramer {
     }
 
     func frame(_ event: RuntimeEvent) async -> RuntimeEvent {
-        guard let traffic = event.traffic else { return event }
+        guard let traffic = event.traffic, traffic.message == nil else { return event }
         switch traffic.kind {
         case .sent, .received:
             return await frame(event, carrying: traffic)

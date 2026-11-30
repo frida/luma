@@ -305,6 +305,10 @@ public final class Engine {
             }
         }
 
+        eventLog.conversations.onBodyPlaced = { [weak self] id, event in
+            self?.decodeCarriedBody(of: id, in: event)
+        }
+
         eventLogTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for await event in self._events.makeStream() {

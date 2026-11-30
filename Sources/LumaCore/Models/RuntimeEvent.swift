@@ -27,7 +27,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
         case released
     }
 
-    public struct Traffic: Hashable, Sendable {
+    public struct Traffic: Equatable, Sendable {
         public let streamID: UUID
         public let label: String
         public let kind: Kind
@@ -36,6 +36,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
         public let channel: Int?
         public let framing: Framing?
         public let streamProtocol: StreamProtocol?
+        public let messageProtocol: String?
+        public let message: Message?
         public let start: LaneStart?
         public let local: StreamEndpoint?
         public let remote: StreamEndpoint?
@@ -85,6 +87,40 @@ public struct RuntimeEvent: Identifiable, Sendable {
             case missed
         }
 
+        public struct Message: Equatable, Sendable {
+            public let number: Int
+            public let kind: ProtocolMessage.Kind
+            public let headline: String
+            public let fields: [HeaderField]
+            public let replyTo: Int?
+            public let body: Body
+
+            public enum Body: Equatable, Sendable {
+                case empty
+                case bytes
+                case value(JSInspectValue)
+            }
+
+            public init(number: Int, kind: ProtocolMessage.Kind, headline: String, fields: [HeaderField], replyTo: Int?, body: Body) {
+                self.number = number
+                self.kind = kind
+                self.headline = headline
+                self.fields = fields
+                self.replyTo = replyTo
+                self.body = body
+            }
+
+            init?(json: [String: Any], body: Body) {
+                guard let number = json["number"] as? Int,
+                    let kind = (json["kind"] as? String).flatMap(ProtocolMessage.Kind.init(rawValue:)),
+                    let headline = json["headline"] as? String, let fields = json["fields"] as? [[String]]
+                else { return nil }
+                self.init(
+                    number: number, kind: kind, headline: headline, fields: fields.map { HeaderField(name: $0[0], value: $0[1]) },
+                    replyTo: json["reply_to"] as? Int, body: body)
+            }
+        }
+
         public struct Continuation: Hashable, Sendable {
             public let frameStart: Int
             public let length: Int
@@ -102,8 +138,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
 
         public init(
             streamID: UUID, label: String, kind: Kind, position: Int = 0, length: Int = 0, channel: Int? = nil,
-            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, start: LaneStart? = nil, local: StreamEndpoint? = nil,
-            remote: StreamEndpoint? = nil, continuation: Continuation? = nil
+            framing: Framing? = nil, streamProtocol: StreamProtocol? = nil, messageProtocol: String? = nil, message: Message? = nil,
+            start: LaneStart? = nil, local: StreamEndpoint? = nil, remote: StreamEndpoint? = nil, continuation: Continuation? = nil
         ) {
             self.streamID = streamID
             self.label = label
@@ -113,6 +149,8 @@ public struct RuntimeEvent: Identifiable, Sendable {
             self.channel = channel
             self.framing = framing
             self.streamProtocol = streamProtocol
+            self.messageProtocol = messageProtocol
+            self.message = message
             self.start = start
             self.local = local
             self.remote = remote
@@ -414,6 +452,12 @@ public struct RuntimeEvent: Identifiable, Sendable {
         if let streamProtocol = traffic.streamProtocol {
             obj["protocol"] = streamProtocol.rawValue
         }
+        if let messageProtocol = traffic.messageProtocol {
+            obj["message_protocol"] = messageProtocol
+        }
+        if let message = traffic.message {
+            obj["message"] = encodeMessage(message)
+        }
         if let start = traffic.start {
             obj["start"] = start.rawValue
         }
@@ -440,8 +484,46 @@ public struct RuntimeEvent: Identifiable, Sendable {
         return Traffic(
             streamID: streamID, label: label, kind: kind, position: position, length: length, channel: obj["channel"] as? Int,
             framing: Traffic.Framing(json: obj["framing"]), streamProtocol: (obj["protocol"] as? String).flatMap(StreamProtocol.init),
+            messageProtocol: obj["message_protocol"] as? String, message: decodeMessage(obj["message"]),
             start: (obj["start"] as? String).flatMap(Traffic.LaneStart.init), local: StreamEndpoint(json: obj["local"]),
             remote: StreamEndpoint(json: obj["remote"]), continuation: decodeContinuation(obj["continuation"]))
+    }
+
+    private static func encodeMessage(_ message: Traffic.Message) -> [String: Any] {
+        var obj: [String: Any] = [
+            "number": message.number, "kind": message.kind.rawValue, "headline": message.headline,
+            "fields": message.fields.map { [$0.name, $0.value] },
+        ]
+        if let replyTo = message.replyTo {
+            obj["reply_to"] = replyTo
+        }
+        switch message.body {
+        case .empty:
+            break
+        case .bytes:
+            obj["body"] = ["kind": "bytes"]
+        case .value(let value):
+            if let data = try? payloadEncoder.encode(value), let body = try? JSONSerialization.jsonObject(with: data) {
+                obj["body"] = ["kind": "value", "value": body]
+            }
+        }
+        return obj
+    }
+
+    private static func decodeMessage(_ raw: Any?) -> Traffic.Message? {
+        guard let obj = raw as? [String: Any] else { return nil }
+        return Traffic.Message(json: obj, body: decodeMessageBody(obj["body"]))
+    }
+
+    private static func decodeMessageBody(_ raw: Any?) -> Traffic.Message.Body {
+        guard let obj = raw as? [String: Any] else { return .empty }
+        if obj["kind"] as? String == "bytes" {
+            return .bytes
+        }
+        guard let value = obj["value"], let data = try? JSONSerialization.data(withJSONObject: value),
+            let decoded = try? payloadDecoder.decode(JSInspectValue.self, from: data)
+        else { return .empty }
+        return .value(decoded)
     }
 
     private static func decodeContinuation(_ raw: Any?) -> Traffic.Continuation? {

@@ -474,7 +474,8 @@ public final class ProcessNode: Identifiable {
                 let opened = RuntimeEvent.Traffic(
                     streamID: UUID(), label: label, kind: .opened,
                     streamProtocol: (dict["protocol"] as? String).flatMap(StreamProtocol.init(rawValue:)),
-                    local: StreamEndpoint(json: dict["local"]), remote: StreamEndpoint(json: dict["remote"]))
+                    messageProtocol: dict["message_protocol"] as? String, local: StreamEndpoint(json: dict["local"]),
+                    remote: StreamEndpoint(json: dict["remote"]))
                 openStreams[found.stream] = opened
                 yieldTraffic(opened, of: found.instrument, details: details, data: nil, placements: [])
                 return true
@@ -495,6 +496,23 @@ public final class ProcessNode: Identifiable {
                     start: (dict["start"] as? String).flatMap(RuntimeEvent.Traffic.LaneStart.init(rawValue:)))
                 yieldTraffic(
                     transfer, of: found.instrument, details: details, data: Array(bytes.suffix(size)),
+                    placements: placements.compactMap(PatternPlacement.init(streamJSON:)))
+                return true
+
+            case "instrument-stream-message":
+                guard let found = agentStream(in: dict), let opened = openStreams[found.stream],
+                    let kind = (dict["direction"] as? String).flatMap(RuntimeEvent.Traffic.Kind.init(rawValue:)),
+                    let size = dict["size"] as? Int, let tree = dict["details"], let bytes = data, size <= bytes.count,
+                    let details = try? JSInspectValue.decodePacked(tree: tree, blobBytes: Array(bytes.dropLast(size))),
+                    let message = decodeStreamMessage(dict, body: Array(bytes.suffix(size))),
+                    let placements = dict["placements"] as? [[String: Any]]
+                else { return false }
+                let bodyBytes = message.body == .bytes ? Array(bytes.suffix(size)) : nil
+                let carried = RuntimeEvent.Traffic(
+                    streamID: opened.streamID, label: opened.label, kind: kind, length: bodyBytes?.count ?? 0,
+                    channel: dict["channel"] as? Int, message: message)
+                yieldTraffic(
+                    carried, of: found.instrument, details: details, data: bodyBytes,
                     placements: placements.compactMap(PatternPlacement.init(streamJSON:)))
                 return true
 
@@ -930,6 +948,20 @@ public final class ProcessNode: Identifiable {
             traffic: traffic,
             placements: placements
         ))
+    }
+
+    private func decodeStreamMessage(_ dict: [String: Any], body: [UInt8]) -> RuntimeEvent.Traffic.Message? {
+        let decodedBody: RuntimeEvent.Traffic.Message.Body
+        switch dict["body"] as? String {
+        case "bytes":
+            decodedBody = .bytes
+        case "value":
+            guard let tree = dict["value"], let value = try? JSInspectValue.decodePacked(tree: tree, blobBytes: body) else { return nil }
+            decodedBody = .value(value)
+        default:
+            decodedBody = .empty
+        }
+        return RuntimeEvent.Traffic.Message(json: dict, body: decodedBody)
     }
 
     private func decodeWidgetContext(_ dict: [String: Any]) -> (instanceID: UUID, widget: String)? {

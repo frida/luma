@@ -74,7 +74,8 @@ extension Engine {
 
     private func caption(of event: RuntimeEvent, time: String, size: Int?) -> String {
         let parts = [
-            time, size.map { sizeText($0, outOf: event.traffic?.length ?? $0) }, event.trafficDetails.map { singleLine($0.summaryText) },
+            time, event.traffic?.message.map { singleLine($0.headline) }, size.map { sizeText($0, outOf: event.traffic?.length ?? $0) },
+            event.trafficDetails.map { singleLine($0.summaryText) },
         ]
         return parts.compactMap { $0 }.joined(separator: "  ")
     }
@@ -222,7 +223,7 @@ extension RuntimeEvent {
             let headline = "\(traffic.label) \(traffic.kind.rawValue)"
             return trafficDetails.map { "\(headline) — \($0.summaryText)" } ?? headline
         case .sent, .received:
-            return "\(traffic.label) — \(trafficPreview)"
+            return "\(traffic.label) — \(traffic.message?.headline ?? trafficPreview)"
         }
     }
 
@@ -239,6 +240,11 @@ extension RuntimeEvent {
     public var trafficDetails: JSInspectValue? {
         guard traffic != nil, case .jsValue(let details) = payload, details != .undefined else { return nil }
         return details
+    }
+
+    public var trafficBody: JSInspectValue? {
+        guard case .value(let value) = traffic?.message?.body else { return nil }
+        return value
     }
 
     public var trafficText: String? {

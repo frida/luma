@@ -54,19 +54,63 @@ export interface ChildRef {
 export interface StreamOptions {
     label: string;
     details?: unknown;
-    protocol?: StreamProtocol;
+    protocol?: StreamProtocol | MessageProtocol;
     local?: SocketEndpointAddress | null;
     remote?: SocketEndpointAddress | null;
 }
 
 export type StreamProtocol = "http/1.1" | "h2" | "h3" | "websocket";
 
+export interface MessageProtocol {
+    name: string;
+}
+
 export type StreamLaneStart = "missed";
 
 export interface StreamHandle {
     sent(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
     received(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
+    sentMessage(message: StreamMessage): StreamMessageId;
+    receivedMessage(message: StreamMessage): StreamMessageId;
     close(): void;
+}
+
+export type StreamMessageId = number;
+
+export type StreamMessage = StreamRequest | StreamResponse | StreamNotification;
+
+export interface StreamRequest extends StreamMessageContent {
+    kind: "request";
+}
+
+export interface StreamResponse extends StreamMessageContent {
+    kind: "response";
+    replyTo?: StreamMessageId;
+}
+
+export interface StreamNotification extends StreamMessageContent {
+    kind: "notification";
+}
+
+export interface StreamMessageContent {
+    headline: string;
+    fields?: StreamMessageField[];
+    body?: StreamMessageBody;
+    channel?: number;
+    details?: unknown;
+}
+
+export type StreamMessageField = [name: string, value: string];
+
+export type StreamMessageBody = StreamMessageBytes | StreamMessageValue;
+
+export interface StreamMessageBytes {
+    bytes: ArrayBuffer | ArrayBufferView;
+    placements?: StreamPlacement[];
+}
+
+export interface StreamMessageValue {
+    value: unknown;
 }
 
 export interface StreamTransferOptions {
@@ -885,7 +929,7 @@ function postChild(post: Post, child: ChildRef, row: ChildRow): void {
 function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post: Post): (options: StreamOptions) => StreamHandle {
     let lastStream = 0;
     return ({ label, details, protocol, local, remote }) => {
-        checkStreamProtocol(label, protocol);
+        const [streamProtocol, messageProtocol] = splitStreamProtocol(label, protocol);
         checkStreamEndpoint(label, "local", local);
         checkStreamEndpoint(label, "remote", remote);
         const stream = ++lastStream;
@@ -917,12 +961,6 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
             const placed = placements.map(placement => placedPattern(placement, patterns));
             const framed = (framing === undefined || framing === null) ? framing : placedPattern(framing, patterns);
             const [tree, blob] = encodeValue(details);
-            const detailsSize = blob?.byteLength ?? 0;
-            const data = new Uint8Array(detailsSize + packet.byteLength);
-            if (blob !== null) {
-                data.set(new Uint8Array(blob));
-            }
-            data.set(packet, detailsSize);
             post("instrument-stream-data", {
                 stream,
                 direction,
@@ -935,15 +973,50 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
                 framing: framed,
                 protocol,
                 start,
-            }, data);
+            }, concatenated(blob, packet));
+        };
+        let lastMessage = 0;
+        const carry = (direction: "sent" | "received") => (message: StreamMessage): StreamMessageId => {
+            checkOpen();
+            checkStreamMessage(label, message, lastMessage);
+            const number = ++lastMessage;
+            const { kind, headline, fields = [], body, channel, details } = message;
+            const [detailsTree, detailsBlob] = encodeValue(details);
+            const [bodyKind, valueTree, bodyPart, placements] = packedMessageBody(body, patterns);
+            post("instrument-stream-message", {
+                stream,
+                direction,
+                channel,
+                number,
+                kind,
+                headline,
+                fields,
+                reply_to: (kind === "response") ? message.replyTo : undefined,
+                details: detailsTree,
+                body: bodyKind,
+                value: valueTree,
+                placements,
+                size: bodyPart.byteLength,
+            }, concatenated(detailsBlob, bodyPart));
+            return number;
         };
         const [tree, blob] = encodeValue(details);
-        post("instrument-stream-open", { stream, label, details: tree, protocol, local, remote }, blob);
+        post("instrument-stream-open", {
+            stream,
+            label,
+            details: tree,
+            protocol: streamProtocol,
+            message_protocol: messageProtocol,
+            local,
+            remote,
+        }, blob);
         const instanceStreams = openInstrumentStreams.get(instanceId) ?? new Set();
         openInstrumentStreams.set(instanceId, instanceStreams);
         const handle: StreamHandle = {
             sent: transfer("sent"),
             received: transfer("received"),
+            sentMessage: carry("sent"),
+            receivedMessage: carry("received"),
             close() {
                 checkOpen();
                 isOpen = false;
@@ -954,6 +1027,32 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
         instanceStreams.add(handle);
         return handle;
     };
+}
+
+function splitStreamProtocol(
+    label: string,
+    protocol: StreamProtocol | MessageProtocol | undefined
+): [StreamProtocol | undefined, string | undefined] {
+    if (typeof protocol === "object" && protocol !== null) {
+        checkMessageProtocol(label, protocol);
+        return [undefined, protocol.name];
+    }
+    checkStreamProtocol(label, protocol);
+    return [protocol, undefined];
+}
+
+const messageLimits = {
+    protocolLength: 32,
+    headlineLength: 200,
+    fieldsPerMessage: 64,
+    fieldNameLength: 128,
+    fieldValueLength: 1024,
+};
+
+function checkMessageProtocol(label: string, { name }: MessageProtocol): void {
+    if (typeof name !== "string" || name.length === 0 || name.length > messageLimits.protocolLength) {
+        throw new TypeError(`stream ${JSON.stringify(label)}: a message protocol's name has to be 1 to ${messageLimits.protocolLength} characters`);
+    }
 }
 
 const streamProtocols: StreamProtocol[] = ["http/1.1", "h2", "h3", "websocket"];
@@ -981,6 +1080,76 @@ function checkStreamLaneStart(label: string, start: StreamLaneStart | undefined)
     if (start !== undefined && !streamLaneStarts.includes(start)) {
         throw new TypeError(`stream ${JSON.stringify(label)}: ${JSON.stringify(start)} is not a lane start; use one of ${streamLaneStarts.join(", ")}`);
     }
+}
+
+const messageKinds = ["request", "response", "notification"];
+
+function checkStreamMessage(label: string, message: StreamMessage, lastMessage: StreamMessageId): void {
+    const { kind, headline, fields = [], body, channel } = message;
+    const prefix = `stream ${JSON.stringify(label)}`;
+    if (!messageKinds.includes(kind)) {
+        throw new TypeError(`${prefix}: ${JSON.stringify(kind)} is not a message kind; use one of ${messageKinds.join(", ")}`);
+    }
+    if (typeof headline !== "string" || headline.length === 0 || headline.length > messageLimits.headlineLength) {
+        throw new TypeError(`${prefix}: a message's headline has to be 1 to ${messageLimits.headlineLength} characters`);
+    }
+    if (!Array.isArray(fields) || fields.length > messageLimits.fieldsPerMessage) {
+        throw new TypeError(`${prefix}: a message's fields are an array of at most ${messageLimits.fieldsPerMessage} [name, value] pairs`);
+    }
+    for (const field of fields) {
+        checkMessageField(prefix, field);
+    }
+    if (body !== undefined && ("bytes" in body) === ("value" in body)) {
+        throw new TypeError(`${prefix}: a message's body is { bytes } or { value }`);
+    }
+    if (channel !== undefined && !(Number.isSafeInteger(channel) && channel >= 0)) {
+        throw new TypeError(`${prefix}: a channel is a non-negative integer, not ${JSON.stringify(channel)}`);
+    }
+    const { replyTo } = message as Partial<StreamResponse>;
+    if (replyTo === undefined) {
+        return;
+    }
+    if (kind !== "response") {
+        throw new TypeError(`${prefix}: only a response replies to a message`);
+    }
+    if (!(Number.isSafeInteger(replyTo) && replyTo >= 1 && replyTo <= lastMessage)) {
+        throw new TypeError(`${prefix}: ${JSON.stringify(replyTo)} is not a message this stream carried`);
+    }
+}
+
+function checkMessageField(prefix: string, field: StreamMessageField): void {
+    if (!Array.isArray(field) || field.length !== 2 || typeof field[0] !== "string" || typeof field[1] !== "string") {
+        throw new TypeError(`${prefix}: a message field is a [name, value] pair of strings, not ${JSON.stringify(field)}`);
+    }
+    const [name, value] = field;
+    if (name.length === 0 || name.length > messageLimits.fieldNameLength || value.length > messageLimits.fieldValueLength) {
+        throw new TypeError(`${prefix}: a field's name has 1 to ${messageLimits.fieldNameLength} characters and its value at most ${messageLimits.fieldValueLength}`);
+    }
+}
+
+function packedMessageBody(
+    body: StreamMessageBody | undefined,
+    patterns: InstrumentPatterns
+): ["bytes" | "value" | undefined, unknown, Uint8Array, object[]] {
+    if (body === undefined) {
+        return [undefined, undefined, new Uint8Array(0), []];
+    }
+    if ("bytes" in body) {
+        const placements = (body.placements ?? []).map(placement => placedPattern(placement, patterns));
+        return ["bytes", undefined, bytesOf(body.bytes), placements];
+    }
+    const [tree, blob] = encodeValue(body.value);
+    return ["value", tree, new Uint8Array(blob ?? new ArrayBuffer(0)), []];
+}
+
+function concatenated(blob: ArrayBuffer | null, part: Uint8Array): Uint8Array {
+    const head = blob?.byteLength ?? 0;
+    const data = new Uint8Array(head + part.byteLength);
+    if (blob !== null) {
+        data.set(new Uint8Array(blob));
+    }
+    data.set(part, head);
+    return data;
 }
 
 function placedPattern({ pattern, type, offset }: StreamPlacement, patterns: InstrumentPatterns): object {
@@ -1250,7 +1419,7 @@ function admitted(instanceId: string, message: Message): boolean {
         budget.events = 0;
         budget.widgetUpdates = 0;
     }
-    if (message.type === "instrument-event" || message.type === "instrument-stream-data") {
+    if (message.type === "instrument-event" || message.type === "instrument-stream-data" || message.type === "instrument-stream-message") {
         if (budget.events >= sourceBudget.eventsPerSecond) {
             budget.droppedEvents++;
             return false;

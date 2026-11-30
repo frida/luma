@@ -59,9 +59,15 @@ extension Engine {
     ) -> String {
         let data = Data(event.data ?? [])
         let content = data.isEmpty ? nil : event.trafficText ?? (bytesPresentation == .hexDump ? hexDump(data) : hexPreview(data))
-        return ["\(traffic.kind.marker) \(traffic.label)", event.trafficDetails?.prettyDescription(bytes: bytesPresentation), content]
-            .compactMap { $0 }
-            .joined(separator: "\n")
+        let message = traffic.message.map { message in
+            (["\(message.kind.rawValue) \(message.headline)"] + message.fields.map { "\($0.name): \($0.value)" }).joined(separator: "\n")
+        }
+        return [
+            "\(traffic.kind.marker) \(traffic.label)", message, event.trafficDetails?.prettyDescription(bytes: bytesPresentation),
+            event.trafficBody?.prettyDescription(bytes: bytesPresentation), content,
+        ]
+        .compactMap { $0 }
+        .joined(separator: "\n")
     }
 
     private func transcriptText(ofArguments arguments: [JSInspectValue], bytes bytesPresentation: JSInspectValue.BytesPresentation) -> String {

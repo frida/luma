@@ -136,6 +136,7 @@ public final class EventLog {
         revised.index = events[index].index
         revised.revision = events[index].revision &+ 1
         events[index] = revised
+        conversations.placementsChanged(in: revised)
         lastUpdated = revised
         updateVersion &+= 1
         pendingPersist.append(revised)
@@ -289,7 +290,7 @@ private struct TransferIndex {
 
 extension RuntimeEvent.Traffic {
     fileprivate var carriesBytes: Bool {
-        kind == .sent || kind == .received
+        (kind == .sent || kind == .received) && message == nil
     }
 }
 
