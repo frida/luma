@@ -144,10 +144,9 @@ final class ConversationView {
 
     func scrollToNewest() {
         guard let layout, let sizes = ensureSizes(), let vadjustment = canvas.vadjustment else { return }
-        let newest = layout.items(in: ConversationRect(x: 0, y: layout.height - 1, width: Double(layout.columns.count), height: 1))
-            .max { $0.rect.y + $0.rect.height < $1.rect.y + $1.rect.height }
         let viewport = canvas.viewport
-        let x = newest.map { item in
+        let x = layout.newestItem.flatMap { item -> Double? in
+            guard case .column = item.span else { return nil }
             let left = sizes.x(of: item.rect.x)
             return min(max(viewport.x, left + sizes.column + sizes.gap - viewport.width), left - sizes.gap)
         }
@@ -157,10 +156,7 @@ final class ConversationView {
     private static let layoutMetrics = ConversationLayout.Metrics(bytesPerHexLine: 8)
 
     private var admission: ConversationAdmission {
-        let base = engine!.conversationAdmission(for: filter)
-        let hidden = hiddenStreams
-        return ConversationAdmission(
-            events: base.events, streams: { !hidden.contains($0.id) && base.streams($0) }, query: base.query)
+        engine!.conversationAdmission(for: filter, hiding: hiddenStreams)
     }
 
     private func admit() {
@@ -176,8 +172,7 @@ final class ConversationView {
         for id in change?.revised ?? [] {
             cards[id] = nil
         }
-        canvas.setContentSize(
-            width: sizes.gap + Double(layout.columns.count) * sizes.pitch, height: sizes.top + layout.height * sizes.line + sizes.gap)
+        canvas.setContentSize(width: contentWidth(of: layout, sizes: sizes), height: sizes.top + layout.height * sizes.line + sizes.gap)
         if following == .newest {
             scrollToNewest()
         }
@@ -204,14 +199,18 @@ final class ConversationView {
         guard let layout, let sizes = ensureSizes() else { return }
         let viewport = canvas.viewport
         let fits =
-            Double(layout.columns.count) * sizes.pitch + sizes.gap <= viewport.width
+            contentWidth(of: layout, sizes: sizes) <= viewport.width
             && sizes.top + layout.height * sizes.line + sizes.gap <= viewport.height
         guard !fits else {
             minimap.widget.visible = false
             return
         }
-        minimap.show(layout.minimap, version: layout.version, palette: ensurePalette(), room: (viewport.width, viewport.height))
+        minimap.show(layout.minimap, palette: ensurePalette(), room: (viewport.width, viewport.height))
         showViewportInMinimap()
+    }
+
+    private func contentWidth(of layout: ConversationLayout, sizes: Sizes) -> Double {
+        sizes.gap + layout.width * sizes.pitch
     }
 
     private func showViewportInMinimap() {
@@ -299,12 +298,17 @@ final class ConversationView {
         var rounded = GskRoundedRect()
         gsk_rounded_rect_init_from_rect(&rounded, &bounds, Self.cornerRadius)
         gtk_snapshot_push_rounded_clip(snapshot, &rounded)
-        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.card)
-        let headline = (Self.layoutMetrics.cardPadding + 1) * sizes.line
-        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: headline, tone.with(alpha: 0.16))
-        let headerLines = Double(item.lines.fields + (item.lines.hiddenFields > 0 ? 1 : 0))
-        if headerLines > 0 {
-            fill(snapshot, x: frame.x, y: frame.y + headline, width: frame.width, height: headerLines * sizes.line, tone.with(alpha: 0.06))
+        let text: (x: Double, y: Double)
+        let outlineAlpha: Float
+        switch item.span {
+        case .column:
+            fillStreamCard(item, snapshot, frame: frame, tone: tone, sizes: sizes, palette: palette)
+            text = (frame.x + sizes.inset, frame.y + Self.layoutMetrics.cardPadding * sizes.line)
+            outlineAlpha = 0.7
+        case .allColumns:
+            fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.note.mixed(with: tone, by: 0.08))
+            text = (max(frame.x, canvas.viewport.x + sizes.gap) + sizes.inset, frame.y + Self.layoutMetrics.notePadding * sizes.line)
+            outlineAlpha = 0.35
         }
         if isSelected {
             fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.accent.with(alpha: 0.12))
@@ -312,11 +316,22 @@ final class ConversationView {
             fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.text.with(alpha: 0.04))
         }
         gtk_snapshot_pop(snapshot)
-        outline(snapshot, &rounded, width: isSelected ? 2 : 1, isSelected || isPartner ? palette.accent : tone.with(alpha: 0.7))
-        let top = frame.y + Self.layoutMetrics.cardPadding * sizes.line
+        outline(snapshot, &rounded, width: isSelected ? 2 : 1, isSelected || isPartner ? palette.accent : tone.with(alpha: outlineAlpha))
         for row in card.rows {
-            drawRow(
-                row, snapshot, x: frame.x + sizes.inset, y: top + Double(row.line) * sizes.line, sizes: sizes, palette: palette, tone: tone)
+            drawRow(row, snapshot, x: text.x, y: text.y + Double(row.line) * sizes.line, sizes: sizes, palette: palette, tone: tone)
+        }
+    }
+
+    private func fillStreamCard(
+        _ item: ConversationItem, _ snapshot: UnsafeMutablePointer<GtkSnapshot>, frame: (x: Double, y: Double, width: Double, height: Double),
+        tone: GdkRGBA, sizes: Sizes, palette: ConversationPalette
+    ) {
+        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: frame.height, palette.card)
+        let headline = (Self.layoutMetrics.cardPadding + 1) * sizes.line
+        fill(snapshot, x: frame.x, y: frame.y, width: frame.width, height: headline, tone.with(alpha: 0.16))
+        let headerLines = Double(item.lines.fields + (item.lines.hiddenFields > 0 ? 1 : 0))
+        if headerLines > 0 {
+            fill(snapshot, x: frame.x, y: frame.y + headline, width: frame.width, height: headerLines * sizes.line, tone.with(alpha: 0.06))
         }
     }
 
@@ -388,17 +403,30 @@ final class ConversationView {
     }
 
     private func card(for item: ConversationItem, sizes: Sizes) -> CardText? {
-        if let card = cards[item.id], card.lines == item.lines {
+        let width = textWidth(of: item, sizes: sizes)
+        if let card = cards[item.id], card.lines == item.lines, card.width == width {
             return card
         }
-        guard let card = makeCard(for: item, sizes: sizes) else { return nil }
+        guard let card = makeCard(for: item, width: width, sizes: sizes) else { return nil }
         cards[item.id] = card
         return card
     }
 
-    private func makeCard(for item: ConversationItem, sizes: Sizes) -> CardText? {
+    private func textWidth(of item: ConversationItem, sizes: Sizes) -> Double {
+        switch item.span {
+        case .column:
+            return sizes.column - 2 * sizes.inset
+        case .allColumns:
+            return min(sizes.frame(of: item.rect).width, canvas.viewport.width - 2 * sizes.gap) - 2 * sizes.inset
+        }
+    }
+
+    private func makeCard(for item: ConversationItem, width: Double, sizes: Sizes) -> CardText? {
         guard let engine, let text = layout?.text(of: item.id), let entry = engine.eventLog.conversations.entry(item.id) else { return nil }
         let typesetter = Typesetter(widget: canvas.widget, sizes: sizes)
+        if case .event(_, let event) = entry, event.traffic == nil {
+            return makeNote(for: item, summary: engine.eventSummary(for: event), width: width, typesetter: typesetter)
+        }
         var rows: [CardText.Row] = []
         switch entry {
         case .message(let message):
@@ -413,17 +441,10 @@ final class ConversationView {
                         boldPrefix: field.name.utf8.count + 1))
             }
         case .event(_, let event):
-            let summary = engine.eventSummary(for: event)
-            if let traffic = event.traffic {
-                let arrow = typesetter.row(EventStreamPane.arrow(traffic.kind), line: 0, x: 0, font: .bold, ink: .traffic(traffic.kind))
-                rows.append(arrow)
-                rows.append(typesetter.row(summary.summary, line: 0, x: arrow.width + 6, font: .regular, ink: .dim))
-            } else {
-                let badge = typesetter.row(summary.source, line: 0, x: Self.badgePadding, font: .small, ink: .source(summary.sourceColor))
-                rows.append(badge)
-                let ink: CardText.Ink = item.tone == .error || item.tone == .warning ? .tone : .text
-                rows.append(typesetter.row(summary.summary, line: 0, x: badge.width + 2 * Self.badgePadding + 6, font: .regular, ink: ink))
-            }
+            let kind = event.traffic!.kind
+            let arrow = typesetter.row(EventStreamPane.arrow(kind), line: 0, x: 0, font: .bold, ink: .traffic(kind))
+            rows.append(arrow)
+            rows.append(typesetter.row(text.headline, line: 0, x: arrow.width + 6, font: .regular, ink: .dim))
         }
         var line = 1 + text.fields.count
         if let more = text.moreFields {
@@ -437,7 +458,16 @@ final class ConversationView {
         if let cut = text.cut {
             rows.append(typesetter.row("\u{2026} \(cut)", line: line, x: 0, font: .italic, ink: .dim))
         }
-        return CardText(lines: item.lines, rows: rows)
+        return CardText(lines: item.lines, width: width, rows: rows)
+    }
+
+    private func makeNote(for item: ConversationItem, summary: EventSummary, width: Double, typesetter: Typesetter) -> CardText {
+        let badgeX = Self.badgePadding
+        let badge = typesetter.row(summary.source, line: 0, x: badgeX, font: .small, ink: .source(summary.sourceColor))
+        let summaryX = badgeX + badge.width + Self.badgePadding + 6
+        let ink: CardText.Ink = item.tone == .error || item.tone == .warning ? .tone : .text
+        let text = typesetter.row(summary.summary, line: 0, x: summaryX, font: .regular, ink: ink, width: max(width - summaryX, 0))
+        return CardText(lines: item.lines, width: width, rows: [badge, text])
     }
 
     private func drawHeadings(_ ctx: Cairo.ContextRef, width: Double, height: Double) {
@@ -445,27 +475,20 @@ final class ConversationView {
         let palette = ensurePalette()
         let scrolled = canvas.viewport.x
         let typesetter = Typesetter(widget: canvas.widget, sizes: sizes)
-        for (index, column) in layout.columns.enumerated() {
+        for (index, stream) in layout.columns.enumerated() {
             let x = sizes.x(of: Double(index)) - scrolled
             guard x + sizes.column > 0, x < width else { continue }
-            let isStream = column.stream != nil
             if case .heading(index) = hoveredHeading {
                 ctx.setSource(palette.text.with(alpha: 0.06))
                 cairo_rectangle(ctx._ptr, x, 0, sizes.column, height)
                 ctx.fill()
             }
-            let label = column.stream?.label ?? "Events"
-            let closer = isStream ? sizes.line : 0
+            let closer = sizes.line
             let start = max(x, 0)
             let labelWidth = x + sizes.column - start - closer - 2 * sizes.inset
             if labelWidth > sizes.inset {
-                let row = typesetter.row(label, line: 0, x: 0, font: .bold, ink: .text, width: labelWidth)
-                ctx.setSource(column.stream?.isOpen == false ? palette.dim : palette.text)
-                cairo_move_to(ctx._ptr, start + sizes.inset, (height - row.height) / 2)
-                pango_cairo_show_layout(ctx._ptr, row.layout)
-                g_object_unref(row.layout)
+                drawHeading(of: stream, ctx, x: start + sizes.inset, width: labelWidth, height: height, typesetter: typesetter, palette: palette)
             }
-            guard isStream else { continue }
             let center = (x: x + sizes.column - closer / 2 - 4, y: height / 2)
             if case .closer(index) = hoveredHeading {
                 ctx.setSource(palette.text.with(alpha: 0.12))
@@ -480,17 +503,40 @@ final class ConversationView {
         }
     }
 
+    private func drawHeading(
+        of stream: ConversationStream, _ ctx: Cairo.ContextRef, x: Double, width: Double, height: Double, typesetter: Typesetter,
+        palette: ConversationPalette
+    ) {
+        let label = typesetter.row(stream.label, line: 0, x: 0, font: .bold, ink: .text, width: width)
+        let caption = stream.caption.map { typesetter.row($0, line: 1, x: 0, font: .small, ink: .dim, width: width) }
+        defer {
+            for row in [label, caption].compactMap({ $0 }) {
+                g_object_unref(row.layout)
+            }
+        }
+        var y = (height - label.height - (caption?.height ?? 0)) / 2
+        ctx.setSource(stream.isOpen ? palette.text : palette.dim)
+        cairo_move_to(ctx._ptr, x, y)
+        pango_cairo_show_layout(ctx._ptr, label.layout)
+        guard let caption else { return }
+        y += label.height
+        ctx.setSource(palette.dim)
+        cairo_move_to(ctx._ptr, x, y)
+        pango_cairo_show_layout(ctx._ptr, caption.layout)
+    }
+
     private func drawRuler(_ ctx: Cairo.ContextRef, width: Double, height: Double) {
         guard let layout, let sizes = ensureSizes() else { return }
         let palette = ensurePalette()
         let scrolled = canvas.viewport.y
         let typesetter = Typesetter(widget: canvas.widget, sizes: sizes)
         let top = (scrolled - sizes.top) / sizes.line
-        let marks = layout.rulerMarks(in: top..<(top + height / sizes.line + 1))
+        let pinned = layout.rulerMark(before: top)
+        let marks = [pinned].compactMap { $0 } + layout.rulerMarks(in: top..<(top + height / sizes.line + 1)).filter { $0.y > top }
         var previous: Date?
         for (index, mark) in marks.enumerated() {
             var y = sizes.top + mark.y * sizes.line - scrolled
-            if index == 0 {
+            if index == 0, pinned != nil {
                 y = max(y, 0)
                 if marks.count > 1 {
                     y = min(y, sizes.top + marks[1].y * sizes.line - scrolled - sizes.line)
@@ -555,8 +601,8 @@ final class ConversationView {
     private func press(_ presses: Int, x: Double, y: Double) {
         _ = canvas.widget.grabFocus()
         guard let item = item(at: x, y: y) else { return }
-        if presses == 2, let stream = stream(of: item) {
-            onSelectStream(stream)
+        if presses == 2, let stream = layout?.stream(of: item.id) {
+            onSelectStream(stream.id)
             return
         }
         choose(item.id, revealing: nil)
@@ -599,12 +645,9 @@ final class ConversationView {
         guard let layout, let sizes = ensureSizes() else { return nil }
         let viewport = canvas.viewport
         let lane = (x + viewport.x - sizes.gap) / sizes.pitch
-        guard lane >= 0, (lane - lane.rounded(.down)) * sizes.pitch < sizes.column else { return nil }
-        return layout.item(at: ConversationPoint(x: lane, y: (y + viewport.y - sizes.top) / sizes.line))
-    }
-
-    private func stream(of item: ConversationItem) -> UUID? {
-        layout?.columns[Int(item.rect.x)].stream?.id
+        guard let item = layout.item(at: ConversationPoint(x: lane, y: (y + viewport.y - sizes.top) / sizes.line)) else { return nil }
+        let isInGap = (lane - lane.rounded(.down)) * sizes.pitch >= sizes.column
+        return item.span == .allColumns || !isInGap ? item : nil
     }
 
     private enum Placement {
@@ -643,68 +686,25 @@ final class ConversationView {
         case Gdk.keyLeft: return step(.left)
         case Gdk.keyRight: return step(.right)
         case Gdk.keyReturn, Gdk.keyKPEnter, Gdk.keyISOEnter:
-            guard let item = focused.flatMap({ layout?.item($0) }), let stream = stream(of: item) else { return false }
-            onSelectStream(stream)
+            guard let stream = focused.flatMap({ layout?.stream(of: $0) }) else { return false }
+            onSelectStream(stream.id)
             return true
         default:
             return false
         }
     }
 
-    private enum Step {
-        case up
-        case down
-        case left
-        case right
-    }
-
-    private func step(_ step: Step) -> Bool {
+    private func step(_ direction: ConversationDirection) -> Bool {
         guard let layout else { return false }
-        guard let current = focused.flatMap({ layout.item($0) }) else {
-            let top = (canvas.viewport.y - (sizes?.top ?? 0)) / (sizes?.line ?? 1)
-            let first = layout.items(in: ConversationRect(x: 0, y: top, width: Double(layout.columns.count), height: layout.height))
-                .min { ($0.rect.y, $0.rect.x) < ($1.rect.y, $1.rect.x) }
+        guard let current = focused.flatMap({ layout.item($0) })?.id else {
+            let first = layout.firstItem(below: (canvas.viewport.y - (sizes?.top ?? 0)) / (sizes?.line ?? 1))
             first.map { choose($0.id, revealing: .nearest) }
             return first != nil
         }
-        let next: ConversationItem?
-        switch step {
-        case .up: next = neighbour(of: current, inColumn: current.rect.x, toward: -1)
-        case .down: next = neighbour(of: current, inColumn: current.rect.x, toward: 1)
-        case .left: next = nearest(to: current, inColumn: current.rect.x - 1)
-        case .right: next = nearest(to: current, inColumn: current.rect.x + 1)
+        if let next = layout.neighbour(of: current, toward: direction) {
+            choose(next.id, revealing: .nearest)
         }
-        guard let next else { return true }
-        choose(next.id, revealing: .nearest)
         return true
-    }
-
-    private func neighbour(of item: ConversationItem, inColumn column: Double, toward direction: Double) -> ConversationItem? {
-        guard let layout else { return nil }
-        var reach = 32.0
-        while true {
-            let start = direction > 0 ? item.rect.y + item.rect.height : item.rect.y - reach
-            let found = layout.items(in: ConversationRect(x: column, y: start, width: 1, height: reach))
-                .filter { direction > 0 ? $0.rect.y > item.rect.y : $0.rect.y < item.rect.y }
-            if let closest = found.min(by: { abs($0.rect.y - item.rect.y) < abs($1.rect.y - item.rect.y) }) {
-                return closest
-            }
-            guard start > 0 || direction > 0, start + reach < layout.height || direction < 0 else { return nil }
-            reach *= 4
-        }
-    }
-
-    private func nearest(to item: ConversationItem, inColumn column: Double) -> ConversationItem? {
-        guard let layout, column >= 0, Int(column) < layout.columns.count else { return nil }
-        var reach = 32.0
-        while true {
-            let found = layout.items(in: ConversationRect(x: column, y: item.rect.y - reach, width: 1, height: 2 * reach))
-            if let closest = found.min(by: { abs($0.rect.y - item.rect.y) < abs($1.rect.y - item.rect.y) }) {
-                return closest
-            }
-            guard item.rect.y - reach > 0 || item.rect.y + reach < layout.height else { return nil }
-            reach *= 4
-        }
     }
 
     private func followHeadings() {
@@ -734,18 +734,17 @@ final class ConversationView {
         let index = Int(lane.rounded(.down))
         let offset = (lane - Double(index)) * sizes.pitch
         guard lane >= 0, index < layout.columns.count, offset < sizes.column else { return nil }
-        let isStream = layout.columns[index].stream != nil
-        return isStream && offset > sizes.column - sizes.line - 8 ? .closer(index) : .heading(index)
+        return offset > sizes.column - sizes.line - 8 ? .closer(index) : .heading(index)
     }
 
     private func pressHeading(at x: Double) {
         guard let layout, let spot = headingSpot(at: x) else { return }
         switch spot {
         case .heading(let index):
-            layout.columns[index].stream.map { onSelectStream($0.id) }
+            onSelectStream(layout.columns[index].id)
         case .closer(let index):
             hoveredHeading = nil
-            hide(stream: layout.columns[index].stream!.id)
+            hide(stream: layout.columns[index].id)
         }
     }
 
@@ -775,7 +774,8 @@ final class ConversationView {
         let inset = 8.0
         let sizes = Sizes(
             fonts: fonts, line: line, column: (digit * Self.columnCharacters + 2 * inset).rounded(), gap: 16, top: 8,
-            ruler: measure(fonts.monospaceSmall, "00:00:00.000").width + 2 * inset, heading: line + 10, inset: inset)
+            ruler: measure(fonts.monospaceSmall, "00:00:00.000").width + 2 * inset,
+            heading: line + measure(fonts.small, "Ag").height + 10, inset: inset)
         self.sizes = sizes
         headings.setSizeRequest(width: -1, height: Int(sizes.heading))
         ruler.setSizeRequest(width: Int(sizes.ruler), height: -1)
@@ -818,7 +818,7 @@ private struct Sizes {
     }
 
     func frame(of rect: ConversationRect) -> (x: Double, y: Double, width: Double, height: Double) {
-        (x(of: rect.x), top + rect.y * line, column, rect.height * line)
+        (x(of: rect.x), top + rect.y * line, rect.width * pitch - gap, rect.height * line)
     }
 }
 
@@ -857,6 +857,7 @@ private final class Fonts {
 
 private final class CardText {
     let lines: ConversationCardLines
+    let width: Double
     let rows: [Row]
 
     struct Row {
@@ -876,8 +877,9 @@ private final class CardText {
         case source(Int)
     }
 
-    init(lines: ConversationCardLines, rows: [Row]) {
+    init(lines: ConversationCardLines, width: Double, rows: [Row]) {
         self.lines = lines
+        self.width = width
         self.rows = rows
     }
 
@@ -946,6 +948,7 @@ struct ConversationPalette {
     let warning: GdkRGBA
     let error: GdkRGBA
     let card: GdkRGBA
+    let note: GdkRGBA
     let lane: GdkRGBA
     let bandLine: GdkRGBA
     let hoverLink: GdkRGBA
@@ -960,6 +963,7 @@ struct ConversationPalette {
         warning = GdkRGBA(hex: StyleSheet.warningColor)
         error = GdkRGBA(hex: StyleSheet.errorColor)
         card = isDark ? GdkRGBA(red: 1, green: 1, blue: 1, alpha: 0.03) : GdkRGBA(red: 1, green: 1, blue: 1, alpha: 0.9)
+        note = isDark ? GdkRGBA(red: 0.2, green: 0.2, blue: 0.22, alpha: 0.9) : GdkRGBA(red: 0.97, green: 0.97, blue: 0.98, alpha: 0.95)
         lane = foreground.with(alpha: 0.025)
         bandLine = foreground.with(alpha: 0.06)
         hoverLink = accent.with(alpha: 0.5)

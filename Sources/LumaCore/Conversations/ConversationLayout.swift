@@ -7,15 +7,16 @@ public final class ConversationLayout: ConversationObserver {
         didSet { rebuild() }
     }
     public var onChange: (@MainActor (ConversationLayoutChange) -> Void)?
-    public private(set) var columns: [ConversationColumn] = []
-    public private(set) var version = 0
+    public private(set) var columns: [ConversationStream] = []
+    public let minimap = ConversationMinimap()
 
     private let log: ConversationLog
     private var placed: [ConversationEntryID: Placement] = [:]
     private var bands: [Band] = []
     private var settledThrough = 0
-    private var columnIndex: [ConversationColumn.Key: Int] = [:]
-    private var columnCounts: [ConversationColumn.Key: Int] = [:]
+    private var columnIndex: [UUID: Int] = [:]
+    private var columnCounts: [UUID: Int] = [:]
+    private var columnsMoved = false
     private var holders: [RuntimeEvent.ID: [ConversationEntryID]] = [:]
     private var pending = ConversationLayoutChange()
 
@@ -25,23 +26,25 @@ public final class ConversationLayout: ConversationObserver {
         public var bytesPerHexLine: Int
         public var cardPadding: Double
         public var cardSpacing: Double
+        public var notePadding: Double
         public var bandSpacing: Double
 
         public init(
             maxFields: Int = 6, maxBodyLines: Int = 4, bytesPerHexLine: Int = 16, cardPadding: Double = 0.5, cardSpacing: Double = 0.5,
-            bandSpacing: Double = 1
+            notePadding: Double = 0.25, bandSpacing: Double = 1
         ) {
             self.maxFields = maxFields
             self.maxBodyLines = maxBodyLines
             self.bytesPerHexLine = bytesPerHexLine
             self.cardPadding = cardPadding
             self.cardSpacing = cardSpacing
+            self.notePadding = notePadding
             self.bandSpacing = bandSpacing
         }
     }
 
     private struct Placement {
-        let column: ConversationColumn.Key
+        let lane: Lane
         let instant: Int64
         var lines: ConversationCardLines
         var tone: ConversationTone
@@ -49,12 +52,23 @@ public final class ConversationLayout: ConversationObserver {
         var eventIDs: [RuntimeEvent.ID]
     }
 
+    private enum Lane: Hashable {
+        case stream(UUID)
+        case timeline
+    }
+
     private struct Band {
         let instant: Int64
         let time: Date
         var y = 0.0
         var height = 0.0
-        var stacks: [ConversationColumn.Key: [ConversationEntryID]] = [:]
+        var cardsOffset = 0.0
+        var notes: [ConversationEntryID] = []
+        var stacks: [UUID: [ConversationEntryID]] = [:]
+
+        var isEmpty: Bool {
+            notes.isEmpty && stacks.isEmpty
+        }
     }
 
     public init(log: ConversationLog, admission: ConversationAdmission, metrics: Metrics = Metrics()) {
@@ -63,6 +77,10 @@ public final class ConversationLayout: ConversationObserver {
         self.metrics = metrics
         log.observe(self)
         rebuild()
+    }
+
+    public var width: Double {
+        Double(max(columns.count, 1))
     }
 
     public var height: Double {
@@ -77,15 +95,12 @@ public final class ConversationLayout: ConversationObserver {
         var found: [ConversationItem] = []
         var band = firstBand(endingAfter: rect.y)
         while band < bands.endIndex, bands[band].y < rect.y + rect.height {
-            for (key, stack) in bands[band].stacks {
-                guard let column = columnIndex[key], columnRange.contains(column) else { continue }
-                var y = bands[band].y
-                for id in stack {
-                    let placement = placed[id]!
-                    if y < rect.y + rect.height, y + placement.height > rect.y {
-                        found.append(item(id, placement, column: column, y: y))
-                    }
-                    y += placement.height + metrics.cardSpacing
+            for item in items(of: band) where item.rect.y < rect.y + rect.height && item.rect.y + item.rect.height > rect.y {
+                switch item.span {
+                case .column(let column) where !columnRange.contains(column):
+                    continue
+                case .column, .allColumns:
+                    found.append(item)
                 }
             }
             band += 1
@@ -96,26 +111,59 @@ public final class ConversationLayout: ConversationObserver {
     public func item(at point: ConversationPoint) -> ConversationItem? {
         settle()
         let band = firstBand(endingAfter: point.y)
-        guard band < bands.endIndex, bands[band].y <= point.y,
-            let key = columns.indices.contains(Int(point.x.rounded(.down))) ? columns[Int(point.x.rounded(.down))].key : nil,
-            let stack = bands[band].stacks[key]
-        else { return nil }
-        return stack.lazy.compactMap(item).first { $0.rect.contains(point) }
+        guard band < bands.endIndex, bands[band].y <= point.y else { return nil }
+        return items(of: band).first { $0.rect.contains(point) }
     }
 
     public func item(_ id: ConversationEntryID) -> ConversationItem? {
         settle()
-        guard let placement = placed[id], let column = columnIndex[placement.column], let band = band(at: placement.instant) else {
+        guard let placement = placed[id], let band = band(at: placement.instant) else { return nil }
+        switch placement.lane {
+        case .timeline:
+            return item(id, among: bands[band].notes, from: bands[band].y, span: .allColumns)
+        case .stream(let stream):
+            return item(
+                id, among: bands[band].stacks[stream]!, from: bands[band].y + bands[band].cardsOffset, span: .column(columnIndex[stream]!))
+        }
+    }
+
+    public var newestItem: ConversationItem? {
+        settle()
+        guard !bands.isEmpty else { return nil }
+        return items(of: bands.endIndex - 1).max { $0.rect.y + $0.rect.height < $1.rect.y + $1.rect.height }
+    }
+
+    public func neighbour(of id: ConversationEntryID, toward direction: ConversationDirection) -> ConversationItem? {
+        guard let current = item(id) else { return nil }
+        switch (direction, current.span) {
+        case (.up, _):
+            return vertical(from: current, step: -1)
+        case (.down, _):
+            return vertical(from: current, step: 1)
+        case (.left, .column(let column)):
+            return nearest(to: current, inColumn: column - 1)
+        case (.right, .column(let column)):
+            return nearest(to: current, inColumn: column + 1)
+        case (.left, .allColumns), (.right, .allColumns):
             return nil
         }
-        var y = bands[band].y
-        for stacked in bands[band].stacks[placement.column]! {
-            if stacked == id {
-                return item(id, placement, column: column, y: y)
+    }
+
+    public func firstItem(below y: Double) -> ConversationItem? {
+        settle()
+        var band = firstBand(endingAfter: y)
+        while band < bands.endIndex {
+            if let first = items(of: band).filter({ $0.rect.y + $0.rect.height > y }).min(by: Self.readingOrder) {
+                return first
             }
-            y += placed[stacked]!.height + metrics.cardSpacing
+            band += 1
         }
         return nil
+    }
+
+    public func stream(of id: ConversationEntryID) -> ConversationStream? {
+        guard case .stream(let stream) = placed[id]?.lane else { return nil }
+        return columns[columnIndex[stream]!]
     }
 
     public func text(of id: ConversationEntryID) -> ConversationCardText? {
@@ -127,12 +175,9 @@ public final class ConversationLayout: ConversationObserver {
                 moreFields: lines.hiddenFields > 0 ? "\(lines.hiddenFields) more \(lines.hiddenFields == 1 ? "field" : "fields")" : nil,
                 body: bodyText(of: message, lines: lines.body), cut: lines.isBodyCut ? cutText(of: message) : nil)
         case .event(_, let event):
-            let paragraphs = event.summaryText.split(whereSeparator: \.isNewline)
-            let hidden = paragraphs.count - 1 - lines.body
-            return ConversationCardText(
-                headline: paragraphs.first.map(String.init) ?? "", fields: [], moreFields: nil,
-                body: paragraphs.dropFirst().prefix(lines.body).map(String.init),
-                cut: lines.isBodyCut ? "\(hidden) more \(hidden == 1 ? "line" : "lines")" : nil)
+            let headline = event.traffic.map { lifecycleText(of: $0, at: event.timestamp) }
+                ?? event.summaryText.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            return ConversationCardText(headline: headline, fields: [], moreFields: nil, body: [], cut: nil)
         }
     }
 
@@ -153,30 +198,16 @@ public final class ConversationLayout: ConversationObserver {
         var marks: [ConversationRulerMark] = []
         var band = firstBand(endingAfter: range.lowerBound)
         while band < bands.endIndex, bands[band].y < range.upperBound {
-            marks.append(ConversationRulerMark(y: bands[band].y, height: bands[band].height, time: bands[band].time))
+            marks.append(mark(of: bands[band]))
             band += 1
         }
         return marks
     }
 
-    public var minimap: ConversationMinimap {
+    public func rulerMark(before y: Double) -> ConversationRulerMark? {
         settle()
-        var cards: [ConversationMinimap.Card] = []
-        cards.reserveCapacity(placed.count)
-        for band in bands {
-            for (key, stack) in band.stacks {
-                let column = Double(columnIndex[key]!)
-                var y = band.y
-                for id in stack {
-                    let placement = placed[id]!
-                    cards.append(
-                        ConversationMinimap.Card(
-                            id: id, rect: ConversationRect(x: column, y: y, width: 1, height: placement.height), tone: placement.tone))
-                    y += placement.height + metrics.cardSpacing
-                }
-            }
-        }
-        return ConversationMinimap(columns: columns.count, height: height, cards: cards)
+        let after = bands.partitioningIndex { $0.y > y }
+        return after > bands.startIndex ? mark(of: bands[after - 1]) : nil
     }
 
     func conversationsChanged(_ change: ConversationChange, in log: ConversationLog) {
@@ -192,6 +223,9 @@ public final class ConversationLayout: ConversationObserver {
         }
         for id in change.removed {
             unplace(id)
+        }
+        if change.streams.contains(where: { columnIndex[$0] != nil }) {
+            pending.columnsChanged = true
         }
         dropEmptyBands()
         publish()
@@ -216,15 +250,22 @@ public final class ConversationLayout: ConversationObserver {
         guard let entry = log.entry(id), admits(entry) else { return }
         let placement = measure(entry)
         placed[id] = placement
-        columnCounts[placement.column, default: 0] += 1
-        if columnCounts[placement.column] == 1 {
-            pending.columnsChanged = true
+        if case .stream(let stream) = placement.lane {
+            columnCounts[stream, default: 0] += 1
+            if columnCounts[stream] == 1 {
+                pending.columnsChanged = true
+            }
         }
         for eventID in placement.eventIDs {
             holders[eventID, default: []].append(id)
         }
         let band = bandIndex(for: placement.instant, at: entry.start)
-        bands[band].stacks[placement.column, default: []].insertSorted(id)
+        switch placement.lane {
+        case .timeline:
+            bands[band].notes.insertSorted(id)
+        case .stream(let stream):
+            bands[band].stacks[stream, default: []].insertSorted(id)
+        }
         restack(band)
     }
 
@@ -252,11 +293,7 @@ public final class ConversationLayout: ConversationObserver {
 
     private func unplace(_ id: ConversationEntryID) {
         guard let placement = placed.removeValue(forKey: id) else { return }
-        columnCounts[placement.column]! -= 1
-        if columnCounts[placement.column] == 0 {
-            columnCounts[placement.column] = nil
-            pending.columnsChanged = true
-        }
+        pending.revised.remove(id)
         for eventID in placement.eventIDs {
             holders[eventID]?.removeAll { $0 == id }
             if holders[eventID]?.isEmpty == true {
@@ -264,27 +301,75 @@ public final class ConversationLayout: ConversationObserver {
             }
         }
         let band = band(at: placement.instant)!
-        bands[band].stacks[placement.column]!.removeAll { $0 == id }
-        if bands[band].stacks[placement.column]!.isEmpty {
-            bands[band].stacks[placement.column] = nil
+        switch placement.lane {
+        case .timeline:
+            bands[band].notes.removeAll { $0 == id }
+        case .stream(let stream):
+            columnCounts[stream]! -= 1
+            if columnCounts[stream] == 0 {
+                columnCounts[stream] = nil
+                pending.columnsChanged = true
+            }
+            bands[band].stacks[stream]!.removeAll { $0 == id }
+            if bands[band].stacks[stream]!.isEmpty {
+                bands[band].stacks[stream] = nil
+            }
         }
         restack(band)
     }
 
     private func dropEmptyBands() {
-        guard let first = bands.firstIndex(where: \.stacks.isEmpty) else { return }
+        guard let first = bands.firstIndex(where: \.isEmpty) else { return }
         markDirty(from: first)
-        bands.removeAll { $0.stacks.isEmpty }
+        bands.removeAll { $0.isEmpty }
+    }
+
+    private func publish() {
+        if pending.columnsChanged {
+            refreshColumns()
+        }
+        guard pending.isReset || pending.columnsChanged || pending.dirtyFrom != nil || !pending.revised.isEmpty else { return }
+        settle()
+        refreshMinimap()
+        let change = pending
+        pending = ConversationLayoutChange()
+        onChange?(change)
+    }
+
+    private func refreshColumns() {
+        let previous = columns.map(\.id)
+        columns = columnCounts.keys.compactMap { log.streams[$0] }.sorted { $0.order < $1.order }
+        columnIndex = Dictionary(uniqueKeysWithValues: columns.enumerated().map { ($1.id, $0) })
+        columnsMoved = columnsMoved || !zip(previous, columns.map(\.id)).allSatisfy { $0 == $1 }
+    }
+
+    private func refreshMinimap() {
+        if pending.isReset || columnsMoved {
+            minimap.replaceCards(from: -.infinity, with: minimapCards(from: bands.startIndex))
+        } else if let dirtyFrom = pending.dirtyFrom {
+            minimap.replaceCards(from: dirtyFrom, with: minimapCards(from: bands.partitioningIndex { $0.y >= dirtyFrom }))
+        }
+        for id in pending.revised {
+            minimap.retone(id, to: placed[id]!.tone)
+        }
+        minimap.resize(width: width, height: height)
+        columnsMoved = false
+    }
+
+    private func minimapCards(from band: Int) -> [ConversationMinimap.Card] {
+        (band..<bands.endIndex).flatMap { items(of: $0) }.map {
+            ConversationMinimap.Card(id: $0.id, span: $0.span, y: $0.rect.y, height: $0.rect.height, tone: $0.tone)
+        }
     }
 
     private func admits(_ entry: ConversationEntry) -> Bool {
         switch entry {
         case .message(let message):
-            guard let stream = log.streams[message.streamID], admission.streams(stream) else { return false }
+            guard let stream = log.streams[message.streamID], admission.admits(stream) else { return false }
             return admission.query.isEmpty || matches(message, of: stream, query: admission.query)
         case .event(_, let event):
             if let streamID = event.traffic?.streamID {
-                guard let stream = log.streams[streamID], admission.streams(stream) else { return false }
+                guard let stream = log.streams[streamID], admission.admits(stream) else { return false }
             }
             return admission.events(event)
         }
@@ -301,27 +386,26 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func measure(_ entry: ConversationEntry) -> Placement {
-        let lines: ConversationCardLines
-        let tone: ConversationTone
-        let column: ConversationColumn.Key
+        let instant = Int64((entry.start.timeIntervalSince1970 * 1000).rounded(.down))
         switch entry {
         case .message(let message):
             let shownFields = min(message.fields.count, metrics.maxFields)
             let body = bodyLines(of: message)
-            lines = ConversationCardLines(
+            let lines = ConversationCardLines(
                 fields: shownFields, hiddenFields: message.fields.count - shownFields, body: body.shown, isBodyCut: body.isCut)
-            tone = Self.tone(of: message)
-            column = .stream(message.streamID)
+            return Placement(
+                lane: .stream(message.streamID), instant: instant, lines: lines, tone: Self.tone(of: message),
+                height: Double(lines.total) + 2 * metrics.cardPadding, eventIDs: entry.eventIDs)
         case .event(_, let event):
-            let extra = event.summaryText.split(whereSeparator: \.isNewline).count - 1
-            lines = ConversationCardLines(
-                fields: 0, hiddenFields: 0, body: min(max(extra, 0), metrics.maxBodyLines), isBodyCut: extra > metrics.maxBodyLines)
-            tone = Self.tone(of: event)
-            column = event.traffic.map { .stream($0.streamID) } ?? .events
+            guard let traffic = event.traffic else {
+                return Placement(
+                    lane: .timeline, instant: instant, lines: .headline, tone: Self.tone(of: event),
+                    height: Double(ConversationCardLines.headline.total) + 2 * metrics.notePadding, eventIDs: entry.eventIDs)
+            }
+            return Placement(
+                lane: .stream(traffic.streamID), instant: instant, lines: .headline, tone: Self.tone(of: event),
+                height: Double(ConversationCardLines.headline.total) + 2 * metrics.cardPadding, eventIDs: entry.eventIDs)
         }
-        return Placement(
-            column: column, instant: Int64((entry.start.timeIntervalSince1970 * 1000).rounded(.down)), lines: lines, tone: tone,
-            height: Double(lines.total) + 2 * metrics.cardPadding, eventIDs: entry.eventIDs)
     }
 
     private func bodyLines(of message: ProtocolMessage) -> (shown: Int, isCut: Bool) {
@@ -370,6 +454,13 @@ public final class ConversationLayout: ConversationObserver {
         return "\(length) \(length == 1 ? "byte" : "bytes") in all"
     }
 
+    private func lifecycleText(of traffic: RuntimeEvent.Traffic, at time: Date) -> String {
+        guard traffic.kind == .closed, let opened = log.streams[traffic.streamID]?.opened,
+            let lifetime = EventSummary.delta(from: opened, to: time)
+        else { return traffic.kind == .opened ? "Opened" : "Closed" }
+        return "Closed after \(lifetime.dropFirst())"
+    }
+
     private static func tone(of message: ProtocolMessage) -> ConversationTone {
         switch message.status {
         case .truncated, .incomplete:
@@ -395,6 +486,95 @@ public final class ConversationLayout: ConversationObserver {
         }
     }
 
+    private func vertical(from current: ConversationItem, step: Int) -> ConversationItem? {
+        let column: UUID?
+        switch current.span {
+        case .column(let index): column = columns[index].id
+        case .allColumns: column = nil
+        }
+        var band = band(at: placed[current.id]!.instant)!
+        var sequence = verticalSequence(of: band, column: column)
+        var position = sequence.firstIndex(of: current.id)! + step
+        while !sequence.indices.contains(position) {
+            band += step
+            guard bands.indices.contains(band) else { return nil }
+            sequence = verticalSequence(of: band, column: column)
+            position = step > 0 ? sequence.startIndex : sequence.endIndex - 1
+        }
+        return item(sequence[position])
+    }
+
+    private func verticalSequence(of band: Int, column: UUID?) -> [ConversationEntryID] {
+        guard let column else {
+            return items(of: band).sorted(by: Self.readingOrder).map(\.id)
+        }
+        return bands[band].notes + (bands[band].stacks[column] ?? [])
+    }
+
+    private func nearest(to current: ConversationItem, inColumn column: Int) -> ConversationItem? {
+        guard columns.indices.contains(column) else { return nil }
+        let stream = columns[column].id
+        let home = band(at: placed[current.id]!.instant)!
+        let candidates = [
+            bands[...home].lastIndex { $0.stacks[stream] != nil }.map { band in
+                band == home ? bands[band].stacks[stream]! : Array(bands[band].stacks[stream]!.suffix(1))
+            },
+            bands[(home + 1)...].firstIndex { $0.stacks[stream] != nil }.map { Array(bands[$0].stacks[stream]!.prefix(1)) },
+        ]
+        return candidates.compactMap { $0 }.joined().compactMap { item($0) }.min {
+            abs($0.rect.y - current.rect.y) < abs($1.rect.y - current.rect.y)
+        }
+    }
+
+    private func items(of band: Int) -> [ConversationItem] {
+        var found: [ConversationItem] = []
+        var y = bands[band].y
+        for id in bands[band].notes {
+            let placement = placed[id]!
+            found.append(item(id, placement, span: .allColumns, y: y))
+            y += placement.height + metrics.cardSpacing
+        }
+        for (stream, stack) in bands[band].stacks {
+            let column = columnIndex[stream]!
+            var y = bands[band].y + bands[band].cardsOffset
+            for id in stack {
+                let placement = placed[id]!
+                found.append(item(id, placement, span: .column(column), y: y))
+                y += placement.height + metrics.cardSpacing
+            }
+        }
+        return found
+    }
+
+    private func item(_ id: ConversationEntryID, among stack: [ConversationEntryID], from top: Double, span: ConversationSpan)
+        -> ConversationItem
+    {
+        var y = top
+        for stacked in stack.prefix(while: { $0 != id }) {
+            y += placed[stacked]!.height + metrics.cardSpacing
+        }
+        return item(id, placed[id]!, span: span, y: y)
+    }
+
+    private func item(_ id: ConversationEntryID, _ placement: Placement, span: ConversationSpan, y: Double) -> ConversationItem {
+        let rect: ConversationRect
+        switch span {
+        case .column(let column):
+            rect = ConversationRect(x: Double(column), y: y, width: 1, height: placement.height)
+        case .allColumns:
+            rect = ConversationRect(x: 0, y: y, width: width, height: placement.height)
+        }
+        return ConversationItem(id: id, span: span, rect: rect, lines: placement.lines, tone: placement.tone)
+    }
+
+    private static func readingOrder(_ a: ConversationItem, _ b: ConversationItem) -> Bool {
+        (a.rect.y, a.rect.x) < (b.rect.y, b.rect.x)
+    }
+
+    private func mark(of band: Band) -> ConversationRulerMark {
+        ConversationRulerMark(y: band.y, height: band.height, time: band.time)
+    }
+
     private func band(at instant: Int64) -> Int? {
         let index = bands.partitioningIndex { $0.instant >= instant }
         return index < bands.endIndex && bands[index].instant == instant ? index : nil
@@ -411,12 +591,14 @@ public final class ConversationLayout: ConversationObserver {
     }
 
     private func restack(_ band: Int) {
-        var height = 0.0
+        let notes = bands[band].notes.reduce(0) { $0 + placed[$1]!.height + metrics.cardSpacing }
+        var cards = 0.0
         for stack in bands[band].stacks.values {
             let stackHeight = stack.reduce(0) { $0 + placed[$1]!.height } + Double(stack.count - 1) * metrics.cardSpacing
-            height = max(height, stackHeight)
+            cards = max(cards, stackHeight)
         }
-        bands[band].height = height
+        bands[band].cardsOffset = notes
+        bands[band].height = cards > 0 ? notes + cards : max(notes - metrics.cardSpacing, 0)
         markDirty(from: band)
     }
 
@@ -446,72 +628,52 @@ public final class ConversationLayout: ConversationObserver {
     private func firstBand(endingAfter y: Double) -> Int {
         bands.partitioningIndex { $0.y + $0.height >= y }
     }
-
-    private func refreshColumns() {
-        let streams = columnCounts.keys.compactMap { key -> ConversationStream? in
-            guard case .stream(let id) = key else { return nil }
-            return log.streams[id]
-        }
-        columns =
-            [ConversationColumn(key: .events, stream: nil)]
-            + streams.sorted { $0.order < $1.order }.map {
-                ConversationColumn(key: .stream($0.id), stream: $0)
-            }
-        columnIndex = Dictionary(uniqueKeysWithValues: columns.enumerated().map { ($1.key, $0) })
-    }
-
-    private func item(_ id: ConversationEntryID, _ placement: Placement, column: Int, y: Double) -> ConversationItem {
-        ConversationItem(
-            id: id, rect: ConversationRect(x: Double(column), y: y, width: 1, height: placement.height), lines: placement.lines,
-            tone: placement.tone)
-    }
-
-    private func publish() {
-        if pending.columnsChanged {
-            refreshColumns()
-        }
-        guard pending.isReset || pending.columnsChanged || pending.dirtyFrom != nil || !pending.revised.isEmpty else { return }
-        settle()
-        version &+= 1
-        let change = pending
-        pending = ConversationLayoutChange()
-        onChange?(change)
-    }
 }
 
 public struct ConversationAdmission {
     public let events: @MainActor (RuntimeEvent) -> Bool
     public let streams: @MainActor (ConversationStream) -> Bool
     public let query: String
+    public var hiddenStreams: Set<UUID>
 
     public init(
-        events: @escaping @MainActor (RuntimeEvent) -> Bool, streams: @escaping @MainActor (ConversationStream) -> Bool, query: String
+        events: @escaping @MainActor (RuntimeEvent) -> Bool, streams: @escaping @MainActor (ConversationStream) -> Bool, query: String,
+        hiddenStreams: Set<UUID> = []
     ) {
         self.events = events
         self.streams = streams
         self.query = query
+        self.hiddenStreams = hiddenStreams
     }
 
     public static var everything: ConversationAdmission {
         ConversationAdmission(events: { _ in true }, streams: { _ in true }, query: "")
     }
-}
 
-public struct ConversationColumn: Sendable {
-    public let key: Key
-    public let stream: ConversationStream?
-
-    public enum Key: Hashable, Sendable {
-        case events
-        case stream(UUID)
+    @MainActor
+    func admits(_ stream: ConversationStream) -> Bool {
+        !hiddenStreams.contains(stream.id) && streams(stream)
     }
 }
 
 public struct ConversationItem: Identifiable, Sendable {
     public let id: ConversationEntryID
+    public let span: ConversationSpan
     public let rect: ConversationRect
     public let lines: ConversationCardLines
     public let tone: ConversationTone
+}
+
+public enum ConversationSpan: Equatable, Sendable {
+    case column(Int)
+    case allColumns
+}
+
+public enum ConversationDirection: Sendable {
+    case up
+    case down
+    case left
+    case right
 }
 
 public struct ConversationCardLines: Equatable, Sendable {
@@ -519,6 +681,8 @@ public struct ConversationCardLines: Equatable, Sendable {
     public let hiddenFields: Int
     public let body: Int
     public let isBodyCut: Bool
+
+    static let headline = ConversationCardLines(fields: 0, hiddenFields: 0, body: 0, isBodyCut: false)
 
     public var total: Int {
         1 + fields + (hiddenFields > 0 ? 1 : 0) + body + (isBodyCut ? 1 : 0)
@@ -576,15 +740,42 @@ public struct ConversationRulerMark: Sendable {
     public let time: Date
 }
 
-public struct ConversationMinimap: Sendable {
-    public let columns: Int
-    public let height: Double
-    public let cards: [Card]
+@MainActor
+public final class ConversationMinimap {
+    public private(set) var width = 0.0
+    public private(set) var height = 0.0
+    public private(set) var cards: [Card] = []
+    public private(set) var version = 0
+    private var positions: [ConversationEntryID: Int] = [:]
 
     public struct Card: Sendable {
         public let id: ConversationEntryID
-        public let rect: ConversationRect
-        public let tone: ConversationTone
+        public let span: ConversationSpan
+        public let y: Double
+        public let height: Double
+        public internal(set) var tone: ConversationTone
+    }
+
+    func replaceCards(from y: Double, with fresh: [Card]) {
+        let cut = cards.partitioningIndex { $0.y >= y }
+        for card in cards[cut...] {
+            positions[card.id] = nil
+        }
+        cards.removeSubrange(cut...)
+        for card in fresh {
+            positions[card.id] = cards.endIndex
+            cards.append(card)
+        }
+    }
+
+    func retone(_ id: ConversationEntryID, to tone: ConversationTone) {
+        cards[positions[id]!].tone = tone
+    }
+
+    func resize(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+        version &+= 1
     }
 }
 

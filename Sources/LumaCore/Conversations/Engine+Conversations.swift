@@ -1,3 +1,5 @@
+import Foundation
+
 extension Engine {
     public func conversationLayout(filter: EventFilter, metrics: ConversationLayout.Metrics = ConversationLayout.Metrics())
         -> ConversationLayout
@@ -5,7 +7,7 @@ extension Engine {
         ConversationLayout(log: eventLog.conversations, admission: conversationAdmission(for: filter), metrics: metrics)
     }
 
-    public func conversationAdmission(for filter: EventFilter) -> ConversationAdmission {
+    public func conversationAdmission(for filter: EventFilter, hiding hiddenStreams: Set<UUID> = []) -> ConversationAdmission {
         ConversationAdmission(
             events: { [weak self] event in self?.admits(event, to: filter) ?? false },
             streams: { [weak self] stream in
@@ -13,6 +15,6 @@ extension Engine {
                 guard let process = filter.process else { return true }
                 return stream.sessionID.flatMap { self?.session(id: $0) }?.processName == process
             },
-            query: filter.query)
+            query: filter.query, hiddenStreams: hiddenStreams)
     }
 }

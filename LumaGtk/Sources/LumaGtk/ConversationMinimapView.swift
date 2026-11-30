@@ -17,7 +17,6 @@ final class ConversationMinimapView {
     private var cards: UnsafeMutablePointer<cairo_surface_t>?
     private var cardsKey: CardsKey?
     private var dragOrigin = ConversationPoint(x: 0, y: 0)
-    private var version = 0
 
     private struct CardsKey: Equatable {
         let version: Int
@@ -47,11 +46,10 @@ final class ConversationMinimapView {
         }
     }
 
-    func show(_ map: ConversationMinimap, version: Int, palette: ConversationPalette, room: (width: Double, height: Double)) {
+    func show(_ map: ConversationMinimap, palette: ConversationPalette, room: (width: Double, height: Double)) {
         self.map = map
-        self.version = version
         self.palette = palette
-        let width = min(Double(map.columns) * Self.columnWidth, Self.maximumWidth, max(room.width * Self.share, Self.minimumSide))
+        let width = min(map.width * Self.columnWidth, Self.maximumWidth, max(room.width * Self.share, Self.minimumSide))
         let height = min(map.height * Self.pixelsPerLine, max(room.height * Self.share, Self.minimumSide))
         widget.setSizeRequest(width: Int(width), height: Int(height.rounded(.up)))
         widget.visible = true
@@ -71,8 +69,8 @@ final class ConversationMinimapView {
     private static let share = 0.3
 
     private func draw(_ ctx: Cairo.ContextRef, width: Double, height: Double) {
-        guard let map, let palette, map.columns > 0, map.height > 0 else { return }
-        let scale = (x: width / Double(map.columns), y: height / map.height)
+        guard let map, let palette, map.height > 0 else { return }
+        let scale = (x: width / map.width, y: height / map.height)
         cairo_set_source_surface(ctx._ptr, cardSurface(map, palette: palette, width: width, height: height, scale: scale), 0, 0)
         cairo_paint(ctx._ptr)
         let frame = (
@@ -91,7 +89,7 @@ final class ConversationMinimapView {
         _ map: ConversationMinimap, palette: ConversationPalette, width: Double, height: Double, scale: (x: Double, y: Double)
     ) -> UnsafeMutablePointer<cairo_surface_t> {
         let deviceScale = gtk_widget_get_scale_factor(widget.widget_ptr)
-        let key = CardsKey(version: version, width: Int(width), height: Int(height), scale: Int(deviceScale))
+        let key = CardsKey(version: map.version, width: Int(width), height: Int(height), scale: Int(deviceScale))
         if let cards, key == cardsKey {
             return cards
         }
@@ -106,8 +104,12 @@ final class ConversationMinimapView {
             let color = palette.tone(tone)
             cairo_set_source_rgba(cr, Double(color.red), Double(color.green), Double(color.blue), Double(color.alpha) * 0.85)
             for card in map.cards where card.tone == tone {
-                cairo_rectangle(
-                    cr, card.rect.x * scale.x + inset, card.rect.y * scale.y, scale.x - 2 * inset, max(card.rect.height * scale.y, 1))
+                let span: (x: Double, width: Double)
+                switch card.span {
+                case .column(let column): span = (Double(column) * scale.x, scale.x)
+                case .allColumns: span = (0, width)
+                }
+                cairo_rectangle(cr, span.x + inset, card.y * scale.y, span.width - 2 * inset, max(card.height * scale.y, 1))
             }
             cairo_fill(cr)
         }
@@ -139,7 +141,7 @@ final class ConversationMinimapView {
         guard let map else { return }
         onPan(
             ConversationPoint(
-                x: point.x / Double(widget.width) * Double(map.columns), y: point.y / Double(widget.height) * map.height))
+                x: point.x / Double(widget.width) * map.width, y: point.y / Double(widget.height) * map.height))
     }
 }
 
