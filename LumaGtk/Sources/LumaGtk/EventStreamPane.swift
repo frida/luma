@@ -17,7 +17,7 @@ final class EventStreamPane {
     private let collapseCaretButton: Button
     private let collapsedBar: Box
     private let statusLabel: Label
-    private let filterBar = Adw.WrapBox()
+    private let toolbar: EventToolbar
     private let headerSeparator: Separator
     private let sourceFilterButton: MenuButton
     private let processFilterButton: MenuButton
@@ -112,21 +112,9 @@ final class EventStreamPane {
         statusLabel.hexpand = true
         collapsedBar.append(child: statusLabel)
 
-        filterBar.childSpacing = 6
-        filterBar.lineSpacing = 4
-        filterBar.justify = .fill
-        filterBar.justifyLastLine = true
-        filterBar.marginStart = 12
-        filterBar.marginEnd = 12
-        filterBar.marginTop = 4
-        filterBar.marginBottom = 4
-        filterBar.visible = false
-        column.append(child: filterBar)
-
         sourceFilterButton = MenuButton()
         sourceFilterButton.label = "All Sources"
         sourceFilterButton.add(cssClass: "flat")
-        let filters = Box(orientation: .horizontal, spacing: 6)
         for choice in EventStreamMode.allCases {
             let toggle = Adw.Toggle()
             toggle.name = choice.rawValue
@@ -136,28 +124,18 @@ final class EventStreamPane {
         }
         modeToggles.activeName = mode.rawValue
         modeToggles.valign = .center
-        filters.append(child: modeToggles)
-        filters.append(child: sourceFilterButton)
-        filterBar.append(child: filters)
 
         processFilterButton = MenuButton()
         processFilterButton.label = "All Processes"
         processFilterButton.add(cssClass: "flat")
-        filters.append(child: processFilterButton)
 
         showHiddenButton.add(cssClass: "flat")
         showHiddenButton.tooltipText = "Show the streams whose columns were closed"
         showHiddenButton.visible = false
-        filters.append(child: showHiddenButton)
-
-        let controls = Box(orientation: .horizontal, spacing: 6)
-        controls.halign = .end
-        filterBar.append(child: controls)
 
         searchEntry = Entry()
         searchEntry.placeholderText = "Search\u{2026}"
         searchEntry.setSizeRequest(width: 200, height: -1)
-        controls.append(child: searchEntry)
 
         liveIndicatorBox = Box(orientation: .horizontal, spacing: 6)
         liveIndicatorBox.valign = .center
@@ -169,12 +147,10 @@ final class EventStreamPane {
         liveLabel.add(cssClass: "caption")
         liveIndicatorBox.append(child: liveDot)
         liveIndicatorBox.append(child: liveLabel)
-        controls.append(child: liveIndicatorBox)
 
         pauseButton = ToggleButton()
         pauseButton.label = "Pause"
         pauseButton.add(cssClass: "flat")
-        controls.append(child: pauseButton)
 
         copyEventsButton = Button(label: "Copy Events")
         copyEventsButton.add(cssClass: "flat")
@@ -207,13 +183,18 @@ final class EventStreamPane {
         overflowMenuButton.add(cssClass: "flat")
         overflowMenuButton.tooltipText = "More actions"
         overflowMenuButton.set(popover: overflowPopover)
-        controls.append(child: overflowMenuButton)
 
         collapseCaretButton = Button()
         collapseCaretButton.set(iconName: "go-down-symbolic")
         collapseCaretButton.add(cssClass: "flat")
         collapseCaretButton.tooltipText = "Hide the event stream"
-        controls.append(child: collapseCaretButton)
+
+        toolbar = EventToolbar(
+            modeToggles: modeToggles, sourceFilter: sourceFilterButton, processFilter: processFilterButton, showHidden: showHiddenButton,
+            search: searchEntry, status: liveIndicatorBox, pause: pauseButton, overflow: overflowMenuButton, overflowBox: overflowBox,
+            collapse: collapseCaretButton)
+        toolbar.widget.visible = false
+        column.insertChildAfter(child: toolbar.widget, sibling: collapsedBar)
 
         eventSelection = MultiSelection(model: eventModel)
         eventTable = ColumnView(model: eventSelection)
@@ -450,8 +431,6 @@ final class EventStreamPane {
 
         let narrow = Adw.Breakpoint(condition: Self.narrowCondition)
         stackDetail(when: narrow)
-        narrow.addSetter(object: liveIndicatorBox, property: "visible", value: GLibObject.Value(false))
-        narrow.addSetter(object: searchEntry, property: "width-request", value: GLibObject.Value(Self.narrowSearchWidth))
 
         widget.add(breakpoint: stacked)
         widget.add(breakpoint: narrow)
@@ -467,7 +446,6 @@ final class EventStreamPane {
         }
     }
 
-    private static let narrowSearchWidth = 80
     private static let minimumListWidth = 200
     private static let minimumListHeight = 80
 
@@ -550,6 +528,7 @@ final class EventStreamPane {
     func show(position: EventStreamPosition) {
         positionChecks[position]!.active = true
         collapseCaretButton.visible = position != .window
+        toolbar.refresh()
         for other in EventStreamPosition.allCases {
             column.remove(cssClass: Self.positionClass(other))
         }
@@ -614,7 +593,7 @@ final class EventStreamPane {
     private func applyCollapsedState() {
         requestSize()
         collapsedBar.visible = isCollapsed
-        filterBar.visible = !isCollapsed
+        toolbar.widget.visible = !isCollapsed
         headerSeparator.visible = !isCollapsed
         content.visible = !isCollapsed
         showNotShown()
@@ -885,14 +864,15 @@ final class EventStreamPane {
     }
 
     private func updateSourceFilterButtonLabel() {
+        let state: EventToolbar.FilterState = filter.sources.count == EventSourceFilter.allCases.count ? .inactive : .active
         if filter.sources.count == EventSourceFilter.allCases.count {
-            sourceFilterButton.label = "All Sources"
+            toolbar.show(sourceFilter: "All Sources", state)
         } else if filter.sources.isEmpty {
-            sourceFilterButton.label = "No Sources"
+            toolbar.show(sourceFilter: "No Sources", state)
         } else if filter.sources.count == 1, let only = filter.sources.first {
-            sourceFilterButton.label = only.menuTitle
+            toolbar.show(sourceFilter: only.menuTitle, state)
         } else {
-            sourceFilterButton.label = "\(filter.sources.count) Sources"
+            toolbar.show(sourceFilter: "\(filter.sources.count) Sources", state)
         }
     }
 
@@ -910,7 +890,7 @@ final class EventStreamPane {
         allButton.onClicked { [weak self, popover] _ in
             MainActor.assumeIsolated {
                 self?.filter.process = nil
-                self?.processFilterButton.label = "All Processes"
+                self?.toolbar.show(processFilter: "All Processes", .inactive)
                 self?.rebuildFiltered()
                 popover.popdown()
             }
@@ -927,7 +907,7 @@ final class EventStreamPane {
             item.onClicked { [weak self, popover] _ in
                 MainActor.assumeIsolated {
                     self?.filter.process = name
-                    self?.processFilterButton.label = name
+                    self?.toolbar.show(processFilter: name, .active)
                     self?.rebuildFiltered()
                     popover.popdown()
                 }
@@ -940,7 +920,7 @@ final class EventStreamPane {
 
         if let process = filter.process, !names.contains(process) {
             filter.process = nil
-            processFilterButton.label = "All Processes"
+            toolbar.show(processFilter: "All Processes", .inactive)
         }
     }
 
@@ -1371,6 +1351,7 @@ final class EventStreamPane {
     private func showHiddenStreamCount() {
         let count = conversationView.hiddenStreams.count
         showHiddenButton.visible = mode == .conversations && count > 0
+        toolbar.refresh()
         showHiddenButton.label = "Show \(count) Hidden"
     }
 
@@ -1824,7 +1805,7 @@ final class EventStreamPane {
         filter.sources = Set(EventSourceFilter.allCases)
         rebuildSourceFilterMenu()
         filter.process = nil
-        processFilterButton.label = "All Processes"
+        toolbar.show(processFilter: "All Processes", .inactive)
         if (searchEntry.text ?? "").isEmpty {
             rebuildFiltered()
         } else {

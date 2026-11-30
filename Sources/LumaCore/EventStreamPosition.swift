@@ -59,3 +59,59 @@ public struct EventStreamShape: Equatable, Sendable {
     public static let sideBySideWidth = comfortableListWidth + detailWidth
     public static let stackedAspectRatio = 1.25
 }
+
+public enum EventToolbarDensity: CaseIterable, Sendable {
+    case full
+    case iconFilters
+    case searchButton
+    case foldedFilters
+
+    public var filters: EventToolbarFilters {
+        switch self {
+        case .full: return .labeled
+        case .iconFilters, .searchButton: return .icons
+        case .foldedFilters: return .folded
+        }
+    }
+
+    public var search: EventToolbarSearch {
+        switch self {
+        case .full, .iconFilters: return .field
+        case .searchButton, .foldedFilters: return .button
+        }
+    }
+
+    public var status: EventToolbarStatus {
+        switch self {
+        case .full: return .shown
+        case .iconFilters, .searchButton, .foldedFilters: return .hidden
+        }
+    }
+
+    public static func breakpoints(rowWidth: (EventToolbarDensity) -> Double) -> [EventToolbarBreakpoint] {
+        zip(allCases, allCases.dropFirst()).map { wider, narrower in
+            EventToolbarBreakpoint(density: narrower, maxWidth: rowWidth(wider) - 1)
+        }
+    }
+}
+
+public enum EventToolbarFilters: Sendable {
+    case labeled
+    case icons
+    case folded
+}
+
+public enum EventToolbarSearch: Sendable {
+    case field
+    case button
+}
+
+public enum EventToolbarStatus: Sendable {
+    case shown
+    case hidden
+}
+
+public struct EventToolbarBreakpoint: Sendable {
+    public let density: EventToolbarDensity
+    public let maxWidth: Double
+}

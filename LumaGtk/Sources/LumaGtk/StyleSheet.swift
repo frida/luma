@@ -362,6 +362,8 @@ enum StyleSheet {
 
     .luma-traffic-sent { color: mix(\(EventPalette.sent), @theme_fg_color, 0.2); font-weight: bold; }
     .luma-traffic-received { color: var(--success-color); font-weight: bold; }
+    .luma-filter-active { color: var(--accent-color); }
+
     .luma-traffic-control { color: alpha(@theme_fg_color, 0.45); }
 
     .luma-conversation-heading, .luma-conversation-ruler, .luma-conversation-corner {

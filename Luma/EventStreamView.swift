@@ -137,7 +137,7 @@ struct EventStreamView: View, Equatable {
                 expandedSearchRow
             } else {
                 ViewThatFits(in: .horizontal) {
-                    ForEach(HeaderDensity.allCases, id: \.self) { density in
+                    ForEach(EventToolbarDensity.allCases, id: \.self) { density in
                         headerRow(density)
                     }
                 }
@@ -147,9 +147,9 @@ struct EventStreamView: View, Equatable {
         .padding(.vertical, 4)
     }
 
-    private func headerRow(_ density: HeaderDensity) -> some View {
+    private func headerRow(_ density: EventToolbarDensity) -> some View {
         HStack(spacing: 8) {
-            if density == .full {
+            if density.status == .shown {
                 Label("Event Stream", systemImage: "waveform")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -159,52 +159,45 @@ struct EventStreamView: View, Equatable {
 
             modePicker
 
-            switch density {
-            case .full:
+            switch density.filters {
+            case .labeled:
                 regularSourceFilter
                 if !stream.processNames.isEmpty {
                     regularProcessFilter
                 }
-            case .compactFilters, .collapsedSearch:
+            case .icons:
                 compactSourceFilter
                 if !stream.processNames.isEmpty {
                     compactProcessFilter
                 }
-            case .foldedFilters:
+            case .folded:
                 EmptyView()
             }
 
-            switch density {
-            case .full, .compactFilters:
+            switch density.search {
+            case .field:
                 filterField(reaching: .compact)
-                    .frame(minWidth: density == .full ? 140 : 100)
-            case .collapsedSearch, .foldedFilters:
+                    .frame(minWidth: density.status == .shown ? 140 : 100)
+            case .button:
                 searchButton
             }
 
             Spacer(minLength: 0)
 
-            if density == .full, let notShown = engine.eventLog.notShown {
+            if density.status == .shown, let notShown = engine.eventLog.notShown {
                 notShownNote(notShown)
             }
 
             showHiddenStreamsButton
 
-            if density == .full {
+            if density.status == .shown {
                 liveIndicator
             }
 
             pauseButton
-            overflowMenu(foldingFilters: density == .foldedFilters)
+            overflowMenu(filters: density.filters)
             collapseButton
         }
-    }
-
-    private enum HeaderDensity: CaseIterable {
-        case full
-        case compactFilters
-        case collapsedSearch
-        case foldedFilters
     }
 
     private var expandedSearchRow: some View {
@@ -428,9 +421,9 @@ struct EventStreamView: View, Equatable {
         .help(stream.isPaused ? "Resume live tail" : "Pause event stream")
     }
 
-    private func overflowMenu(foldingFilters: Bool) -> some View {
+    private func overflowMenu(filters: EventToolbarFilters) -> some View {
         Menu {
-            if foldingFilters {
+            if filters == .folded {
                 Menu {
                     Picker("Source", selection: Bindable(stream).sourceFilter) {
                         sourceFilterOptions
@@ -485,7 +478,7 @@ struct EventStreamView: View, Equatable {
             #endif
         } label: {
             Image(systemName: "ellipsis.circle")
-                .symbolVariant(foldingFilters && (stream.sourceFilter != nil || stream.selectedProcessName != nil) ? .fill : .none)
+                .symbolVariant(filters == .folded && (stream.sourceFilter != nil || stream.selectedProcessName != nil) ? .fill : .none)
         }
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
