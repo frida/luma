@@ -144,7 +144,7 @@ final class ScrollableCanvas {
         return withUnsafePointer(to: value) { valuePointer in
             "accessible-role".withCString { name in
                 var names: [UnsafePointer<CChar>?] = [name]
-                return UnsafeMutableRawPointer(g_object_new_with_properties(gtype, 1, &names, valuePointer))!
+                return g_object_ref_sink(g_object_new_with_properties(gtype, 1, &names, valuePointer))!
             }
         }
     }
