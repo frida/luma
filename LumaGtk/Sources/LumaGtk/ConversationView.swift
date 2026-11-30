@@ -33,7 +33,7 @@ final class ConversationView {
     private var selected: Set<ConversationEntryID> = []
     private var focused: ConversationEntryID?
     private var hovered: ConversationEntryID?
-    private var revealing: ConversationEntryID?
+    private var revealing: (id: ConversationEntryID, placement: Placement)?
     private var minimapRefresh: Task<Void, Never>?
     private var hoveredHeading: HeadingSpot?
     private var sizes: Sizes?
@@ -77,7 +77,7 @@ final class ConversationView {
             guard let self else { return }
             self.refreshMinimap()
             if let revealing = self.revealing {
-                self.reveal(revealing, centered: true)
+                self.reveal(revealing.id, revealing.placement)
             } else if self.following == .newest {
                 self.scrollToNewest()
             }
@@ -136,8 +136,8 @@ final class ConversationView {
             describeFocus()
         }
         if reveal, let focused {
-            revealing = focused
-            self.reveal(focused, centered: true)
+            revealing = (focused, .centered)
+            self.reveal(focused, .centered)
         }
         canvas.queueDraw()
     }
@@ -559,7 +559,7 @@ final class ConversationView {
             onSelectStream(stream)
             return
         }
-        choose(item.id, revealing: false)
+        choose(item.id, revealing: nil)
     }
 
     private func hover(at x: Double?, y: Double?) {
@@ -572,18 +572,19 @@ final class ConversationView {
     private func presentMenu(x: Double, y: Double) {
         guard let id = item(at: x, y: y)?.id ?? focused, let layout else { return }
         if !selected.contains(id) {
-            choose(id, revealing: false)
+            choose(id, revealing: nil)
         }
         guard let event = layout.events(of: id).first else { return }
         onMenu(event, canvas.widget, x, y)
     }
 
-    private func choose(_ id: ConversationEntryID, revealing: Bool) {
+    private func choose(_ id: ConversationEntryID, revealing placement: Placement?) {
         guard let layout else { return }
         focused = id
         describeFocus()
-        if revealing {
-            reveal(id, centered: false)
+        if let placement {
+            revealing = (id, placement)
+            reveal(id, placement)
         }
         onSelectEntry(layout.events(of: id))
         canvas.queueDraw()
@@ -606,19 +607,25 @@ final class ConversationView {
         layout?.columns[Int(item.rect.x)].stream?.id
     }
 
-    private func reveal(_ id: ConversationEntryID, centered: Bool) {
+    private enum Placement {
+        case centered
+        case nearest
+    }
+
+    private func reveal(_ id: ConversationEntryID, _ placement: Placement) {
         guard let item = layout?.item(id), let sizes = ensureSizes() else { return }
         let frame = sizes.frame(of: item.rect)
         let viewport = canvas.viewport
-        if centered {
+        switch placement {
+        case .centered:
             canvas.scroll(
                 toX: frame.x + frame.width / 2 - viewport.width / 2,
                 y: frame.y + min(frame.height, viewport.height) / 2 - viewport.height / 2)
-            return
+        case .nearest:
+            canvas.scroll(
+                toX: min(max(viewport.x, frame.x + frame.width + sizes.gap - viewport.width), frame.x - sizes.gap),
+                y: min(max(viewport.y, frame.y + frame.height + sizes.gap - viewport.height), frame.y - sizes.gap))
         }
-        let x = min(max(viewport.x, frame.x + frame.width + sizes.gap - viewport.width), frame.x - sizes.gap)
-        let y = min(max(viewport.y, frame.y + frame.height + sizes.gap - viewport.height), frame.y - sizes.gap)
-        canvas.scroll(toX: x, y: y)
     }
 
     private func followKeys() {
@@ -657,7 +664,7 @@ final class ConversationView {
             let top = (canvas.viewport.y - (sizes?.top ?? 0)) / (sizes?.line ?? 1)
             let first = layout.items(in: ConversationRect(x: 0, y: top, width: Double(layout.columns.count), height: layout.height))
                 .min { ($0.rect.y, $0.rect.x) < ($1.rect.y, $1.rect.x) }
-            first.map { choose($0.id, revealing: true) }
+            first.map { choose($0.id, revealing: .nearest) }
             return first != nil
         }
         let next: ConversationItem?
@@ -668,7 +675,7 @@ final class ConversationView {
         case .right: next = nearest(to: current, inColumn: current.rect.x + 1)
         }
         guard let next else { return true }
-        choose(next.id, revealing: true)
+        choose(next.id, revealing: .nearest)
         return true
     }
 
