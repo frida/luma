@@ -43,6 +43,11 @@ final class EventStreamPane {
     private var listedIDs: Set<UUID> = []
     private var isPointerDown = false
     private var streamClickedOpen: Int?
+    private let modeToggles = Adw.ToggleGroup()
+    private let modePages = Stack()
+    private let conversationView = ConversationView()
+    private let showHiddenButton = Button()
+    private var mode = LumaAppState.shared.eventStreamMode
     private let detailPane: Box
     private let detailSummary: Box
     private let detailModel = StringList(strings: nil)
@@ -122,6 +127,15 @@ final class EventStreamPane {
         sourceFilterButton.label = "All Sources"
         sourceFilterButton.add(cssClass: "flat")
         let filters = Box(orientation: .horizontal, spacing: 6)
+        for choice in EventStreamMode.allCases {
+            let toggle = Adw.Toggle()
+            toggle.name = choice.rawValue
+            toggle.label = choice.title
+            modeToggles.add(toggle: toggle)
+        }
+        modeToggles.activeName = mode.rawValue
+        modeToggles.valign = .center
+        filterBar.append(child: modeToggles)
         filters.append(child: sourceFilterButton)
         filterBar.append(child: filters)
 
@@ -129,6 +143,11 @@ final class EventStreamPane {
         processFilterButton.label = "All Processes"
         processFilterButton.add(cssClass: "flat")
         filters.append(child: processFilterButton)
+
+        showHiddenButton.add(cssClass: "flat")
+        showHiddenButton.tooltipText = "Show the streams whose columns were closed"
+        showHiddenButton.visible = false
+        filters.append(child: showHiddenButton)
 
         let controls = Box(orientation: .horizontal, spacing: 6)
         controls.halign = .end
@@ -249,7 +268,10 @@ final class EventStreamPane {
         listOverlay = Overlay()
         listOverlay.hexpand = true
         listOverlay.vexpand = true
-        listOverlay.set(child: WidgetRef(scroll))
+        _ = modePages.addNamed(child: scroll, name: EventStreamMode.list.rawValue)
+        _ = modePages.addNamed(child: conversationView.widget, name: EventStreamMode.conversations.rawValue)
+        modePages.visibleChildName = mode.rawValue
+        listOverlay.set(child: WidgetRef(modePages))
         listOverlay.addOverlay(widget: emptyStateBox)
         listOverlay.addOverlay(widget: pendingPillButton)
 
@@ -331,14 +353,17 @@ final class EventStreamPane {
             }
         }
 
-        let userScroll = EventControllerScroll(flags: .vertical)
-        userScroll.onScroll { [weak self] _, _, dy in
-            MainActor.assumeIsolated { self?.userScrolled(by: dy) }
-            return false
+        for scroller in [scroll, conversationView.scroller] {
+            let userScroll = EventControllerScroll(flags: .vertical)
+            userScroll.onScroll { [weak self] _, _, dy in
+                MainActor.assumeIsolated { self?.userScrolled(by: dy) }
+                return false
+            }
+            scroller.add(controller: userScroll)
         }
-        scroll.add(controller: userScroll)
         addColumns()
         followSelection()
+        followConversations()
         showDetailItems(of: detailFactory)
 
         closeDetailButton.onClicked { [weak self] _ in
@@ -505,6 +530,7 @@ final class EventStreamPane {
         }
 
         syncSnapshot()
+        openConversations()
     }
 
     func setInitialCollapsed(_ value: Bool) {
@@ -540,6 +566,7 @@ final class EventStreamPane {
         isPaused = paused
         pauseButton.active = paused
         pauseButton.label = paused ? "Resume" : "Pause"
+        conversationView.following = paused ? .reader : .newest
         if !paused {
             syncSnapshot()
             pendingNewEvents = 0
@@ -555,7 +582,7 @@ final class EventStreamPane {
             return
         }
         Task { @MainActor [weak self] in
-            guard let self, let adjustment = self.scroll.vadjustment else { return }
+            guard let self, let adjustment = self.shownScroller.vadjustment else { return }
             if adjustment.upper - (adjustment.value + adjustment.pageSize) < Self.bottomZone {
                 self.setPaused(false)
             }
@@ -563,6 +590,13 @@ final class EventStreamPane {
     }
 
     private static let bottomZone = 20.0
+
+    private var shownScroller: ScrolledWindow {
+        switch mode {
+        case .list: return scroll
+        case .conversations: return conversationView.scroller
+        }
+    }
 
     private func toggleCollapsed() {
         isCollapsed.toggle()
@@ -599,11 +633,14 @@ final class EventStreamPane {
         reportActivity(totalReceived: engine.eventLog.totalReceived)
         continueDetail(with: newEvents)
 
-        if isCollapsed || isPaused {
+        if isCollapsed || (isPaused && mode == .list) {
             pendingNewEvents += newEvents.count
             lastSeenTotal = engine.eventLog.totalReceived
             if isCollapsed { updateBar() } else { updatePendingPill() }
             return
+        }
+        if isPaused {
+            pendingNewEvents += newEvents.count
         }
 
         lastSeenTotal = engine.eventLog.totalReceived
@@ -695,6 +732,7 @@ final class EventStreamPane {
         rows = engine.map { engine in displayedEvents.filter { engine.admits($0, to: filter) } } ?? []
         listedIDs = Set(detailEvents.map(\.id))
         spliceRows(at: 0, removing: previousCount, adding: rows.count)
+        conversationView.show(filter: filter)
         emptyStateBox.visible = rows.isEmpty
         if rows.isEmpty {
             applyEmptyState()
@@ -753,7 +791,10 @@ final class EventStreamPane {
 
     private func showNewest() {
         guard !isPaused, !isCollapsed, !rows.isEmpty else { return }
-        eventTable.scrollTo(pos: rows.count - 1, flags: .none)
+        switch mode {
+        case .list: eventTable.scrollTo(pos: rows.count - 1, flags: .none)
+        case .conversations: conversationView.scrollToNewest()
+        }
     }
 
     private func applyEmptyState() {
@@ -1028,7 +1069,7 @@ final class EventStreamPane {
         swapClass(of: label, to: traffic.map(trafficClass), among: trafficClasses)
     }
 
-    private static func arrow(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
+    static func arrow(_ traffic: RuntimeEvent.Traffic.Kind) -> String {
         switch traffic {
         case .opened: return "+"
         case .sent: return "\u{2192}"
@@ -1172,7 +1213,7 @@ final class EventStreamPane {
             .init(selected.count == 1 ? "Copy" : "Copy \(selected.count) Events") { [weak self] in self?.copyToClipboard(selected) }
         ]
         if event.traffic != nil {
-            items.append(.init("Select Stream") { [weak self] in self?.selectStream(at: position) })
+            items.append(.init("Select Stream") { [weak self] in self?.selectStream(of: event) })
         }
         if selected.count == 1 {
             items.append(.init("Pin to Notebook") { [weak self] in self?.pinToNotebook(event) })
@@ -1183,10 +1224,18 @@ final class EventStreamPane {
         ContextMenu.present([items], at: anchor, x: x, y: y)
     }
 
-    private func selectStream(at position: Int) {
-        guard let streamID = rows[position].traffic?.streamID else { return }
-        let stream = Set(engine!.eventLog.events(inStream: streamID).map(\.id))
-        select(rows.indices.filter { stream.contains(rows[$0].id) })
+    private func selectStream(of event: RuntimeEvent) {
+        guard let streamID = event.traffic?.streamID else { return }
+        selectStream(streamID)
+    }
+
+    private func selectStream(_ streamID: UUID) {
+        select(events: engine!.eventLog.events(inStream: streamID).map(\.id))
+    }
+
+    private func select(events: [RuntimeEvent.ID]) {
+        let wanted = Set(events)
+        select(rows.indices.filter { wanted.contains(rows[$0].id) })
     }
 
     private func hookTarget(of event: RuntimeEvent) -> (sessionID: UUID, instrumentID: UUID, hookID: UUID)? {
@@ -1273,11 +1322,63 @@ final class EventStreamPane {
         content.add(controller: keys)
     }
 
+    private func followConversations() {
+        modeToggles.onNotifyActiveName { [weak self] toggles, _ in
+            MainActor.assumeIsolated {
+                self?.show(mode: EventStreamMode(rawValue: toggles.activeName)!)
+            }
+        }
+        conversationView.onSelectEntry = { [weak self] events in self?.select(events: events) }
+        conversationView.onSelectStream = { [weak self] streamID in self?.selectStream(streamID) }
+        conversationView.onMenu = { [weak self] eventID, anchor, x, y in
+            guard let self, let position = self.rows.lastIndex(where: { $0.id == eventID }) else { return }
+            self.presentRowMenu(at: position, anchor: anchor, x: x, y: y)
+        }
+        conversationView.onHiddenStreamsChanged = { [weak self] in self?.showHiddenStreamCount() }
+        showHiddenButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.conversationView.showHiddenStreams() }
+        }
+    }
+
+    private func show(mode: EventStreamMode) {
+        guard mode != self.mode else { return }
+        self.mode = mode
+        LumaAppState.shared.eventStreamMode = mode
+        modePages.visibleChildName = mode.rawValue
+        switch mode {
+        case .list:
+            conversationView.close()
+            if let position = selectedPositions().first {
+                eventTable.scrollTo(pos: position, flags: .none)
+            } else {
+                showNewest()
+            }
+        case .conversations:
+            if isPaused, pendingNewEvents > 0 {
+                syncSnapshot()
+            }
+            openConversations()
+        }
+        showHiddenStreamCount()
+    }
+
+    private func openConversations() {
+        guard mode == .conversations, let engine else { return }
+        conversationView.open(engine: engine, filter: filter)
+        conversationView.show(selection: detailEvents.map(\.id), reveal: !detailEvents.isEmpty)
+    }
+
+    private func showHiddenStreamCount() {
+        let count = conversationView.hiddenStreams.count
+        showHiddenButton.visible = mode == .conversations && count > 0
+        showHiddenButton.label = "Show \(count) Hidden"
+    }
+
     private func activate(at position: Int) {
         if isPointerDown {
             streamClickedOpen = position
         } else {
-            selectStream(at: position)
+            selectStream(of: rows[position])
         }
     }
 
@@ -1290,7 +1391,10 @@ final class EventStreamPane {
             isPointerDown = false
             guard let position = streamClickedOpen else { return }
             streamClickedOpen = nil
-            Task { @MainActor [weak self] in self?.selectStream(at: position) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.selectStream(of: self.rows[position])
+            }
         default:
             break
         }
@@ -1317,6 +1421,7 @@ final class EventStreamPane {
         setPaused(true)
         listedIDs = Set(events.map(\.id))
         showDetail(of: events)
+        conversationView.show(selection: events.map(\.id), reveal: false)
     }
 
     private func showDetail(of events: [RuntimeEvent]) {
@@ -1333,6 +1438,7 @@ final class EventStreamPane {
         detailEvents = []
         listedIDs = []
         _ = eventSelection.unselectAll()
+        conversationView.show(selection: [], reveal: false)
         Self.splicePlaceholders(in: detailModel, at: 0, removing: previousCount, adding: 0)
         detailPane.visible = false
     }
@@ -1705,7 +1811,13 @@ final class EventStreamPane {
             clearFilters()
         }
         guard let position = rows.lastIndex(where: { $0.id == id }) else { return }
-        eventTable.scrollTo(pos: position, flags: .select)
+        switch mode {
+        case .list:
+            eventTable.scrollTo(pos: position, flags: .select)
+        case .conversations:
+            select([position])
+            conversationView.show(selection: [id], reveal: true)
+        }
     }
 
     private func clearFilters() {

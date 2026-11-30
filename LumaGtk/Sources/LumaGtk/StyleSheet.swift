@@ -3,6 +3,18 @@ import Gtk
 
 @MainActor
 enum StyleSheet {
+    nonisolated static let eventSourceColors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf"]
+    nonisolated static let eventSourceBadgeAlpha = 0.18
+    nonisolated static let errorColor = "#c01c28"
+    nonisolated static let warningColor = "#c64600"
+    nonisolated static let sentColor = "#5e7ea8"
+
+    private static var eventSourceRules: String {
+        eventSourceColors.enumerated().map { index, color in
+            ".luma-event-source-\(index) { background-color: alpha(\(color), \(eventSourceBadgeAlpha)); color: \(color); }"
+        }.joined(separator: "\n    ")
+    }
+
     static let css = """
     .luma-flush-sidebar-list {
         padding: 0;
@@ -343,26 +355,29 @@ enum StyleSheet {
         padding: 1px 6px;
         font-size: 0.78em;
     }
-    .luma-event-source-0 { background-color: alpha(#1f77b4, 0.18); color: #1f77b4; }
-    .luma-event-source-1 { background-color: alpha(#ff7f0e, 0.18); color: #ff7f0e; }
-    .luma-event-source-2 { background-color: alpha(#2ca02c, 0.18); color: #2ca02c; }
-    .luma-event-source-3 { background-color: alpha(#d62728, 0.18); color: #d62728; }
-    .luma-event-source-4 { background-color: alpha(#9467bd, 0.18); color: #9467bd; }
-    .luma-event-source-5 { background-color: alpha(#8c564b, 0.18); color: #8c564b; }
-    .luma-event-source-6 { background-color: alpha(#e377c2, 0.18); color: #e377c2; }
-    .luma-event-source-7 { background-color: alpha(#17becf, 0.18); color: #17becf; }
+    \(eventSourceRules)
 
     .luma-event-level-info { background-color: alpha(@accent_bg_color, 0.18); color: @accent_bg_color; }
     .luma-event-level-debug { background-color: alpha(#3584e4, 0.18); color: #3584e4; }
     .luma-event-level-warn { background-color: alpha(#e5a50a, 0.22); color: #c64600; }
     .luma-event-level-error { background-color: alpha(#c01c28, 0.22); color: #c01c28; }
 
-    .luma-event-error { color: #c01c28; }
-    .luma-event-warning { color: #c64600; }
+    .luma-event-error { color: \(errorColor); }
+    .luma-event-warning { color: \(warningColor); }
 
-    .luma-traffic-sent { color: mix(#5e7ea8, @theme_fg_color, 0.2); font-weight: bold; }
+    .luma-traffic-sent { color: mix(\(sentColor), @theme_fg_color, 0.2); font-weight: bold; }
     .luma-traffic-received { color: var(--success-color); font-weight: bold; }
     .luma-traffic-control { color: alpha(@theme_fg_color, 0.45); }
+
+    .luma-conversation-heading, .luma-conversation-ruler, .luma-conversation-corner {
+        background-color: alpha(@theme_fg_color, 0.035);
+    }
+    .luma-conversation-heading, .luma-conversation-corner {
+        border-bottom: 1px solid alpha(@theme_fg_color, 0.12);
+    }
+    .luma-conversation-ruler, .luma-conversation-corner {
+        border-right: 1px solid alpha(@theme_fg_color, 0.12);
+    }
 
     listview.luma-event-detail {
         background: none;
