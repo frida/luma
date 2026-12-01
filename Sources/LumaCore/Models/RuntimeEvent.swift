@@ -45,6 +45,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
 
         public enum Kind: String, Sendable {
             case opened
+            case updated
             case sent
             case received
             case closed
@@ -52,6 +53,7 @@ public struct RuntimeEvent: Identifiable, Sendable {
             public var marker: String {
                 switch self {
                 case .opened: return "++"
+                case .updated: return "~~"
                 case .sent: return ">>"
                 case .received: return "<<"
                 case .closed: return "--"

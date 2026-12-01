@@ -480,6 +480,19 @@ public final class ProcessNode: Identifiable {
                 yieldTraffic(opened, of: found.instrument, details: details, data: nil, placements: [])
                 return true
 
+            case "instrument-stream-update":
+                guard let found = agentStream(in: dict), let current = openStreams[found.stream],
+                    let details = streamUpdateDetails(dict, data: data)
+                else { return false }
+                let updated = RuntimeEvent.Traffic(
+                    streamID: current.streamID, label: dict["label"] as? String ?? current.label, kind: .updated,
+                    streamProtocol: current.streamProtocol, messageProtocol: current.messageProtocol,
+                    local: updatedEndpoint(dict["local"], replacing: current.local),
+                    remote: updatedEndpoint(dict["remote"], replacing: current.remote))
+                openStreams[found.stream] = updated
+                yieldTraffic(updated, of: found.instrument, details: details, data: nil, placements: [])
+                return true
+
             case "instrument-stream-data":
                 guard let found = agentStream(in: dict), let opened = openStreams[found.stream],
                     let kind = (dict["direction"] as? String).flatMap(RuntimeEvent.Traffic.Kind.init(rawValue:)),
@@ -948,6 +961,15 @@ public final class ProcessNode: Identifiable {
             traffic: traffic,
             placements: placements
         ))
+    }
+
+    private func streamUpdateDetails(_ dict: [String: Any], data: [UInt8]?) -> JSInspectValue? {
+        guard let tree = dict["details"] else { return .undefined }
+        return try? JSInspectValue.decodePacked(tree: tree, blobBytes: data)
+    }
+
+    private func updatedEndpoint(_ json: Any?, replacing current: StreamEndpoint?) -> StreamEndpoint? {
+        (json == nil) ? current : StreamEndpoint(json: json)
     }
 
     private func decodeStreamMessage(_ dict: [String: Any], body: [UInt8]) -> RuntimeEvent.Traffic.Message? {

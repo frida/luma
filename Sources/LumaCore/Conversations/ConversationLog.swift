@@ -106,6 +106,9 @@ public final class ConversationLog {
             note(stream: traffic, of: event)
             dissections[traffic.streamID] = StreamDissection(streamID: traffic.streamID, declared: traffic.streamProtocol)
             addEvent(event)
+        case .updated:
+            update(stream: traffic)
+            addEvent(event)
         case .sent, .received:
             note(stream: traffic, of: event)
             if let carried = traffic.message {
@@ -135,6 +138,15 @@ public final class ConversationLog {
             opened: event.timestamp, streamProtocol: traffic.streamProtocol, messageProtocol: traffic.messageProtocol, local: traffic.local,
             remote: traffic.remote)
         nextStreamOrder += 1
+    }
+
+    private func update(stream traffic: RuntimeEvent.Traffic) {
+        guard var stream = streams[traffic.streamID] else { return }
+        stream.label = traffic.label
+        stream.local = traffic.local
+        stream.remote = traffic.remote
+        streams[traffic.streamID] = stream
+        change.streams.insert(traffic.streamID)
     }
 
     private func addCarried(_ carried: RuntimeEvent.Traffic.Message, of event: RuntimeEvent, traffic: RuntimeEvent.Traffic) {
@@ -344,15 +356,15 @@ public enum ConversationEntry: Sendable {
 
 public struct ConversationStream: Identifiable, Sendable {
     public let id: UUID
-    public let label: String
+    public internal(set) var label: String
     public let source: RuntimeEvent.Source
     public let sessionID: UUID?
     public let order: Int
     public let opened: Date
     public internal(set) var streamProtocol: StreamProtocol?
     public let messageProtocol: String?
-    public let local: StreamEndpoint?
-    public let remote: StreamEndpoint?
+    public internal(set) var local: StreamEndpoint?
+    public internal(set) var remote: StreamEndpoint?
     public internal(set) var isOpen = true
     var entryCount = 0
 

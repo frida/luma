@@ -68,11 +68,19 @@ export interface MessageProtocol {
 export type StreamLaneStart = "missed";
 
 export interface StreamHandle {
+    update(changes: StreamUpdate): void;
     sent(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
     received(bytes: ArrayBuffer | ArrayBufferView, options?: StreamTransferOptions): void;
     sentMessage(message: StreamMessage): StreamMessageId;
     receivedMessage(message: StreamMessage): StreamMessageId;
     close(): void;
+}
+
+export interface StreamUpdate {
+    label?: string;
+    details?: unknown;
+    local?: SocketEndpointAddress | null;
+    remote?: SocketEndpointAddress | null;
 }
 
 export type StreamMessageId = number;
@@ -1013,6 +1021,19 @@ function makeStreamOpener(instanceId: string, patterns: InstrumentPatterns, post
         const instanceStreams = openInstrumentStreams.get(instanceId) ?? new Set();
         openInstrumentStreams.set(instanceId, instanceStreams);
         const handle: StreamHandle = {
+            update(changes) {
+                checkOpen();
+                checkStreamUpdate(label, changes);
+                const [tree, blob] = ("details" in changes) ? encodeValue(changes.details) : [undefined, undefined];
+                post("instrument-stream-update", {
+                    stream,
+                    label: changes.label,
+                    details: tree,
+                    local: changes.local,
+                    remote: changes.remote,
+                }, blob);
+                label = changes.label ?? label;
+            },
             sent: transfer("sent"),
             received: transfer("received"),
             sentMessage: carry("sent"),
@@ -1061,6 +1082,14 @@ function checkStreamProtocol(label: string, protocol: StreamProtocol | undefined
     if (protocol !== undefined && !streamProtocols.includes(protocol)) {
         throw new TypeError(`stream ${JSON.stringify(label)}: ${JSON.stringify(protocol)} is not a protocol; use one of ${streamProtocols.join(", ")}`);
     }
+}
+
+function checkStreamUpdate(label: string, { label: newLabel, local, remote }: StreamUpdate): void {
+    if (newLabel !== undefined && typeof newLabel !== "string") {
+        throw new TypeError(`stream ${JSON.stringify(label)}: a label is a string, not ${JSON.stringify(newLabel)}`);
+    }
+    checkStreamEndpoint(label, "local", local);
+    checkStreamEndpoint(label, "remote", remote);
 }
 
 function checkStreamEndpoint(label: string, end: string, endpoint: SocketEndpointAddress | null | undefined): void {

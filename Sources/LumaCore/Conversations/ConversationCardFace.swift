@@ -119,6 +119,7 @@ extension RuntimeEvent.Traffic.Kind {
     public var arrow: String {
         switch self {
         case .opened: return "+"
+        case .updated: return "~"
         case .sent: return "\u{2192}"
         case .received: return "\u{2190}"
         case .closed: return "\u{2212}"

@@ -219,7 +219,7 @@ extension RuntimeEvent {
 
     private func trafficSummary(of traffic: Traffic) -> String {
         switch traffic.kind {
-        case .opened, .closed:
+        case .opened, .updated, .closed:
             let headline = "\(traffic.label) \(traffic.kind.rawValue)"
             return trafficDetails.map { "\(headline) — \($0.summaryText)" } ?? headline
         case .sent, .received:

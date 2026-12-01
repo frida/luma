@@ -17,7 +17,7 @@ final class StreamFramer {
         switch traffic.kind {
         case .sent, .received:
             return await frame(event, carrying: traffic)
-        case .opened:
+        case .opened, .updated:
             return event
         case .closed:
             walks = walks.filter { $0.key.streamID != traffic.streamID }

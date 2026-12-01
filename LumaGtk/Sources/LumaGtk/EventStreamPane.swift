@@ -1054,7 +1054,7 @@ final class EventStreamPane {
         switch traffic {
         case .sent: return "luma-traffic-sent"
         case .received: return "luma-traffic-received"
-        case .opened, .closed: return "luma-traffic-control"
+        case .opened, .updated, .closed: return "luma-traffic-control"
         }
     }
 

@@ -72,7 +72,7 @@ public struct ConversationPalette: Equatable, Sendable {
         switch kind {
         case .sent: return sent
         case .received: return received
-        case .opened, .closed: return dim
+        case .opened, .updated, .closed: return dim
         }
     }
 }

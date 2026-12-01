@@ -219,11 +219,19 @@ public enum CustomInstrumentTypings {
         }
 
         declare interface CustomInstrumentStream {
+            update(changes: CustomInstrumentStreamUpdate): void;
             sent(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
             received(bytes: ArrayBuffer | ArrayBufferView, options?: CustomInstrumentStreamTransfer): void;
             sentMessage(message: CustomInstrumentStreamMessage): CustomInstrumentStreamMessageId;
             receivedMessage(message: CustomInstrumentStreamMessage): CustomInstrumentStreamMessageId;
             close(): void;
+        }
+
+        declare interface CustomInstrumentStreamUpdate {
+            label?: string;
+            details?: unknown;
+            local?: SocketEndpointAddress | null;
+            remote?: SocketEndpointAddress | null;
         }
 
         declare type CustomInstrumentStreamMessageId = number;
