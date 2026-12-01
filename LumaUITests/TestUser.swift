@@ -39,7 +39,7 @@ struct TestUser: Sendable {
     private func seedGitHubToken() throws {
         for dir in candidateTokenDirectories() {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent("re.frida.Luma.github.token")
+            let url = dir.appendingPathComponent("github")
             try? Data(token.utf8).write(to: url, options: .atomic)
         }
     }
@@ -49,7 +49,7 @@ struct TestUser: Sendable {
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
             .appendingPathComponent("re.frida.Luma", isDirectory: true)
-            .appendingPathComponent("tokens", isDirectory: true)
+            .appendingPathComponent("Tokens", isDirectory: true)
         let sandboxed = home
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Containers", isDirectory: true)
@@ -58,7 +58,7 @@ struct TestUser: Sendable {
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
             .appendingPathComponent("re.frida.Luma", isDirectory: true)
-            .appendingPathComponent("tokens", isDirectory: true)
+            .appendingPathComponent("Tokens", isDirectory: true)
         return [plain, sandboxed]
     }
 
