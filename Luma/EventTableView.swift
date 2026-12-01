@@ -355,6 +355,7 @@ final class EventTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         case let column:
             let cell = textCell(in: tableView)
             cell.show(row.text(of: column), alignment: column.alignment, color: row.color(of: column))
+            cell.textField?.setAccessibilityIdentifier(column == .summary ? "event.row" : nil)
             return cell
         }
     }

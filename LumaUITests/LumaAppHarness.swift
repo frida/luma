@@ -24,9 +24,9 @@ final class LumaAppHarness {
 
     func newDocument(timeout: TimeInterval = 10) throws {
         app.activate()
-        app.windows["Welcome to Luma"].buttons["welcome.newProject"].click()
+        app.windows["welcome"].buttons["welcome.newProject"].click()
 
-        let candidate = app.windows.matching(NSPredicate(format: "title != 'Welcome to Luma'")).firstMatch
+        let candidate = app.windows.matching(NSPredicate(format: "identifier != 'welcome'")).firstMatch
         if !candidate.waitForExistence(timeout: timeout) {
             throw LumaAppHarnessError.windowNotFound("no document window after clicking New Project within \(timeout)s")
         }
@@ -178,13 +178,21 @@ final class LumaAppHarness {
     }
 
     func replaceHookCode(_ code: String, timeout: TimeInterval = 30) throws {
+        try replaceCode(code, inEditor: "tracer.hookEditor", timeout: timeout)
+    }
+
+    func replaceCustomInstrumentCode(_ code: String, timeout: TimeInterval = 30) throws {
+        try replaceCode(code, inEditor: "customInstrument.editor", timeout: timeout)
+    }
+
+    private func replaceCode(_ code: String, inEditor identifier: String, timeout: TimeInterval) throws {
         app.activate()
         let window = try requireDocumentWindow()
         window.click()
         let editor = app.descendants(matching: .any)
-            .matching(identifier: "tracer.hookEditor").firstMatch
+            .matching(identifier: identifier).firstMatch
         if !editor.waitForExistence(timeout: timeout) {
-            throw LumaAppHarnessError.elementNotFound("tracer.hookEditor")
+            throw LumaAppHarnessError.elementNotFound(identifier)
         }
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -195,8 +203,11 @@ final class LumaAppHarness {
         app.typeKey("a", modifierFlags: [.command])
         Thread.sleep(forTimeInterval: 0.3)
         app.typeKey("v", modifierFlags: [.command])
-        Thread.sleep(forTimeInterval: 0.5)
-        app.typeKey("s", modifierFlags: [.command])
+        let save = app.descendants(matching: .any).matching(identifier: "saveBar.save").firstMatch
+        if !save.waitForExistence(timeout: timeout) {
+            throw LumaAppHarnessError.elementNotFound("saveBar.save")
+        }
+        save.click()
     }
 
     func switchToREPL(timeout: TimeInterval = 10) throws {

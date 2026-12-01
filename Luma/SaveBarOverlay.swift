@@ -39,6 +39,7 @@ struct SaveBarOverlay: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .help(saveTooltip)
+                    .accessibilityIdentifier("saveBar.save")
             }
         }
         .padding(.horizontal, 12)
