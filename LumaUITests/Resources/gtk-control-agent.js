@@ -58,7 +58,7 @@ const Gio = {
 };
 
 const Application = {
-    getDefault: nativeFn(gtk, 'g_application_get_default', 'pointer', []),
+    getDefault: nativeFn(gio, 'g_application_get_default', 'pointer', []),
 };
 
 const GdkDisplay = {
