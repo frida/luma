@@ -1499,6 +1499,7 @@ final class MainWindow: InstrumentUIHost {
         sessionsList.selectionMode = .single
         sessionsList.add(cssClass: "navigation-sidebar")
         sessionsList.add(cssClass: "luma-tight-sidebar")
+        sessionsList.add(cssClass: "sidebar-sessions")
         sessionsList.onRowSelected { [weak self] _, row in
             MainActor.assumeIsolated {
                 guard let self, let row else { return }

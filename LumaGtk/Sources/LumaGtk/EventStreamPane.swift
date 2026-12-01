@@ -1028,6 +1028,7 @@ final class EventStreamPane {
 
     private static func makeDelta() -> Label {
         let label = makeDimText("")
+        label.add(cssClass: "luma-event-delta")
         label.xalign = 1
         return label
     }
