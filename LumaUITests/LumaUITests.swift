@@ -82,6 +82,52 @@ final class LumaUITests: XCTestCase {
     }
 
     @MainActor
+    func testStreamUpdate() async throws {
+        let alice = try makeUser(label: "alice", tokenEnv: "LUMA_TEST_TOKEN_ALICE")
+        addTeardownBlock { alice.cleanup() }
+
+        let observed = try ObservedProcess()
+        try observed.launch()
+        addTeardownBlock { Task { @MainActor in observed.terminate() } }
+
+        let app = LumaAppHarness(user: alice)
+        app.launch()
+        addTeardownBlock { Task { @MainActor in app.terminate() } }
+
+        try app.newDocument()
+        try app.attach(toProcessNamed: observed.processName)
+        try app.addCustomInstrument()
+
+        let source = """
+        export const instrument: CustomInstrument = {
+            create(ctx) {
+                const stream = ctx.openStream({ label: "stream-before-update" });
+                stream.sent(new Uint8Array([0x61]));
+                stream.update({ label: "stream-after-update", remote: { ip: "192.0.2.1", port: 443 } });
+                stream.sent(new Uint8Array([0x62]));
+                return {
+                    dispose() {
+                        stream.close();
+                    },
+                };
+            },
+        };
+        """
+        try app.replaceCustomInstrumentCode(source)
+        try app.expandEventStream()
+
+        try await waitUntil(timeout: 30) { @MainActor in
+            let summaries = app.app.descendants(matching: .any)
+                .matching(identifier: "event.row").allElementsBoundByIndex
+                .compactMap { $0.value as? String }
+            let updated = summaries.contains { $0.contains("stream-after-update updated") }
+            let sentAfter = summaries.contains { $0.contains("stream-after-update \u{2014}") }
+            print("[testStreamUpdate] event.row total=\(summaries.count) updated=\(updated) sentAfter=\(sentAfter)")
+            return updated && sentAfter
+        }
+    }
+
+    @MainActor
     func testCollaborativeMachoInspection() async throws {
         let bob = try makeUser(label: "bob", tokenEnv: "LUMA_TEST_TOKEN_BOB")
         addTeardownBlock { bob.cleanup() }
