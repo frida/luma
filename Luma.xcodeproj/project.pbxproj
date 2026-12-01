@@ -70,6 +70,7 @@
 			membershipExceptions = (
 				Fixtures/observed.c,
 				"Resources/frida-gadget.config",
+				"Resources/frida-gadget.dylib",
 			);
 			target = 0CB2C66F2FA5411700426A24 /* LumaUITests */;
 		};
