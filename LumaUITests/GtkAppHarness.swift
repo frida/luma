@@ -183,8 +183,8 @@ final class GtkAppHarness: @unchecked Sendable {
         self.device = device
 
         let target = try await waitForGadgetProcess(on: device)
-        let session = try await device.attach(to: target.pid)
-        let script = try await session.createScript(loadAgentSource(), name: "luma-gtk-control")
+        let session = try await device.attach(pid: target.pid)
+        let script = try await session.createScript(source: loadAgentSource(), name: "luma-gtk-control")
         try await script.load()
         self.session = session
         self.script = script
