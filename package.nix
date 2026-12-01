@@ -21,11 +21,11 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "luma";
-  version = "4.1.0";
+  version = "5.0.0";
 
   src = fetchurl {
     url = "https://github.com/frida/luma/releases/download/${finalAttrs.version}/luma-${finalAttrs.version}-ubuntu-26.04-x86_64.deb";
-    hash = "sha256-OmXKBeOm/9X6ZVesH1TduaI01FK5VS+veUmSLq6N9r8=";
+    hash = "sha256-5CdDjQdUG2TJOhmlncrX04gRhk7ceYYhcuzYZdBZQ/Y=";
   };
 
   nativeBuildInputs = [
