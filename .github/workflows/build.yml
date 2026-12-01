@@ -1399,12 +1399,17 @@ jobs:
         run: |
           pip install meson ninja setuptools
 
+      - name: Read vcpkg revision
+        id: vcpkg-revision
+        shell: bash
+        run: echo "commit=$(git -C C:/vcpkg rev-parse HEAD)" >> $GITHUB_OUTPUT
+
       - name: Restore vcpkg cache
         id: vcpkg-cache
         uses: actions/cache/restore@v5
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-${{ matrix.vcpkg_triplet }}-v16
+          key: vcpkg-${{ matrix.vcpkg_triplet }}-${{ steps.vcpkg-revision.outputs.commit }}-v16
 
       - name: Install dependencies via vcpkg
         shell: pwsh
@@ -1419,7 +1424,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-${{ matrix.vcpkg_triplet }}-v16
+          key: vcpkg-${{ matrix.vcpkg_triplet }}-${{ steps.vcpkg-revision.outputs.commit }}-v16
 
       - name: Set up vcpkg environment
         shell: bash
