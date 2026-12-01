@@ -98,7 +98,63 @@ final class LumaUITests: XCTestCase {
         try app.attach(toProcessNamed: observed.processName)
         try app.addCustomInstrument()
 
-        let source = """
+        try app.replaceCustomInstrumentCode(Self.streamUpdatingInstrument)
+        try app.expandEventStream()
+
+        try await waitUntil(timeout: 30) { @MainActor in
+            let summaries = app.app.descendants(matching: .any)
+                .matching(identifier: "event.row").allElementsBoundByIndex
+                .compactMap { $0.value as? String }
+            let updated = summaries.contains { $0.contains("stream-after-update updated") }
+            let sentAfter = summaries.contains { $0.contains("stream-after-update \u{2014}") }
+            print("[testStreamUpdate] event.row total=\(summaries.count) updated=\(updated) sentAfter=\(sentAfter)")
+            return updated && sentAfter
+        }
+    }
+
+    @MainActor
+    func testCollaborativeStreamUpdate() async throws {
+        let alice = try makeUser(label: "alice", tokenEnv: "LUMA_TEST_TOKEN_ALICE")
+        addTeardownBlock { alice.cleanup() }
+        let bob = try makeUser(label: "bob", tokenEnv: "LUMA_TEST_TOKEN_BOB")
+        addTeardownBlock { bob.cleanup() }
+
+        let observed = try ObservedProcess()
+        try observed.launch()
+        addTeardownBlock { Task { @MainActor in observed.terminate() } }
+
+        let aliceApp = LumaAppHarness(user: alice)
+        aliceApp.launch()
+        addTeardownBlock { Task { @MainActor in aliceApp.terminate() } }
+
+        try aliceApp.newDocument()
+        try aliceApp.attach(toProcessNamed: observed.processName)
+        let labID = try aliceApp.enableCollaboration()
+
+        let bobApp = GtkAppHarness(user: bob, binaryURL: try lumaGtkBinaryURL())
+        addTeardownBlock { await bobApp.shutdown() }
+        try await bobApp.launchAndAttach()
+        try await bobApp.joinLab(labID: labID)
+        try await waitUntil(timeout: 30) { [bobApp] in
+            let sessions = try await bobApp.sidebarSessionLabels()
+            print("[testCollaborativeStreamUpdate] bob sessions=\(sessions)")
+            return sessions.contains { $0.contains(observed.processName) }
+        }
+        try await bobApp.expandEventStream()
+
+        try aliceApp.addCustomInstrument()
+        try aliceApp.replaceCustomInstrumentCode(Self.streamUpdatingInstrument)
+
+        try await waitUntil(timeout: 30) { [bobApp] in
+            let messages = try await bobApp.eventMessages()
+            let updated = messages.contains { $0.contains("stream-after-update updated") }
+            let sentAfter = messages.contains { $0.contains("stream-after-update \u{2014}") }
+            print("[testCollaborativeStreamUpdate] bob messages=\(messages.count) updated=\(updated) sentAfter=\(sentAfter)")
+            return updated && sentAfter
+        }
+    }
+
+    private static let streamUpdatingInstrument = """
         export const instrument: CustomInstrument = {
             create(ctx) {
                 const stream = ctx.openStream({ label: "stream-before-update" });
@@ -113,19 +169,6 @@ final class LumaUITests: XCTestCase {
             },
         };
         """
-        try app.replaceCustomInstrumentCode(source)
-        try app.expandEventStream()
-
-        try await waitUntil(timeout: 30) { @MainActor in
-            let summaries = app.app.descendants(matching: .any)
-                .matching(identifier: "event.row").allElementsBoundByIndex
-                .compactMap { $0.value as? String }
-            let updated = summaries.contains { $0.contains("stream-after-update updated") }
-            let sentAfter = summaries.contains { $0.contains("stream-after-update \u{2014}") }
-            print("[testStreamUpdate] event.row total=\(summaries.count) updated=\(updated) sentAfter=\(sentAfter)")
-            return updated && sentAfter
-        }
-    }
 
     @MainActor
     func testCollaborativeMachoInspection() async throws {
