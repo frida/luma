@@ -169,6 +169,13 @@ final class LumaAppHarness {
             throw LumaAppHarnessError.elementNotFound("addInstrument.add")
         }
         addButton.click()
+
+        let hookRow = app.descendants(matching: .any)
+            .matching(identifier: "sidebar.tracerHook.\(pattern)").firstMatch
+        if !hookRow.waitForExistence(timeout: timeout) {
+            throw LumaAppHarnessError.elementNotFound("sidebar.tracerHook.\(pattern)")
+        }
+        hookRow.click()
     }
 
     func expandEventStream(timeout: TimeInterval = 10) throws {

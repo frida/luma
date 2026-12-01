@@ -84,6 +84,7 @@ private struct TracerSidebarHookRow: View {
                 }
             }
         )
+        .accessibilityIdentifier("sidebar.tracerHook.\(hook.displayName)")
         .contextMenu {
             Button {
                 toggleEnabled()
