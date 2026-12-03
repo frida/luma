@@ -1,3 +1,5 @@
+import { ProcessSymbolicator } from "./process-symbolicator.js";
+
 export interface SymbolicateResult {
     module: string;
     name: string;
@@ -13,19 +15,79 @@ interface ExportEntry {
 }
 
 const exportIndexByModule = new Map<string, ExportEntry[]>();
+let currentTaskSymbolicator: ProcessSymbolicator | null = null;
+let moduleObserver: ModuleObserver | null = null;
+let objcResolver: ApiResolver | null = null;
+const objcMethodAddresses = new Map<string, NativePointer>();
 
 export function symbolicate(addresses: string[]): (SymbolicateResult | null)[] {
-    return addresses.map(address => {
-        const p = ptr(address);
-        const sym = DebugSymbol.fromAddress(p);
+    if (Process.platform === "darwin") {
+        const symbolicator = obtainCurrentTaskSymbolicator();
+        return addresses.map(address => symbolicator.symbolicate(address) ?? synthesizedResult(ptr(address)));
+    }
 
-        const name = sym.name;
-        if (name !== null) {
-            return debugSymbolResult(sym, name);
-        }
+    return addresses.map(address => debugSymbolOrExportResult(ptr(address)));
+}
 
-        return nearestExportResult(p);
+function obtainCurrentTaskSymbolicator(): ProcessSymbolicator {
+    moduleObserver ??= Process.attachModuleObserver({
+        onAdded: discardCurrentTaskSymbolicator,
+        onRemoved: discardCurrentTaskSymbolicator,
     });
+    currentTaskSymbolicator ??= ProcessSymbolicator.forCurrentTask();
+    return currentTaskSymbolicator;
+}
+
+function discardCurrentTaskSymbolicator() {
+    currentTaskSymbolicator?.dispose();
+    currentTaskSymbolicator = null;
+}
+
+function synthesizedResult(address: NativePointer): SymbolicateResult | null {
+    return objcMethodResult(address) ?? nearestExportResult(address);
+}
+
+function objcMethodResult(address: NativePointer): SymbolicateResult | null {
+    const sym = DebugSymbol.fromAddress(address);
+    const name = sym.name;
+    if (name === null || !isObjCMethodName(name)) {
+        return null;
+    }
+
+    const result: SymbolicateResult = {
+        module: sym.moduleName as string,
+        name,
+    };
+    const offset = address.sub(objcMethodAddress(name)).toUInt32();
+    if (offset !== 0) {
+        result.offset = offset;
+    }
+    return result;
+}
+
+function isObjCMethodName(name: string): boolean {
+    return name.startsWith("-[") || name.startsWith("+[");
+}
+
+function objcMethodAddress(name: string): NativePointer {
+    let address = objcMethodAddresses.get(name);
+    if (address === undefined) {
+        objcResolver ??= new ApiResolver("objc");
+        address = objcResolver.enumerateMatches(name)[0].address.strip();
+        objcMethodAddresses.set(name, address);
+    }
+    return address;
+}
+
+function debugSymbolOrExportResult(address: NativePointer): SymbolicateResult | null {
+    const sym = DebugSymbol.fromAddress(address);
+
+    const name = sym.name;
+    if (name !== null) {
+        return debugSymbolResult(sym, name);
+    }
+
+    return nearestExportResult(address);
 }
 
 function debugSymbolResult(sym: DebugSymbol, name: string): SymbolicateResult {

@@ -1,13 +1,22 @@
-import type { SymbolicateResult } from "../core/symbolicate.js";
+import type { SymbolicateResult } from "./symbolicate.js";
 
 export class ProcessSymbolicator {
     #handle: CSTypeRef;
 
-    constructor(pid: number) {
+    static tracking(pid: number): ProcessSymbolicator {
         const handle = coreSymbolication().createWithPidFlagsAndNotification(pid, TRACK_DYLD_ACTIVITY, NULL);
         if (isNull(handle)) {
             throw new Error(`Unable to symbolicate process ${pid}`);
         }
+        return new ProcessSymbolicator(handle);
+    }
+
+    static forCurrentTask(): ProcessSymbolicator {
+        const machTaskSelf = Module.getGlobalExportByName("mach_task_self_").readU32();
+        return new ProcessSymbolicator(coreSymbolication().createWithTask(machTaskSelf));
+    }
+
+    private constructor(handle: CSTypeRef) {
         this.#handle = handle;
     }
 
@@ -15,12 +24,9 @@ export class ProcessSymbolicator {
         coreSymbolication().release(this.#handle);
     }
 
-    symbolicate(addresses: string[]): (SymbolicateResult | null)[] {
-        return addresses.map(address => this.#symbolicateAddress(uint64(address)));
-    }
-
-    #symbolicateAddress(address: UInt64): SymbolicateResult | null {
+    symbolicate(hexAddress: string): SymbolicateResult | null {
         const cs = coreSymbolication();
+        const address = uint64(hexAddress);
 
         const symbol = cs.getSymbolWithAddressAtTime(this.#handle, address, NOW);
         if (isNull(symbol)) {
@@ -88,6 +94,7 @@ function loadCoreSymbolication() {
 
     return {
         createWithPidFlagsAndNotification: fn("CSSymbolicatorCreateWithPidFlagsAndNotification", ref, ["int", "uint32", "pointer"]),
+        createWithTask: fn("CSSymbolicatorCreateWithTask", ref, ["uint"]),
         release: fn("CSRelease", "void", [ref]),
         getSymbolWithAddressAtTime: fn("CSSymbolicatorGetSymbolWithAddressAtTime", ref, [ref, "uint64", "uint64"]),
         getSourceInfoWithAddressAtTime: fn("CSSymbolicatorGetSourceInfoWithAddressAtTime", ref, [ref, "uint64", "uint64"]),

@@ -1,5 +1,5 @@
 import { TraceBuffer, TraceBufferReader } from "frida-itrace";
-import { ProcessSymbolicator } from "./process-symbolicator.js";
+import { ProcessSymbolicator } from "../core/process-symbolicator.js";
 
 const readers = new Map<string, TraceBufferReader>();
 const symbolicators = new Map<number, ProcessSymbolicator>();
@@ -35,12 +35,13 @@ rpc.exports = {
 
     trackSymbols(pid: number) {
         if (!symbolicators.has(pid)) {
-            symbolicators.set(pid, new ProcessSymbolicator(pid));
+            symbolicators.set(pid, ProcessSymbolicator.tracking(pid));
         }
     },
 
     symbolicate(pid: number, addresses: string[]) {
-        return symbolicators.get(pid)!.symbolicate(addresses);
+        const symbolicator = symbolicators.get(pid)!;
+        return addresses.map(address => symbolicator.symbolicate(address));
     },
 
     untrackSymbols(pid: number) {
