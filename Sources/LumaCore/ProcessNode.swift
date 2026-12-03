@@ -125,6 +125,14 @@ public final class ProcessNode: Identifiable {
 
     private let drainService: SystemDrainService?
     private let blobStore: BlobStore?
+    private var symbolSource: SymbolSource = .agent
+
+    private enum SymbolSource {
+        case agent
+        case agentTrackedBySystem(SystemDrainService)
+        case system(SystemDrainService)
+        case unavailable
+    }
 
     public var onResolveBlockNames: (@MainActor ([UInt64]) async -> [String])?
 
@@ -203,7 +211,9 @@ public final class ProcessNode: Identifiable {
             for await event in session.events {
                 switch event {
                 case .detached(let reason, _):
+                    self.retireAgentAsSymbolSource()
                     await self.finalizePendingTracesOnCrash()
+                    await self.stopTrackingProcessSymbols()
                     self.failInitialModulesSnapshotWaitersIfNeeded()
                     self.failFileTransferChannels()
                     self._detachEvents.yield(reason)
@@ -1588,7 +1598,16 @@ public final class ProcessNode: Identifiable {
     }
 
     public func symbolicate(addresses: [UInt64]) async throws -> [SymbolicateResult?] {
-        let raw = try await script.exports.symbolicate(addresses.map { String(format: "0x%llx", $0) })
+        let hexAddresses = addresses.map { String(format: "0x%llx", $0) }
+        let raw: Any?
+        switch symbolSource {
+        case .agent, .agentTrackedBySystem:
+            raw = try await script.exports.symbolicate(hexAddresses)
+        case .system(let drainService):
+            raw = try await drainService.symbolicate(pid: pid, addresses: hexAddresses)
+        case .unavailable:
+            throw LumaCoreError.invalidOperation("The process is gone")
+        }
 
         guard let arr = raw as? [Any], arr.count == addresses.count else {
             throw LumaCoreError.protocolViolation("Invalid reply")
@@ -2039,8 +2058,14 @@ public final class ProcessNode: Identifiable {
             return "in-agent"
         }
 
+        await trackProcessSymbols(with: drainService)
         startSystemDrainTimer(for: sessionId)
         return "system"
+    }
+
+    private func trackProcessSymbols(with drainService: SystemDrainService) async {
+        guard case .agent = symbolSource, await drainService.trackSymbols(pid: pid) else { return }
+        symbolSource = .agentTrackedBySystem(drainService)
     }
 
     func handleITraceChunk(sessionId: String, data: [UInt8], lost: Int) {
@@ -2258,6 +2283,32 @@ public final class ProcessNode: Identifiable {
             for sessionId in drainedSessions {
                 _ = try? await drainService.close(sessionId: sessionId)
             }
+        }
+
+        await stopTrackingProcessSymbols()
+    }
+
+    private func retireAgentAsSymbolSource() {
+        switch symbolSource {
+        case .agent:
+            symbolSource = .unavailable
+        case .agentTrackedBySystem(let drainService):
+            symbolSource = .system(drainService)
+        case .system, .unavailable:
+            break
+        }
+    }
+
+    private func stopTrackingProcessSymbols() async {
+        switch symbolSource {
+        case .agentTrackedBySystem(let drainService):
+            symbolSource = .agent
+            await drainService.untrackSymbols(pid: pid)
+        case .system(let drainService):
+            symbolSource = .unavailable
+            await drainService.untrackSymbols(pid: pid)
+        case .agent, .unavailable:
+            break
         }
     }
 

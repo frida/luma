@@ -40,6 +40,23 @@ public final class SystemDrainService {
         try await script?.exports.close(sessionId) as? [UInt8]
     }
 
+    func trackSymbols(pid: UInt) async -> Bool {
+        do {
+            try await script?.exports.trackSymbols(Int(pid))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func symbolicate(pid: UInt, addresses: [String]) async throws -> Any? {
+        try await script?.exports.symbolicate(Int(pid), addresses)
+    }
+
+    func untrackSymbols(pid: UInt) async {
+        _ = try? await script?.exports.untrackSymbols(Int(pid))
+    }
+
     func shutdown() async {
         if let script {
             try? await script.unload()
