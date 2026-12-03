@@ -210,77 +210,92 @@ public enum ITraceDecoder {
 
     // MARK: - Binary Buffer Parsing (frida-itrace v5)
 
-    public static func parseRawBuffer(
-        _ rawData: Data,
-        hookTarget: String?,
-        prologueBytes: String?
-    ) -> (traceData: Data, metadataJSON: Data, panics: [String]) {
-        let bytes = [UInt8](rawData)
-        var offset = 0
+    struct RawStream {
+        private(set) var traceData = Data()
+        private(set) var panics: [String] = []
+        private(set) var framing: Framing = .intact
+        private var regSpecs: [[String: Any]] = []
+        private var blocks: [[String: Any]] = []
+        private var blockRecordSizes: [UInt64: Int] = [:]
+        private var unparsed: [UInt8] = []
 
-        var regSpecs: [[String: Any]] = []
-        var blocks: [[String: Any]] = []
-        var traceRecords = Data()
-        var blockRecordSizes: [UInt64: Int] = [:]
-        var panics: [String] = []
-
-        while offset + 8 <= bytes.count {
-            let sentinel = readUInt64(bytes, at: offset)
-
-            if sentinel != 0 {
-                guard let recordSize = blockRecordSizes[sentinel] else {
-                    break
-                }
-                guard offset + recordSize <= bytes.count else { break }
-                traceRecords.append(contentsOf: bytes[offset..<(offset + recordSize)])
-                offset += recordSize
-            } else {
-                guard offset + 16 <= bytes.count else { break }
-                let eventType = readUInt32(bytes, at: offset + 8)
-                let payloadSize = Int(readUInt32(bytes, at: offset + 12))
-                let payloadStart = offset + 16
-                guard payloadStart + payloadSize <= bytes.count else { break }
-
-                switch eventType {
-                case 1:
-                    let block = parseCompileEvent(bytes, at: payloadStart, size: payloadSize)
-                    if let addr = block["address"] as? UInt64,
-                        let recordSize = block["record_size"] as? Int
-                    {
-                        blockRecordSizes[addr] = recordSize
-                    }
-                    blocks.append(serializeBlockForJSON(block))
-
-                case 2:
-                    regSpecs = parseStartEvent(bytes, at: payloadStart, size: payloadSize)
-
-                case 3:
-                    break
-
-                case 4:
-                    let msg = String(bytes: bytes[payloadStart..<(payloadStart + payloadSize)], encoding: .utf8) ?? "unknown"
-                    panics.append(msg)
-
-                default:
-                    break
-                }
-
-                offset = payloadStart + payloadSize
-            }
+        enum Framing {
+            case intact
+            case broken
         }
 
-        var metadata: [String: Any] = [
-            "hookId": "",
-            "callIndex": 0,
-            "regSpecs": regSpecs,
-            "blocks": blocks,
-        ]
-        if let hookTarget { metadata["hookTarget"] = hookTarget }
-        if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
+        mutating func append(_ chunk: some Collection<UInt8>) {
+            guard case .intact = framing else { return }
+            unparsed.append(contentsOf: chunk)
+            let consumed = parseRecords()
+            unparsed.removeFirst(consumed)
+        }
 
-        let metadataJSON = (try? JSONSerialization.data(withJSONObject: metadata)) ?? Data()
+        func metadataJSON(hookTarget: String?, prologueBytes: String?) -> Data {
+            var metadata: [String: Any] = [
+                "hookId": "",
+                "callIndex": 0,
+                "regSpecs": regSpecs,
+                "blocks": blocks,
+            ]
+            if let hookTarget { metadata["hookTarget"] = hookTarget }
+            if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
 
-        return (traceData: traceRecords, metadataJSON: metadataJSON, panics: panics)
+            return (try? JSONSerialization.data(withJSONObject: metadata)) ?? Data()
+        }
+
+        private mutating func parseRecords() -> Int {
+            let bytes = unparsed
+            var offset = 0
+
+            while offset + 8 <= bytes.count {
+                let sentinel = readUInt64(bytes, at: offset)
+
+                if sentinel != 0 {
+                    guard let recordSize = blockRecordSizes[sentinel] else {
+                        framing = .broken
+                        return bytes.count
+                    }
+                    guard offset + recordSize <= bytes.count else { break }
+                    traceData.append(contentsOf: bytes[offset..<(offset + recordSize)])
+                    offset += recordSize
+                } else {
+                    guard offset + 16 <= bytes.count else { break }
+                    let eventType = readUInt32(bytes, at: offset + 8)
+                    let payloadSize = Int(readUInt32(bytes, at: offset + 12))
+                    let payloadStart = offset + 16
+                    guard payloadStart + payloadSize <= bytes.count else { break }
+
+                    switch eventType {
+                    case 1:
+                        let block = parseCompileEvent(bytes, at: payloadStart, size: payloadSize)
+                        if let addr = block["address"] as? UInt64,
+                            let recordSize = block["record_size"] as? Int
+                        {
+                            blockRecordSizes[addr] = recordSize
+                        }
+                        blocks.append(serializeBlockForJSON(block))
+
+                    case 2:
+                        regSpecs = parseStartEvent(bytes, at: payloadStart, size: payloadSize)
+
+                    case 3:
+                        break
+
+                    case 4:
+                        let msg = String(bytes: bytes[payloadStart..<(payloadStart + payloadSize)], encoding: .utf8) ?? "unknown"
+                        panics.append(msg)
+
+                    default:
+                        break
+                    }
+
+                    offset = payloadStart + payloadSize
+                }
+            }
+
+            return offset
+        }
     }
 
     private static func parseCompileEvent(_ bytes: [UInt8], at start: Int, size: Int) -> [String: Any] {

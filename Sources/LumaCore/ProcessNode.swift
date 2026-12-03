@@ -143,8 +143,12 @@ public final class ProcessNode: Identifiable {
         let startedAt: Date
         var hookTarget: String?
         var prologueBytes: String?
-        var accumulated: Data
+        var stream: ITraceDecoder.RawStream
         var lost: Int
+
+        var metadataJSON: Data {
+            stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes)
+        }
     }
 
     public init(
@@ -2037,7 +2041,7 @@ public final class ProcessNode: Identifiable {
             startedAt: Date(),
             hookTarget: hookTarget,
             prologueBytes: prologueBytes,
-            accumulated: Data(),
+            stream: ITraceDecoder.RawStream(),
             lost: 0
         )
         pendingTraces[sessionId] = pending
@@ -2069,33 +2073,48 @@ public final class ProcessNode: Identifiable {
     }
 
     func handleITraceChunk(sessionId: String, data: [UInt8], lost: Int) {
-        pendingTraces[sessionId]?.accumulated.append(contentsOf: data)
+        appendTraceData(data, sessionId: sessionId)
         pendingTraces[sessionId]?.lost = lost
         scheduleRunningTraceEmit(sessionId: sessionId)
     }
 
     func handleITraceStop(sessionId: String, lost: Int, data: [UInt8]?) async {
-        if let task = systemDrainTasks.removeValue(forKey: sessionId), let drainService {
-            task.cancel()
-            do {
-                let sysLost = await drainService.lost(sessionId: sessionId)
-                if let finalChunk = try await drainService.close(sessionId: sessionId), !finalChunk.isEmpty {
-                    pendingTraces[sessionId]?.accumulated.append(contentsOf: finalChunk)
-                }
-                let mergedLost = max(pendingTraces[sessionId]?.lost ?? 0, sysLost)
-                pendingTraces[sessionId]?.lost = mergedLost
-            } catch {
-            }
-        }
+        await finishSystemDrain(sessionId: sessionId)
 
-        if let data, !data.isEmpty {
-            pendingTraces[sessionId]?.accumulated.append(contentsOf: data)
+        if let data {
+            appendTraceData(data, sessionId: sessionId)
         }
-
-        let currentLost = pendingTraces[sessionId]?.lost ?? 0
-        pendingTraces[sessionId]?.lost = max(currentLost, lost)
+        recordLost(lost, sessionId: sessionId)
 
         await finalizeTrace(sessionId: sessionId)
+    }
+
+    private func finishSystemDrain(sessionId: String) async {
+        guard let task = systemDrainTasks.removeValue(forKey: sessionId), let drainService else { return }
+        task.cancel()
+
+        let lost = await drainService.lost(sessionId: sessionId)
+        if let finalChunk = try? await drainService.close(sessionId: sessionId) {
+            appendTraceData(finalChunk, sessionId: sessionId)
+        }
+        recordLost(lost, sessionId: sessionId)
+    }
+
+    private func appendTraceData(_ data: [UInt8], sessionId: String) {
+        guard case .intact = pendingTraces[sessionId]?.stream.framing else { return }
+        pendingTraces[sessionId]?.stream.append(data)
+        guard let stream = pendingTraces[sessionId]?.stream, case .broken = stream.framing else { return }
+        let decodable = ByteCountFormatter.string(fromByteCount: Int64(stream.traceData.count), countStyle: .binary)
+        yieldEngineEvent(
+            subsystem: "itrace",
+            level: .warning,
+            text: "The trace buffer overflowed and dropped a block's description, so nothing after the first \(decodable) can be decoded"
+        )
+    }
+
+    private func recordLost(_ lost: Int, sessionId: String) {
+        guard let pending = pendingTraces[sessionId] else { return }
+        pendingTraces[sessionId]?.lost = max(pending.lost, lost)
     }
 
     private func scheduleRunningTraceEmit(sessionId: String) {
@@ -2120,7 +2139,6 @@ public final class ProcessNode: Identifiable {
 
     private func makeRunningTrace(sessionId: String) -> ITrace? {
         guard let pending = pendingTraces[sessionId] else { return nil }
-        let (traceData, metadataJSON, _) = decodeAccumulated(pending: pending)
         return ITrace(
             id: pending.id,
             sessionID: sessionID,
@@ -2128,41 +2146,38 @@ public final class ProcessNode: Identifiable {
             displayName: pending.displayName,
             startedAt: pending.startedAt,
             stoppedAt: nil,
-            metadataJSON: metadataJSON,
-            dataSize: traceData.count,
+            metadataJSON: pending.metadataJSON,
+            dataSize: pending.stream.traceData.count,
             lost: pending.lost
         )
     }
 
     public func livePendingTraceData(traceID: UUID) -> Data? {
         for pending in pendingTraces.values where pending.id == traceID {
-            return decodeAccumulated(pending: pending).traceData
+            return pending.stream.traceData
         }
         return nil
-    }
-
-    private func decodeAccumulated(pending: PendingTrace) -> (traceData: Data, metadataJSON: Data, panics: [String]) {
-        return ITraceDecoder.parseRawBuffer(
-            pending.accumulated,
-            hookTarget: pending.hookTarget,
-            prologueBytes: pending.prologueBytes
-        )
     }
 
     private func startSystemDrainTimer(for sessionId: String) {
         systemDrainTasks[sessionId] = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.systemDrainInterval)
-
-                guard let self, let drainService = self.drainService else { break }
-                if self.pendingTraces[sessionId] == nil { break }
+                guard let self, let drainService = self.drainService, self.pendingTraces[sessionId] != nil else { break }
 
                 do {
-                    if let chunk = try await drainService.drain(sessionId: sessionId), !chunk.isEmpty {
-                        self.pendingTraces[sessionId]?.accumulated.append(contentsOf: chunk)
-                        self.scheduleRunningTraceEmit(sessionId: sessionId)
+                    guard let chunk = try await drainService.drain(sessionId: sessionId), !chunk.isEmpty else {
+                        try? await Task.sleep(nanoseconds: Self.systemDrainInterval)
+                        continue
                     }
+                    self.appendTraceData(chunk, sessionId: sessionId)
+                    self.recordLost(await drainService.lost(sessionId: sessionId), sessionId: sessionId)
+                    self.scheduleRunningTraceEmit(sessionId: sessionId)
                 } catch {
+                    self.yieldEngineEvent(
+                        subsystem: "itrace",
+                        level: .error,
+                        text: "Draining the trace failed: \(error.localizedDescription)"
+                    )
                     break
                 }
             }
@@ -2174,8 +2189,9 @@ public final class ProcessNode: Identifiable {
         systemDrainTasks.removeValue(forKey: sessionId)?.cancel()
         guard let pending = pendingTraces.removeValue(forKey: sessionId) else { return }
 
-        var (traceData, metadataJSON, panics) = decodeAccumulated(pending: pending)
-        for panic in panics {
+        var traceData = pending.stream.traceData
+        var metadataJSON = pending.metadataJSON
+        for panic in pending.stream.panics {
             yieldEngineEvent(subsystem: "itrace", level: .error, text: "Panic: \(panic)")
         }
         if case .functionCall = pending.origin {
@@ -2258,15 +2274,7 @@ public final class ProcessNode: Identifiable {
         try? await Task.sleep(nanoseconds: 250_000_000)
         let keys = Array(pendingTraces.keys)
         for key in keys {
-            if let task = systemDrainTasks.removeValue(forKey: key), let drainService {
-                task.cancel()
-                do {
-                    if let finalChunk = try await drainService.close(sessionId: key), !finalChunk.isEmpty {
-                        pendingTraces[key]?.accumulated.append(contentsOf: finalChunk)
-                    }
-                } catch {
-                }
-            }
+            await finishSystemDrain(sessionId: key)
             await finalizeTrace(sessionId: key)
         }
     }
