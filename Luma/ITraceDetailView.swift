@@ -36,7 +36,7 @@ struct ITraceDetailView: View {
         engine.tracesBySession[session.id]?.first(where: { $0.id == trace.id }) ?? trace
     }
 
-    @State private var lastDecodedSize: Int = -1
+    @State private var lastDecodedRevision: LumaCore.ITrace.Revision?
     @State private var redecodeTask: Task<Void, Never>?
     @State private var loadProgress: (loaded: Int, total: Int)?
     @State private var serverTotalSize: Int = 0
@@ -133,15 +133,15 @@ struct ITraceDetailView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { decodeTrace() }
-        .onChange(of: liveTrace.dataSize) { _, newSize in
-            scheduleRedecodeIfNeeded(currentSize: newSize)
+        .onChange(of: liveTrace.revision) { _, revision in
+            scheduleRedecodeIfNeeded(for: revision)
         }
         .task(id: trace.id) {
             for await invalidation in engine.traceCacheInvalidations
                 where invalidation.traceID == trace.id
             {
                 serverTotalSize = invalidation.knownTotalSize
-                scheduleRedecodeIfNeeded(currentSize: invalidation.knownTotalSize)
+                scheduleRedecodeIfNeeded(for: .init(dataSize: invalidation.knownTotalSize, isRunning: liveTrace.isRunning))
             }
         }
         .onChange(of: colorScheme) { _, _ in
@@ -175,8 +175,8 @@ struct ITraceDetailView: View {
         }
     }
 
-    private func scheduleRedecodeIfNeeded(currentSize: Int) {
-        guard currentSize != lastDecodedSize else { return }
+    private func scheduleRedecodeIfNeeded(for revision: LumaCore.ITrace.Revision) {
+        guard revision != lastDecodedRevision else { return }
         redecodeTask?.cancel()
         redecodeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -467,7 +467,7 @@ struct ITraceDetailView: View {
                 )
 
                 decoded = result
-                lastDecodedSize = snapshot.dataSize
+                lastDecodedRevision = snapshot.revision
 
                 if isFirstDecode {
                     if !result.functionCalls.isEmpty {

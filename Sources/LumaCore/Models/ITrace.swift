@@ -98,6 +98,18 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
 
     public var isRunning: Bool { stoppedAt == nil }
 
+    public var revision: Revision { Revision(dataSize: dataSize, isRunning: isRunning) }
+
+    public struct Revision: Equatable, Sendable {
+        public let dataSize: Int
+        public let isRunning: Bool
+
+        public init(dataSize: Int, isRunning: Bool) {
+            self.dataSize = dataSize
+            self.isRunning = isRunning
+        }
+    }
+
     private static let wireEncoder: JSONEncoder = {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601

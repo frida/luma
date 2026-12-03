@@ -25,7 +25,7 @@ final class ITraceDetailView {
     private var showingGraph = true
     private var compareButton: Button?
     private var stopButton: Button?
-    private var lastDecodedSize: Int = 0
+    private var lastDecodedRevision: ITrace.Revision?
     private var redecodeTask: Task<Void, Never>?
     private var captionLabel: Label?
     private let baseCaption: String
@@ -134,6 +134,7 @@ final class ITraceDetailView {
 
         let metadataJSON = trace.metadataJSON
         let initialSize = trace.dataSize
+        let initialIsRunning = trace.isRunning
         let sid = sessionID
         let eng = engine
         Task { @MainActor [weak self] in
@@ -161,7 +162,7 @@ final class ITraceDetailView {
                 )
                 self?.updateProgress(loaded: nil, total: nil)
                 let decoded = try ITraceDecoder.decode(traceData: traceData, metadataJSON: metadataJSON)
-                self?.lastDecodedSize = traceData.count
+                self?.lastDecodedRevision = ITrace.Revision(dataSize: traceData.count, isRunning: initialIsRunning)
                 result = .success(decoded)
             } catch {
                 self?.updateProgress(loaded: nil, total: nil)
@@ -217,10 +218,10 @@ final class ITraceDetailView {
     }
 
     func update(with trace: ITrace) {
-        let previousSize = self.trace.dataSize
+        let previousRevision = self.trace.revision
         self.trace = trace
         stopButton?.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
-        if trace.dataSize != previousSize {
+        if trace.revision != previousRevision {
             scheduleRedecode()
         }
     }
@@ -235,8 +236,8 @@ final class ITraceDetailView {
     }
 
     private func startRedecode() {
-        let expected = max(trace.dataSize, serverTotalSize)
-        guard expected != lastDecodedSize else { return }
+        let expected = ITrace.Revision(dataSize: max(trace.dataSize, serverTotalSize), isRunning: trace.isRunning)
+        guard expected != lastDecodedRevision else { return }
         let traceID = trace.id
         let metadataJSON = trace.metadataJSON
         let sid = sessionID
@@ -245,9 +246,9 @@ final class ITraceDetailView {
             await Task.yield()
             let result: Result<DecodedITrace, Error>
             do {
-                let traceData = try await eng.loadTraceData(traceID: traceID, sessionID: sid, expectedSize: expected)
+                let traceData = try await eng.loadTraceData(traceID: traceID, sessionID: sid, expectedSize: expected.dataSize)
                 let decoded = try ITraceDecoder.decode(traceData: traceData, metadataJSON: metadataJSON)
-                self?.lastDecodedSize = traceData.count
+                self?.lastDecodedRevision = ITrace.Revision(dataSize: traceData.count, isRunning: expected.isRunning)
                 result = .success(decoded)
             } catch {
                 result = .failure(error)
