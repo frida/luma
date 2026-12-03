@@ -4424,6 +4424,9 @@ final class MainWindow: InstrumentUIHost {
                     self?.rehost(sessionID: session.id)
                 })
             }
+            if let spawnOptions = spawnOptionsItem(for: session) {
+                hosting.append(spawnOptions)
+            }
             ContextMenu.present([
                 hosting,
                 [.init("Delete Session", destructive: true) { [weak self] in self?.confirmDeleteSession(session) }],
@@ -4447,6 +4450,9 @@ final class MainWindow: InstrumentUIHost {
                 self?.reestablishSession(id: session.id)
             })
         }
+        if let spawnOptions = spawnOptionsItem(for: session) {
+            topSection.append(spawnOptions)
+        }
 
         var armingSection: [ContextMenu.Item] = []
         if isArmed(session) {
@@ -4460,6 +4466,14 @@ final class MainWindow: InstrumentUIHost {
             armingSection,
             [.init("Delete Session", destructive: true) { [weak self] in self?.confirmDeleteSession(session) }],
         ], at: anchor, x: x, y: y)
+    }
+
+    private func spawnOptionsItem(for session: LumaCore.ProcessSession) -> ContextMenu.Item? {
+        guard let engine, case .spawn(let config) = session.kind, engine.canTakeHosting(session) else { return nil }
+        return .init("Spawn Options…") { [weak self] in
+            guard let self else { return }
+            SpawnOptionsDialog(engine: engine, sessionID: session.id, config: config).present(parent: window)
+        }
     }
 
     private func isArmed(_ session: LumaCore.ProcessSession) -> Bool {

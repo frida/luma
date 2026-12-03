@@ -16,6 +16,7 @@ struct PhoneSessionsListView: View {
 
     @State private var pendingKillSession: LumaCore.ProcessSession?
     @State private var pendingDeleteSession: LumaCore.ProcessSession?
+    @State private var spawnOptionsSession: LumaCore.ProcessSession?
     @State private var isShowingNotebook = false
     @State private var isShowingPlayground = false
     @State private var isShowingMissions = false
@@ -140,6 +141,11 @@ struct PhoneSessionsListView: View {
         .sheet(isPresented: $isShowingCustomInstruments) {
             PhoneCustomInstrumentsSheet(engine: engine)
         }
+        .sheet(item: $spawnOptionsSession) { session in
+            if case .spawn(let config) = session.kind {
+                SpawnOptionsSheet(engine: engine, sessionID: session.id, config: config)
+            }
+        }
         .sheet(
                 item: Binding(
                     get: { picker.context },
@@ -241,6 +247,15 @@ struct PhoneSessionsListView: View {
                                 Label("Reestablish", systemImage: "arrow.clockwise")
                             }
                             .tint(.blue)
+                        }
+
+                        if case .spawn = session.kind, engine.canTakeHosting(session) {
+                            Button {
+                                spawnOptionsSession = session
+                            } label: {
+                                Label("Options", systemImage: "slider.horizontal.3")
+                            }
+                            .tint(.gray)
                         }
                     }
                 }

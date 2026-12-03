@@ -69,8 +69,8 @@ final class TargetPicker {
     private let programBrowseButton: Button
     private let programPathRow: Box
 
-    private let appSubmodeForm: SpawnSubmodeForm
-    private let programSubmodeForm: SpawnSubmodeForm
+    private let appSpawnOptionsForm: SpawnOptionsForm
+    private let programSpawnOptionsForm: SpawnOptionsForm
     private let spawnFormStack: Box
     private let appFormBox: Box
     private let programFormBox: Box
@@ -203,8 +203,8 @@ final class TargetPicker {
         programPathRow.append(child: programPathEntry)
         programPathRow.append(child: programBrowseButton)
 
-        appSubmodeForm = SpawnSubmodeForm()
-        programSubmodeForm = SpawnSubmodeForm()
+        appSpawnOptionsForm = SpawnOptionsForm(target: .application)
+        programSpawnOptionsForm = SpawnOptionsForm(target: .program)
 
         modeStack = Box(orientation: .vertical, spacing: 0)
         attachPane = Box(orientation: .vertical, spacing: 0)
@@ -698,11 +698,11 @@ final class TargetPicker {
         appFormBox.append(child: appLoading)
         appFormBox.append(child: appError)
         appFormBox.append(child: appEmpty)
-        appFormBox.append(child: buildSpawnSubmodeSections(for: appSubmodeForm, isAppMode: true))
+        appFormBox.append(child: buildSpawnSubmodeSections(for: .application, form: appSpawnOptionsForm))
         appFormBox.hexpand = true
         appFormBox.vexpand = true
 
-        programFormBox.append(child: buildSpawnSubmodeSections(for: programSubmodeForm, isAppMode: false))
+        programFormBox.append(child: buildSpawnSubmodeSections(for: .program, form: programSpawnOptionsForm))
         programFormBox.hexpand = true
         programFormBox.vexpand = false
         programFormBox.valign = .start
@@ -820,100 +820,27 @@ final class TargetPicker {
         return label
     }
 
-    private func buildSpawnSubmodeSections(for form: SpawnSubmodeForm, isAppMode: Bool) -> Box {
+    private func buildSpawnSubmodeSections(for submode: SpawnSubmode, form: SpawnOptionsForm) -> Box {
         let container = Box(orientation: .vertical, spacing: 0)
         container.marginStart = 12
         container.marginEnd = 12
         container.marginTop = 8
         container.marginBottom = 12
 
-        if !isAppMode {
-            container.append(child: buildSection(
+        switch submode {
+        case .application:
+            let advanced = Expander(label: "Advanced")
+            advanced.marginTop = 4
+            advanced.add(cssClass: "luma-spawn-expander")
+            advanced.set(child: form.widget)
+            container.append(child: advanced)
+        case .program:
+            container.append(child: SpawnOptionsForm.section(
                 title: "Program",
                 content: { $0.append(child: self.programPathRow) },
                 hint: "Provide an absolute path on the target device, e.g. /usr/bin/foo."
             ))
-        }
-
-        let optional = Box(orientation: .vertical, spacing: 0)
-
-        let argsTitle = isAppMode ? "Launch Arguments" : "Arguments"
-        let argsHint = isAppMode
-            ? "Arguments can be passed to apps too, but are not supported on all targets."
-            : "Space-separated arguments. Shell-style quoting may be supported in a future version."
-        optional.append(child: buildSection(
-            title: argsTitle,
-            content: { $0.append(child: form.argumentsEntry) },
-            hint: argsHint
-        ))
-
-        let envBody = Box(orientation: .vertical, spacing: 4)
-        envBody.append(child: form.envListBox)
-        let addEnvButton = Button(label: "Add Variable")
-        addEnvButton.halign = .start
-        addEnvButton.add(cssClass: "flat")
-        addEnvButton.onClicked { [weak form] _ in
-            MainActor.assumeIsolated { form?.appendEnvRow() }
-        }
-        envBody.append(child: addEnvButton)
-        optional.append(child: buildSection(
-            title: "Environment",
-            content: { $0.append(child: envBody) },
-            hint: "Environment variables are added on top of the default environment."
-        ))
-
-        optional.append(child: buildSection(
-            title: "Working Directory",
-            content: { $0.append(child: form.workingDirEntry) },
-            hint: "Use an absolute path on the target device, e.g. /var/mobile."
-        ))
-
-        let executionBody = Box(orientation: .vertical, spacing: 8)
-        executionBody.marginStart = 12
-        executionBody.marginEnd = 12
-        executionBody.marginTop = 8
-        executionBody.marginBottom = 8
-        let stdioRow = Box(orientation: .horizontal, spacing: 8)
-        let stdioLabel = Label(str: "Stdio")
-        stdioLabel.halign = .start
-        stdioLabel.valign = .center
-        stdioLabel.setSizeRequest(width: 80, height: -1)
-        stdioRow.append(child: stdioLabel)
-        let stdioToggles = Box(orientation: .horizontal, spacing: 0)
-        stdioToggles.add(cssClass: "linked")
-        stdioToggles.append(child: form.stdioInheritToggle)
-        stdioToggles.append(child: form.stdioPipeToggle)
-        stdioRow.append(child: stdioToggles)
-        executionBody.append(child: stdioRow)
-
-        let resumeColumn = Box(orientation: .vertical, spacing: 4)
-        let resumeRow = Box(orientation: .horizontal, spacing: 8)
-        resumeRow.append(child: form.autoResumeSwitch)
-        let resumeLabel = Label(str: "Automatically resume after instruments load")
-        resumeLabel.halign = .start
-        resumeRow.append(child: resumeLabel)
-        resumeColumn.append(child: resumeRow)
-        let resumeHint = Label(str: "When turned off, the process will remain paused after spawn until you resume it from Luma.")
-        resumeHint.halign = .start
-        resumeHint.add(cssClass: "caption")
-        resumeHint.add(cssClass: "dim-label")
-        resumeHint.wrap = true
-        resumeColumn.append(child: resumeHint)
-        executionBody.append(child: resumeColumn)
-
-        optional.append(child: buildSection(
-            title: "Execution",
-            content: { $0.append(child: executionBody) }
-        ))
-
-        if isAppMode {
-            let advanced = Expander(label: "Advanced")
-            advanced.marginTop = 4
-            advanced.add(cssClass: "luma-spawn-expander")
-            advanced.set(child: optional)
-            container.append(child: advanced)
-        } else {
-            container.append(child: optional)
+            container.append(child: form.widget)
         }
 
         return container
@@ -964,42 +891,6 @@ final class TargetPicker {
         row.append(child: submodeToggles)
 
         return row
-    }
-
-    private func buildSection(
-        title: String,
-        content: (Box) -> Void,
-        hint: String? = nil
-    ) -> Box {
-        let section = Box(orientation: .vertical, spacing: 4)
-        section.marginTop = 4
-        section.marginBottom = 12
-
-        let heading = Label(str: title.uppercased())
-        heading.halign = .start
-        heading.marginStart = 4
-        heading.marginBottom = 2
-        heading.add(cssClass: "caption-heading")
-        heading.add(cssClass: "dim-label")
-        section.append(child: heading)
-
-        let body = Box(orientation: .vertical, spacing: 6)
-        body.add(cssClass: "card")
-        content(body)
-        section.append(child: body)
-
-        if let hint {
-            let hintLabel = Label(str: hint)
-            hintLabel.halign = .start
-            hintLabel.marginStart = 4
-            hintLabel.marginTop = 4
-            hintLabel.add(cssClass: "caption")
-            hintLabel.add(cssClass: "dim-label")
-            hintLabel.wrap = true
-            section.append(child: hintLabel)
-        }
-
-        return section
     }
 
     private func setMode(_ newMode: Mode) {
@@ -1159,7 +1050,7 @@ final class TargetPicker {
             guard let self else { return }
             let system = await engine.systemParameters.parameters(for: device)
             guard selectedDeviceID == device.id else { return }
-            appSubmodeForm.select(stdio: SpawnConfig.defaultApplicationStdio(on: system))
+            appSpawnOptionsForm.select(stdio: SpawnConfig.defaultApplicationStdio(on: system))
         }
     }
 
@@ -1689,29 +1580,19 @@ final class TargetPicker {
     }
 
     private func currentSpawnConfig() -> SpawnConfig? {
-        let target: SpawnConfig.Target
-        let form: SpawnSubmodeForm
         switch spawnSubmode {
         case .application:
             guard let identifier = selectedApplicationIdentifier,
                 let app = applications.first(where: { $0.identifier == identifier })
             else { return nil }
-            target = .application(identifier: app.identifier, name: app.name, iconPNGData: app.icons.last?.pngData)
-            form = appSubmodeForm
+            return appSpawnOptionsForm.config(
+                launching: .application(identifier: app.identifier, name: app.name, iconPNGData: app.icons.last?.pngData)
+            )
         case .program:
             let path = programPathEntry.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { return nil }
-            target = .program(path: path)
-            form = programSubmodeForm
+            return programSpawnOptionsForm.config(launching: .program(path: path))
         }
-        return SpawnConfig(
-            target: target,
-            arguments: form.arguments(),
-            environment: form.environment(),
-            workingDirectory: form.workingDirectory(),
-            stdio: form.stdio(),
-            autoResume: form.autoResume()
-        )
     }
 
     private func cancelLoadingTasks() {
@@ -1976,142 +1857,5 @@ private enum TargetEmphasis {
         case .regular: return 1
         case .dimmed: return 0.5
         }
-    }
-}
-
-@MainActor
-private final class SpawnSubmodeForm {
-    let argumentsEntry: Entry
-    let workingDirEntry: Entry
-    let envListBox: Box
-    let stdioInheritToggle: ToggleButton
-    let stdioPipeToggle: ToggleButton
-    let autoResumeSwitch: Switch
-
-    private var envRowWidgets: [(row: Box, key: Entry, value: Entry)] = []
-    private var envPairs: [(String, String)] = []
-    private var selectedStdio: Frida.Stdio = .pipe
-
-    init() {
-        argumentsEntry = Entry()
-        argumentsEntry.placeholderText = "Arguments (optional)"
-        argumentsEntry.hexpand = true
-        workingDirEntry = Entry()
-        workingDirEntry.placeholderText = "Working directory (optional)"
-        workingDirEntry.hexpand = true
-        envListBox = Box(orientation: .vertical, spacing: 4)
-        envListBox.hexpand = true
-        stdioInheritToggle = ToggleButton()
-        stdioInheritToggle.label = "Inherit"
-        stdioPipeToggle = ToggleButton()
-        stdioPipeToggle.label = "Pipe to Luma"
-        stdioPipeToggle.set(group: ToggleButtonRef(stdioInheritToggle.toggle_button_ptr))
-        stdioInheritToggle.active = false
-        stdioPipeToggle.active = true
-        autoResumeSwitch = Switch()
-        autoResumeSwitch.active = true
-        autoResumeSwitch.valign = .center
-
-        stdioInheritToggle.onToggled { [weak self] btn in
-            MainActor.assumeIsolated {
-                guard btn.active else { return }
-                self?.selectedStdio = .inherit
-            }
-        }
-        stdioPipeToggle.onToggled { [weak self] btn in
-            MainActor.assumeIsolated {
-                guard btn.active else { return }
-                self?.selectedStdio = .pipe
-            }
-        }
-    }
-
-    func arguments() -> [String] {
-        argumentsEntry.text
-            .split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
-    }
-
-    func environment() -> [String: String] {
-        var out: [String: String] = [:]
-        for (rawKey, value) in envPairs {
-            let key = rawKey.trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty else { continue }
-            out[key] = value
-        }
-        return out
-    }
-
-    func workingDirectory() -> String? {
-        let trimmed = workingDirEntry.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    func stdio() -> Frida.Stdio {
-        selectedStdio
-    }
-
-    func select(stdio: Frida.Stdio) {
-        switch stdio {
-        case .inherit:
-            stdioInheritToggle.active = true
-        case .pipe:
-            stdioPipeToggle.active = true
-        }
-    }
-
-    func autoResume() -> Bool {
-        autoResumeSwitch.active
-    }
-
-    func appendEnvRow(key: String = "", value: String = "") {
-        let index = envPairs.count
-        envPairs.append((key, value))
-
-        let row = Box(orientation: .horizontal, spacing: 6)
-        let keyEntry = Entry()
-        keyEntry.placeholderText = "KEY"
-        keyEntry.text = key
-        keyEntry.hexpand = true
-        let valueEntry = Entry()
-        valueEntry.placeholderText = "value"
-        valueEntry.text = value
-        valueEntry.hexpand = true
-        let removeButton = Button()
-        removeButton.set(iconName: "list-remove-symbolic")
-        removeButton.add(cssClass: "flat")
-        row.append(child: keyEntry)
-        row.append(child: valueEntry)
-        row.append(child: removeButton)
-
-        keyEntry.onChanged { [weak self, weak row] entry in
-            MainActor.assumeIsolated {
-                guard let self, let rowRef = row else { return }
-                if let i = self.envRowWidgets.firstIndex(where: { $0.row === rowRef }) {
-                    self.envPairs[i].0 = entry.text
-                }
-            }
-        }
-        valueEntry.onChanged { [weak self, weak row] entry in
-            MainActor.assumeIsolated {
-                guard let self, let rowRef = row else { return }
-                if let i = self.envRowWidgets.firstIndex(where: { $0.row === rowRef }) {
-                    self.envPairs[i].1 = entry.text
-                }
-            }
-        }
-        removeButton.onClicked { [weak self, weak row] _ in
-            MainActor.assumeIsolated {
-                guard let self, let rowRef = row else { return }
-                if let i = self.envRowWidgets.firstIndex(where: { $0.row === rowRef }) {
-                    self.envPairs.remove(at: i)
-                    self.envListBox.remove(child: rowRef)
-                    self.envRowWidgets.remove(at: i)
-                }
-            }
-        }
-
-        envListBox.append(child: row)
-        envRowWidgets.insert((row: row, key: keyEntry, value: valueEntry), at: index)
     }
 }

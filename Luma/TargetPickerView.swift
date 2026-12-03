@@ -57,24 +57,13 @@ struct TargetPickerView: View {
     @State private var applicationError: String?
     @State private var applicationSearchText: String = ""
     @State private var selectedApplicationIdentifier: String?
-    @State private var appArgumentsText: String = ""
-    @State private var appEnvEntries: [EnvEntry] = []
-    @State private var appWorkingDirectory: String = ""
-    @State private var appStdio: Stdio = .pipe
-    @State private var appAutoResume: Bool = true
-    @State private var appArgumentsExpanded: Bool = false
-    @State private var appEnvExpanded: Bool = false
-    @State private var appWorkingDirExpanded: Bool = false
-    @State private var appExecutionExpanded: Bool = false
+    @State private var appSpawnOptions = SpawnOptions()
+    @State private var appExpandedOptionSections: Set<SpawnOptionsSections.Section> = []
     @State private var appOptionsExpanded: Bool = false
 
     @State private var programPath: String = ""
     @State private var isShowingProgramBrowser: Bool = false
-    @State private var programArgumentsText: String = ""
-    @State private var programEnvEntries: [EnvEntry] = []
-    @State private var programWorkingDirectory: String = ""
-    @State private var programStdio: Stdio = .pipe
-    @State private var programAutoResume: Bool = true
+    @State private var programSpawnOptions = SpawnOptions()
 
     @State private var processes: [ProcessDetails] = []
     @State private var processGrouping: TargetGrouping = .flat
@@ -526,52 +515,11 @@ struct TargetPickerView: View {
                 if appOptionsExpanded {
                     Divider()
                     Form {
-                        Section(isExpanded: $appArgumentsExpanded) {
-                        TextField("Arguments (optional)", text: $appArgumentsText, axis: .vertical)
-                            .lineLimit(1...3)
-                        Text("Arguments can be passed to apps too, but are not supported on all targets.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        Text("Launch Arguments")
-                    }
-
-                    Section(isExpanded: $appEnvExpanded) {
-                        EnvEditor(entries: $appEnvEntries)
-                        Text("Environment variables are added on top of the default environment.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        Text("Environment")
-                    }
-
-                    Section(isExpanded: $appWorkingDirExpanded) {
-                        TextField("Working directory (optional)", text: $appWorkingDirectory)
-                            #if canImport(UIKit)
-                                .textInputAutocapitalization(.never)
-                            #endif
-                            .disableAutocorrection(true)
-                        Text("Use an absolute path on the target device, e.g. /var/mobile.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } header: {
-                        Text("Working Directory")
-                    }
-
-                    Section(isExpanded: $appExecutionExpanded) {
-                        StdioPicker(selection: $appStdio)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle(isOn: $appAutoResume) {
-                                Text("Automatically resume after instruments load")
-                            }
-                            Text("When turned off, the process will remain paused after spawn until you resume it from Luma.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text("Execution")
-                    }
+                        SpawnOptionsSections(
+                            options: $appSpawnOptions,
+                            target: .application,
+                            style: .collapsible(expanded: $appExpandedOptionSections)
+                        )
                     }
                     .formStyle(.grouped)
                 }
@@ -660,41 +608,7 @@ struct TargetPickerView: View {
                     }
                 #endif
 
-                Section("Arguments") {
-                    TextField("Arguments (optional)", text: $programArgumentsText, axis: .vertical)
-                        .lineLimit(1...3)
-                    Text("Space-separated arguments. Shell-style quoting may be supported in a future version.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Environment") {
-                    EnvEditor(entries: $programEnvEntries)
-                    Text("Environment variables are added on top of the default environment.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Working Directory") {
-                    TextField("Working directory (optional)", text: $programWorkingDirectory)
-                        #if canImport(UIKit)
-                            .textInputAutocapitalization(.never)
-                        #endif
-                        .disableAutocorrection(true)
-                }
-
-                Section("Execution") {
-                    StdioPicker(selection: $programStdio)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: $programAutoResume) {
-                            Text("Automatically resume after instruments load")
-                        }
-                        Text("When turned off, the process will remain paused after spawn until you resume it from Luma.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                SpawnOptionsSections(options: $programSpawnOptions, target: .program, style: .fixed)
             }
             .formStyle(.grouped)
         }
@@ -1108,7 +1022,7 @@ struct TargetPickerView: View {
         Task {
             let system = await engine.systemParameters.parameters(for: device)
             guard selectedDeviceID == device.id else { return }
-            appStdio = SpawnConfig.defaultApplicationStdio(on: system)
+            appSpawnOptions.stdio = SpawnConfig.defaultApplicationStdio(on: system)
         }
     }
 
@@ -1118,24 +1032,11 @@ struct TargetPickerView: View {
             guard let identifier = selectedApplicationIdentifier,
                 let app = applications.first(where: { $0.identifier == identifier })
             else { return nil }
-            return SpawnConfig(
-                target: .application(
-                    identifier: app.identifier, name: app.name, iconPNGData: app.icons.last?.pngData),
-                arguments: parseArguments(from: appArgumentsText),
-                environment: buildEnvironment(from: appEnvEntries),
-                workingDirectory: appWorkingDirectory.nilIfBlank,
-                stdio: appStdio,
-                autoResume: appAutoResume
+            return appSpawnOptions.config(
+                launching: .application(identifier: app.identifier, name: app.name, iconPNGData: app.icons.last?.pngData)
             )
         case .program:
-            return SpawnConfig(
-                target: .program(path: programPath),
-                arguments: parseArguments(from: programArgumentsText),
-                environment: buildEnvironment(from: programEnvEntries),
-                workingDirectory: programWorkingDirectory.nilIfBlank,
-                stdio: programStdio,
-                autoResume: programAutoResume
-            )
+            return programSpawnOptions.config(launching: .program(path: programPath))
         }
     }
 
@@ -1164,20 +1065,6 @@ struct TargetPickerView: View {
     private func ensureGadget(on device: Device) async throws {
         guard let flavor = await engine.gadgetFlavor(for: device) else { return }
         _ = try await engine.gadgets.ensure(flavor)
-    }
-
-    private func parseArguments(from text: String) -> [String] {
-        text.split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
-    private func buildEnvironment(from entries: [EnvEntry]) -> [String: String] {
-        var result: [String: String] = [:]
-        for entry in entries {
-            let key = entry.key.trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty else { continue }
-            result[key] = entry.value
-        }
-        return result
     }
 
     private func loadGadget(for device: Device) async {
@@ -1747,99 +1634,6 @@ struct TargetPickerView: View {
             .foregroundStyle(.secondary)
             .opacity(0.6)
             .cornerRadius(4)
-    }
-
-    struct EnvEntry: Identifiable, Hashable {
-        let id: UUID
-        var key: String
-        var value: String
-
-        init(id: UUID = UUID(), key: String, value: String) {
-            self.id = id
-            self.key = key
-            self.value = value
-        }
-    }
-
-    struct EnvEditor: View {
-        @Binding var entries: [EnvEntry]
-
-        var body: some View {
-            VStack(spacing: 4) {
-                ForEach($entries) { $entry in
-                    HStack(spacing: 8) {
-                        TextField("KEY", text: $entry.key)
-                            #if canImport(UIKit)
-                                .textInputAutocapitalization(.never)
-                            #endif
-                            .disableAutocorrection(true)
-                            .frame(minWidth: 80)
-
-                        Text("=")
-                            .foregroundStyle(.secondary)
-
-                        TextField("value", text: $entry.value)
-                            #if canImport(UIKit)
-                                .textInputAutocapitalization(.never)
-                            #endif
-                            .disableAutocorrection(true)
-
-                        Button {
-                            entries.removeAll { $0.id == entry.id }
-                        } label: {
-                            Image(systemName: "minus.circle")
-                                .symbolRenderingMode(.hierarchical)
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Remove this variable")
-                    }
-                }
-
-                Button {
-                    entries.append(EnvEntry(key: "", value: ""))
-                } label: {
-                    Label("Add Variable", systemImage: "plus.circle")
-                }
-                .buttonStyle(.borderless)
-                .padding(.top, 4)
-            }
-        }
-    }
-
-    struct StdioPicker: View {
-        @Binding var selection: Stdio
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 6) {
-                Picker("Standard I/O", selection: $selection) {
-                    Text("Inherit").tag(Stdio.inherit)
-                    Text("Pipe to Luma").tag(Stdio.pipe)
-                }
-                .pickerStyle(.segmented)
-
-                Text(footerText)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-
-        private var footerText: String {
-            switch selection {
-            case .inherit:
-                return "Use the target’s default stdin/stdout/stderr behavior."
-            case .pipe:
-                return "Capture output via device events and allow sending input from Luma."
-            @unknown default:
-                return ""
-            }
-        }
-    }
-}
-
-extension String {
-    fileprivate var nilIfBlank: String? {
-        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
 

@@ -3254,6 +3254,10 @@ public final class Engine {
         }
     }
 
+    public func updateSpawnConfig(ofSessionID id: UUID, to config: SpawnConfig) {
+        updateSession(id: id) { $0.kind = .spawn(config) }
+    }
+
     public func updateSession(id: UUID, _ mutate: (inout ProcessSession) -> Void) {
         guard var s = try? store.fetchSession(id: id) else { return }
         mutate(&s)

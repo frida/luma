@@ -659,6 +659,8 @@ private struct SidebarSessionHeaderRow: View {
     @State private var isShowingArmPrompt = false
     @State private var armPatternDraft: String = ""
 
+    @State private var isShowingSpawnOptions = false
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onToggleExpansion) {
@@ -715,6 +717,8 @@ private struct SidebarSessionHeaderRow: View {
                     } label: {
                         Label("Run on My Device…", systemImage: "rectangle.connected.to.line.below")
                     }
+
+                    spawnOptionsMenuButton
                 }
             } else if let node {
                 Button(role: .destructive) {
@@ -735,6 +739,7 @@ private struct SidebarSessionHeaderRow: View {
 
                 Divider()
 
+                spawnOptionsMenuButton
                 armingMenuButton
 
                 Divider()
@@ -749,6 +754,7 @@ private struct SidebarSessionHeaderRow: View {
                     }
                 }
 
+                spawnOptionsMenuButton
                 armingMenuButton
 
                 Divider()
@@ -779,6 +785,22 @@ private struct SidebarSessionHeaderRow: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Match the next spawn whose identifier matches this regex on \(session.deviceName).")
+        }
+        .sheet(isPresented: $isShowingSpawnOptions) {
+            if case .spawn(let config) = session.kind {
+                SpawnOptionsSheet(engine: engine, sessionID: session.id, config: config)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var spawnOptionsMenuButton: some View {
+        if case .spawn = session.kind, engine.canTakeHosting(session) {
+            Button {
+                isShowingSpawnOptions = true
+            } label: {
+                Label("Spawn Options…", systemImage: "slider.horizontal.3")
+            }
         }
     }
 
