@@ -4405,10 +4405,11 @@ final class MainWindow: InstrumentUIHost {
     ) {
         let click = GestureClick()
         click.set(button: 3)
+        let sessionID = session.id
         click.onPressed { [weak self, anchor] _, _, x, y in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.presentSessionContextMenu(anchor: anchor, x: x, y: y, session: session)
+                guard let self, let current = self.sessions.first(where: { $0.id == sessionID }) else { return }
+                self.presentSessionContextMenu(anchor: anchor, x: x, y: y, session: current)
             }
         }
         row.add(controller: click)
