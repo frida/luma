@@ -1,4 +1,4 @@
-.PHONY: build run clean bundle version screenshots install uninstall render-tests soak swiftpm-pkg-config
+.PHONY: build run clean bundle version syscalls screenshots install uninstall render-tests soak swiftpm-pkg-config
 
 # Machine-local overrides, such as FRIDA_SWIFT_ROOT pointing at a
 # checkout of the bindings while a fix is being verified.
@@ -54,13 +54,16 @@ SHADER_SOURCES := $(wildcard $(PROJECT_ROOT)/Shaders/*.frag.glsl)
 
 VERSION_SOURCE := $(GENERATED_DIR)/LumaVersion.swift
 
+SYSCALLS_SOURCE := $(GENERATED_DIR)/SyscallSignatures.swift
+SYSCALLS_INPUT := $(PROJECT_ROOT)/Scripts/syscall-signatures.json
+
 ICON_RESOURCE := Sources/LumaGtk/Generated/Icons.gresource
 ICON_SOURCES := $(wildcard Data/icons/hicolor/scalable/actions/*.svg)
 
 TOOLS_BIN := $(PROJECT_ROOT)/.build/debug
 SWIFT_BUILD_SYSTEM := --build-system native
 
-bundle: $(AGENT_STAMP) $(SHADER_STAMP) version
+bundle: $(AGENT_STAMP) $(SHADER_STAMP) version syscalls
 
 $(AGENT_STAMP): $(AGENT_SOURCES) $(PROJECT_ROOT)/Agent/bundle.json $(TOOLS_BIN)/LumaBundleCompiler
 	$(IN_BUILD_ENVIRONMENT) $(TOOLS_BIN)/LumaBundleCompiler \
@@ -77,6 +80,9 @@ $(SHADER_STAMP): $(SHADER_SOURCES) $(TOOLS_BIN)/LumaShaderCompiler
 
 version: $(TOOLS_BIN)/LumaVersionWriter
 	$(IN_BUILD_ENVIRONMENT) $(TOOLS_BIN)/LumaVersionWriter $(PROJECT_ROOT) "$(VERSION_SOURCE)"
+
+syscalls: $(TOOLS_BIN)/LumaSyscallWriter $(SYSCALLS_INPUT)
+	$(IN_BUILD_ENVIRONMENT) $(TOOLS_BIN)/LumaSyscallWriter "$(SYSCALLS_INPUT)" "$(SYSCALLS_SOURCE)"
 
 $(TOOLS_BIN)/%: $(PROJECT_ROOT)/Sources/%/main.swift $(PROJECT_ROOT)/Package.swift $(PROJECT_ROOT)/Package.resolved | swiftpm-pkg-config
 	$(IN_BUILD_ENVIRONMENT) swift build $(SWIFT_BUILD_SYSTEM) --package-path $(PROJECT_ROOT) --product $*

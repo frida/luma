@@ -36,6 +36,7 @@ let lumaBundlePluginTargets: [Target] = usesXcodePackageResolution ? [] : [
         dependencies: [
             .target(name: "LumaBundleCompiler"),
             .target(name: "LumaVersionWriter"),
+            .target(name: "LumaSyscallWriter"),
         ],
         path: "Plugins/LumaBundlePlugin"
     ),
@@ -203,6 +204,13 @@ let lumaTargets: [Target] = [
     .executableTarget(
         name: "LumaVersionWriter",
         path: "Sources/LumaVersionWriter",
+        swiftSettings: [
+            .swiftLanguageMode(.v6),
+        ]
+    ),
+    .executableTarget(
+        name: "LumaSyscallWriter",
+        path: "Sources/LumaSyscallWriter",
         swiftSettings: [
             .swiftLanguageMode(.v6),
         ]

@@ -228,22 +228,29 @@ public struct ITraceReader: Sendable {
                 }
             }
             let resolved = table.resolve(number: values[registers.number], firstArgument: values[registers.firstArgument])
-            let arguments = argumentHits.filter { hit in
-                hit.definition.conditions.allSatisfy { condition in
-                    layout.registerNames.firstIndex(of: condition.register).map { values[$0] == condition.value } ?? false
-                }
-            }.compactMap { hit -> TraceSyscallArgument? in
+            let shift = resolved.form == .indirect ? 1 : 0
+            var arguments: [Int: TraceSyscallArgument] = [:]
+            for scalar in table.scalarArguments(of: resolved) {
+                let register = scalar.index + shift
+                guard register < registers.arguments.count, let valueIndex = registers.arguments[register] else { continue }
+                let value = values[valueIndex]
+                arguments[scalar.index] = TraceSyscallArgument(
+                    index: scalar.index, name: scalar.name, text: table.describe(scalar, value: value), value: value)
+            }
+            for hit in argumentHits where hit.definition.conditions.allSatisfy({ condition in
+                layout.registerNames.firstIndex(of: condition.register).map { values[$0] == condition.value } ?? false
+            }) {
                 guard case .syscallArgument(let index) = hit.definition.origin, let argument = table.argument(index, of: resolved) else {
-                    return nil
+                    continue
                 }
-                return TraceSyscallArgument(index: index, hit: hit, text: argument.read.describe(hit))
+                arguments[index] = TraceSyscallArgument(index: index, text: argument.read.describe(hit), hit: hit)
             }
             return TraceSyscall(
                 entryIndex: entryIndex,
                 instruction: layout.blockAddresses[block] + UInt64(site.offset),
                 name: resolved.title,
                 form: resolved.form,
-                arguments: arguments.sorted { $0.index < $1.index },
+                arguments: arguments.values.sorted { $0.index < $1.index },
                 result: result.map { table.result(value: $0, flags: flags) }
             )
         }
@@ -1025,6 +1032,7 @@ private struct SyscallRegisters: Sendable {
     let instruction: SyscallInstruction
     let number: Int
     let firstArgument: Int
+    let arguments: [Int?]
     let result: Int
     let secondResult: Int
     let flags: Int?
@@ -1037,6 +1045,7 @@ private struct SyscallRegisters: Sendable {
         instruction = table.instruction
         self.number = number
         self.firstArgument = firstArgument
+        arguments = table.argumentRegisters.map(index)
         self.result = result
         self.secondResult = secondResult
         flags = table.flagsRegister.flatMap(index)

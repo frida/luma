@@ -29,22 +29,36 @@ public enum SyscallTable: String, Codable, Sendable {
         case .darwinArm64:
             let signed = Int64(bitPattern: value)
             if signed < 0 {
-                return ResolvedSyscall(value: value, name: Self.machTrapNames[Int(-signed)], number: nil, form: .direct)
+                return resolved(value, SyscallSignatureCatalog.darwinMachTraps[Int(-signed)], number: nil, form: .direct)
             }
             return resolveBSD(Int(signed), value: value, firstArgument: firstArgument)
         case .darwinX64:
             let number = Int(value & Self.darwinClassMask)
             switch value >> Self.darwinClassShift {
             case Self.darwinMachClass:
-                return ResolvedSyscall(value: value, name: Self.machTrapNames[number], number: nil, form: .direct)
+                return resolved(value, SyscallSignatureCatalog.darwinMachTraps[number], number: nil, form: .direct)
             case Self.darwinBSDClass:
                 return resolveBSD(number, value: value, firstArgument: firstArgument)
             default:
-                return ResolvedSyscall(value: value, name: nil, number: nil, form: .direct)
+                return resolved(value, nil, number: nil, form: .direct)
             }
         case .linuxArm64, .linuxX64:
             let number = Int(clamping: value)
-            return ResolvedSyscall(value: value, name: syscallName(number), number: number, form: .direct)
+            return resolved(value, linuxDefinition(number), number: number, form: .direct)
+        }
+    }
+
+    private func resolved(
+        _ value: UInt64, _ definition: SyscallSignatureCatalog.Definition?, number: Int?, form: TraceSyscall.Form
+    ) -> ResolvedSyscall {
+        ResolvedSyscall(value: value, name: definition?.name, number: number, form: form, arguments: definition?.arguments ?? [])
+    }
+
+    private func linuxDefinition(_ number: Int) -> SyscallSignatureCatalog.Definition? {
+        switch self {
+        case .linuxArm64: SyscallSignatureCatalog.linuxArm64[number]
+        case .linuxX64: SyscallSignatureCatalog.linuxX64[number]
+        case .darwinArm64, .darwinX64: nil
         }
     }
 
@@ -104,10 +118,10 @@ public enum SyscallTable: String, Codable, Sendable {
 
     private func resolveBSD(_ number: Int, value: UInt64, firstArgument: UInt64) -> ResolvedSyscall {
         guard number == Self.darwinIndirectNumber else {
-            return ResolvedSyscall(value: value, name: Self.darwinBSDNames[number], number: number, form: .direct)
+            return resolved(value, SyscallSignatureCatalog.darwinBSD[number], number: number, form: .direct)
         }
         let real = Int(clamping: firstArgument)
-        return ResolvedSyscall(value: value, name: Self.darwinBSDNames[real], number: real, form: .indirect)
+        return resolved(value, SyscallSignatureCatalog.darwinBSD[real], number: real, form: .indirect)
     }
 
     private var forms: [TraceSyscall.Form] {
@@ -147,9 +161,9 @@ public enum SyscallTable: String, Codable, Sendable {
 
     private func syscallName(_ number: Int) -> String? {
         switch self {
-        case .darwinArm64, .darwinX64: Self.darwinBSDNames[number]
-        case .linuxArm64: Self.linuxArm64Names[number]
-        case .linuxX64: Self.linuxX64Names[number]
+        case .darwinArm64, .darwinX64: SyscallSignatureCatalog.darwinBSD[number]?.name
+        case .linuxArm64: SyscallSignatureCatalog.linuxArm64[number]?.name
+        case .linuxX64: SyscallSignatureCatalog.linuxX64[number]?.name
         }
     }
 
@@ -187,6 +201,7 @@ struct ResolvedSyscall {
     let name: String?
     let number: Int?
     let form: TraceSyscall.Form
+    let arguments: [SyscallSignatureCatalog.Argument]
 
     var title: String {
         name ?? "syscall \(HexAddress.string(value))"

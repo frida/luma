@@ -6,11 +6,14 @@ struct LumaBundlePlugin: BuildToolPlugin {
     func createBuildCommands(context: PluginContext, target: Target) throws -> [Command] {
         let compiler = try context.tool(named: "LumaBundleCompiler")
         let versionWriter = try context.tool(named: "LumaVersionWriter")
+        let syscallWriter = try context.tool(named: "LumaSyscallWriter")
         let packageRoot = context.package.directoryURL
         let workDirectory = context.pluginWorkDirectoryURL
         let swiftOutput = workDirectory.appending(path: "LumaAgent.swift")
         let typingsOutput = workDirectory.appending(path: "LumaTypings.swift")
         let versionOutput = workDirectory.appending(path: "LumaVersion.swift")
+        let syscallsInput = packageRoot.appending(path: "Scripts/syscall-signatures.json")
+        let syscallsOutput = workDirectory.appending(path: "SyscallSignatures.swift")
         let stagingDirectory = workDirectory.appending(path: "AgentStaging", directoryHint: .isDirectory)
 
         let inputFiles = [
@@ -59,6 +62,13 @@ struct LumaBundlePlugin: BuildToolPlugin {
                 arguments: [packageRoot.path, versionOutput.path] + Self.statedVersion,
                 inputFiles: Self.versionInputs(in: packageRoot),
                 outputFiles: [versionOutput]
+            ),
+            .buildCommand(
+                displayName: "Embedding syscall signatures",
+                executable: syscallWriter.url,
+                arguments: [syscallsInput.path, syscallsOutput.path],
+                inputFiles: [syscallsInput],
+                outputFiles: [syscallsOutput]
             ),
         ]
     }

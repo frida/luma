@@ -3451,7 +3451,7 @@ public enum MissionTools {
     private static func registerListTraceSyscalls(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_trace_syscalls",
-            description: "Page through the syscalls a trace made, in the order they were made. Each has the entry_index of the block it was made in, the SVC or SYSCALL instruction, the syscall's name (or syscall 0x… when the number is not known), its form (direct, or indirect through syscall(2)), the arguments the trace setup's syscall_arguments sampled, each with its index, status and decoded text, 'call' showing it as a call, and its result: the value returned, or the errno and its name when it failed. A syscall with no result did not return within the trace.",
+            description: "Page through the syscalls a trace made, in the order they were made. Each has the entry_index of the block it was made in, the SVC or SYSCALL instruction, the syscall's name (or syscall 0x… when the number is not known), its form (direct, or indirect through syscall(2)), its 'arguments', each with its index and decoded text: a scalar register argument (for the memory and file syscalls that carry one) also carries a 'name' and the raw 'value' it decodes, with addresses, sizes and flags (protection, mmap and vm flags, open flags, file modes) decoded from the registers the syscall was made with; a pointer argument the trace setup's syscall_arguments sampled instead carries its read 'status', 'call' showing the whole call, and its result: the value returned, or the errno and its name when it failed. A syscall with no result did not return within the trace.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -3489,7 +3489,11 @@ public enum MissionTools {
             "form": syscall.form.rawValue,
             "call": syscall.call,
             "arguments": syscall.arguments.map { argument -> JSONObject in
-                ["index": argument.index, "status": argument.hit.status.toolName, "text": argument.text]
+                var object: JSONObject = ["index": argument.index, "text": argument.text]
+                object["name"] = argument.name
+                object["value"] = argument.value.map(HexAddress.string)
+                object["status"] = argument.hit.map { $0.status.toolName }
+                return object
             },
         ]
         switch syscall.result {
@@ -3538,7 +3542,7 @@ public enum MissionTools {
 
     private static func syscallArgument(_ hit: TraceSampleHit, among syscalls: [TraceSyscall]) -> (TraceSyscall, TraceSyscallArgument)? {
         for syscall in syscalls {
-            if let argument = syscall.arguments.first(where: { $0.hit.definition.id == hit.definition.id }) {
+            if let argument = syscall.arguments.first(where: { $0.hit?.definition.id == hit.definition.id }) {
                 return (syscall, argument)
             }
         }

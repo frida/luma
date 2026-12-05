@@ -45,8 +45,18 @@ public struct TraceSyscall: Sendable {
 
 public struct TraceSyscallArgument: Sendable {
     public let index: Int
-    public let hit: TraceSampleHit
+    public let name: String?
     public let text: String
+    public let value: UInt64?
+    public let hit: TraceSampleHit?
+
+    public init(index: Int, name: String? = nil, text: String, value: UInt64? = nil, hit: TraceSampleHit? = nil) {
+        self.index = index
+        self.name = name
+        self.text = text
+        self.value = value
+        self.hit = hit
+    }
 }
 
 public enum TraceSyscallResult: Sendable {
