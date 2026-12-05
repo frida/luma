@@ -7,6 +7,7 @@ public struct ITraceReader: Sendable {
     private let index: TraceIndex
 
     public var registerNames: [String] { layout.registerNames }
+    public var scope: ITraceMetadata.Scope? { layout.scope }
     public var entryCount: Int { index.entryCount }
 
     @concurrent
@@ -308,7 +309,9 @@ public enum BlockTerminator: Int, Codable, Sendable {
 }
 
 private struct TraceLayout: Sendable {
+    let scope: ITraceMetadata.Scope?
     let registerNames: [String]
+    let startValues: [UInt64]?
     let blockAddresses: [UInt64]
     let blockSizes: [Int]
     let blockNames: [String]
@@ -330,9 +333,11 @@ private struct TraceLayout: Sendable {
 
     init(metadataJSON: Data, knownCallNames: [String]) throws {
         let metadata = try JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON)
+        scope = metadata.scope
         registerNames = metadata.regSpecs.map(\.name)
         stackPointer = StackPointerRegister(registerNames: registerNames)
         let registerSizes = metadata.regSpecs.map(\.size)
+        startValues = metadata.startContext.flatMap(ITraceDecoder.hexToData).map { Self.values(in: $0, sizes: registerSizes) }
 
         var callNames = knownCallNames
         var callNameIDs = Dictionary(uniqueKeysWithValues: knownCallNames.enumerated().map { ($1, UInt32($0)) })
@@ -412,6 +417,15 @@ private struct TraceLayout: Sendable {
         self.callNames = callNames
     }
 
+    private static func values(in context: Data, sizes: [Int]) -> [UInt64] {
+        var offset = context.startIndex
+        return sizes.map { size in
+            let value = context[offset..<(offset + Swift.min(size, 8))].reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            offset += size
+            return value
+        }
+    }
+
     func value(of step: Int, in record: UnsafeRawPointer) -> UInt64 {
         let start = record + stepValueOffsets[step]
         let size = stepValueSizes[step]
@@ -467,8 +481,8 @@ private struct TraceIndex: Sendable {
 
     mutating func scan(_ file: BlobReader, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) {
         if values.isEmpty {
-            values = Array(repeating: 0, count: layout.registerNames.count)
-            written = Array(repeating: false, count: layout.registerNames.count)
+            values = layout.startValues ?? Array(repeating: 0, count: layout.registerNames.count)
+            written = Array(repeating: layout.startValues != nil, count: layout.registerNames.count)
         }
         let cursor = TraceCursor(file: file, at: scannedSize, end: dataSize, capacity: TraceCursor.scanCapacity)
         var nextProgress = scannedSize + Self.progressInterval
@@ -515,7 +529,10 @@ private struct CallTreeBuilder: Sendable {
             follow(from: previousBlock, to: block, entry: entry, layout: layout, stackPointer: stackPointer)
         } else {
             let root = table.open(start: entry, parent: CallTable.ancestor(0), depth: 0, nameID: layout.blockCallNameIDs[block])
-            frames.append(CallFrame(invocation: root, depth: 0, arrival: .call, returnAddress: nil, returnStackPointer: nil))
+            frames.append(
+                CallFrame(
+                    invocation: root, depth: 0, arrival: .call, role: layout.blockRoles[block], returnAddress: nil,
+                    returnStackPointer: nil))
         }
         previousBlock = block
     }
@@ -523,53 +540,62 @@ private struct CallTreeBuilder: Sendable {
     private mutating func follow(from source: Int, to target: Int, entry: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
         let exit = layout.blockExits[source]
         let address = layout.blockAddresses[target]
-        let nameID = layout.blockCallNameIDs[target]
+        let callee = Callee(nameID: layout.blockCallNameIDs[target], role: layout.blockRoles[target])
         switch exit.terminator {
         case .call:
             guard address != exit.returnAddress else { return }
-            call(returningTo: exit.returnAddress, entry: entry, nameID: nameID, stackPointer: stackPointer?.value)
+            call(callee, returningTo: exit.returnAddress, entry: entry, stackPointer: stackPointer?.value)
         case .return:
-            returned(to: address, entry: entry, nameID: nameID, stackPointer: stackPointer?.valueAfterReturn)
+            returned(to: address, entry: entry, callee: callee, stackPointer: stackPointer)
         case .jump:
-            guard layout.jumpIsTailCall(from: source, to: target) else { return }
-            tailCall(entry: entry, nameID: nameID, stackPointer: stackPointer?.value)
+            if layout.blockRoles[source] == .stub, let frame = frame(returningTo: address) {
+                unwind(keeping: frameReturning(from: frame), at: entry)
+            } else if layout.jumpIsTailCall(from: source, to: target) {
+                tailCall(callee, entry: entry, stackPointer: stackPointer?.value)
+            }
         case .other:
             break
         }
     }
 
-    private mutating func call(returningTo returnAddress: UInt64, entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+    private mutating func call(_ callee: Callee, returningTo returnAddress: UInt64, entry: Int, stackPointer: UInt64?) {
         if frameReturning(from: frames.count - 1) == 0, let stackPointer {
             bottomStackPointer = Swift.max(bottomStackPointer ?? 0, stackPointer)
         }
         let caller = frames.last!
         let depth = caller.depth + 1
-        let invocation = table.open(start: entry, parent: caller.invocation, depth: depth, nameID: nameID)
-        frames.append(
-            CallFrame(invocation: invocation, depth: depth, arrival: .call, returnAddress: returnAddress, returnStackPointer: stackPointer))
-    }
-
-    private mutating func tailCall(entry: Int, nameID: UInt32, stackPointer: UInt64?) {
-        let jumper = frames.last!
-        let depth = jumper.depth + 1
-        let invocation = table.open(start: entry, parent: jumper.invocation, depth: depth, nameID: nameID)
+        let invocation = table.open(start: entry, parent: caller.invocation, depth: depth, nameID: callee.nameID)
         frames.append(
             CallFrame(
-                invocation: invocation, depth: depth, arrival: .tailCall, returnAddress: jumper.returnAddress,
+                invocation: invocation, depth: depth, arrival: .call, role: callee.role, returnAddress: returnAddress,
                 returnStackPointer: stackPointer))
     }
 
-    private mutating func returned(to address: UInt64, entry: Int, nameID: UInt32, stackPointer: UInt64?) {
-        if let frame = frames.lastIndex(where: { $0.returnAddress == address }) {
+    private mutating func tailCall(_ callee: Callee, entry: Int, stackPointer: UInt64?) {
+        let jumper = frames.last!
+        let depth = jumper.depth + 1
+        let invocation = table.open(start: entry, parent: jumper.invocation, depth: depth, nameID: callee.nameID)
+        frames.append(
+            CallFrame(
+                invocation: invocation, depth: depth, arrival: .tailCall, role: callee.role, returnAddress: jumper.returnAddress,
+                returnStackPointer: stackPointer))
+    }
+
+    private mutating func returned(to address: UInt64, entry: Int, callee: Callee, stackPointer: StackPointerReading?) {
+        if let frame = frame(returningTo: address) {
             unwind(keeping: frameReturning(from: frame), at: entry)
             return
         }
-        guard let stackPointer else {
+        if let stackPointer, let callback = callbackReturning(at: stackPointer.value) {
+            reenter(callback, with: callee, entry: entry, stackPointer: stackPointer.value)
+            return
+        }
+        guard let stackPointer = stackPointer?.valueAfterReturn else {
             let returning = frameReturning(from: frames.count - 1)
             if returning > 0 {
                 unwind(keeping: returning, at: entry)
             } else {
-                ascend(at: entry, nameID: nameID, stackPointer: nil)
+                ascend(at: entry, callee: callee, stackPointer: nil)
             }
             return
         }
@@ -579,8 +605,12 @@ private struct CallTreeBuilder: Sendable {
         }
         unwind(keeping: survivors, at: entry)
         if survivors == 1, bottomStackPointer.map({ stackPointer > $0 }) ?? true {
-            ascend(at: entry, nameID: nameID, stackPointer: stackPointer)
+            ascend(at: entry, callee: callee, stackPointer: stackPointer)
         }
+    }
+
+    private func frame(returningTo address: UInt64) -> Int? {
+        frames.lastIndex(where: { $0.returnAddress == address })
     }
 
     private func frameReturning(from frame: Int) -> Int {
@@ -591,6 +621,24 @@ private struct CallTreeBuilder: Sendable {
         return returning
     }
 
+    private func callbackReturning(at stackPointer: UInt64) -> Int? {
+        guard frames.count > 1, let entered = frames.last!.returnStackPointer, stackPointer <= entered else { return nil }
+        let returning = frameReturning(from: frames.count - 1)
+        let callback = frames[returning].role == .stub ? returning + 1 : returning
+        return callback > 0 ? callback : nil
+    }
+
+    private mutating func reenter(_ callback: Int, with callee: Callee, entry: Int, stackPointer: UInt64) {
+        let ended = frames[callback]
+        let caller = frames[callback - 1]
+        unwind(keeping: callback, at: entry)
+        let invocation = table.open(start: entry, parent: caller.invocation, depth: ended.depth, nameID: callee.nameID)
+        frames.append(
+            CallFrame(
+                invocation: invocation, depth: ended.depth, arrival: ended.arrival, role: callee.role, returnAddress: ended.returnAddress,
+                returnStackPointer: stackPointer))
+    }
+
     private mutating func unwind(keeping survivors: Int, at entry: Int) {
         for frame in frames[survivors...] {
             table.close(frame.invocation, at: entry)
@@ -598,21 +646,27 @@ private struct CallTreeBuilder: Sendable {
         frames.removeLast(frames.count - survivors)
     }
 
-    private mutating func ascend(at entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+    private mutating func ascend(at entry: Int, callee: Callee, stackPointer: UInt64?) {
         unwind(keeping: 1, at: entry)
         let bottom = frames[0]
         table.close(bottom.invocation, at: entry)
         frames[0] = CallFrame(
-            invocation: table.openAncestor(nameID: nameID), depth: bottom.depth - 1, arrival: .call, returnAddress: nil,
-            returnStackPointer: nil)
+            invocation: table.openAncestor(nameID: callee.nameID), depth: bottom.depth - 1, arrival: .call, role: callee.role,
+            returnAddress: nil, returnStackPointer: nil)
         bottomStackPointer = stackPointer
     }
+}
+
+private struct Callee {
+    let nameID: UInt32
+    let role: BlockRole
 }
 
 private struct CallFrame: Sendable {
     let invocation: Int32
     let depth: Int32
     let arrival: Arrival
+    let role: BlockRole
     let returnAddress: UInt64?
     let returnStackPointer: UInt64?
 

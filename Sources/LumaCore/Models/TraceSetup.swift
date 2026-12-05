@@ -1,0 +1,239 @@
+import Foundation
+
+public struct TraceSetup: Codable, Equatable, Sendable {
+    public var scope: TraceScope
+
+    public init(scope: TraceScope = TraceScope()) {
+        self.scope = scope
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        try decoder.refuseUnknownKeys(CodingKeys.self)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        scope = try c.decode(TraceScope.self, forKey: .scope)
+    }
+
+    var agentJSON: JSONObject {
+        ["scope": scope.agentJSON]
+    }
+}
+
+public struct TraceScope: Codable, Equatable, Sendable {
+    public var selection: TraceScopeSelection
+    public var targets: [TraceScopeTarget]
+    public var execution: TraceScopeExecution
+
+    public init(selection: TraceScopeSelection = .everything, targets: [TraceScopeTarget] = [], execution: TraceScopeExecution = .followed) {
+        self.selection = selection
+        self.targets = targets
+        self.execution = execution
+    }
+
+    public var summary: String? {
+        let execution = self.execution == .native ? ", native" : ""
+        switch selection {
+        case .everything: return nil
+        case .include: return (targets.isEmpty ? "Nothing" : "Only \(targetsSummary)") + execution
+        case .exclude: return (targets.isEmpty ? "Everything" : "All except \(targetsSummary)") + execution
+        }
+    }
+
+    public var details: String {
+        switch selection {
+        case .everything:
+            return "All code is traced."
+        case .include, .exclude:
+            let heading = selection == .include ? "Only code in:" : "All code except:"
+            let lines = [heading] + targets.map { "  \($0.title)" } + [execution.explanation]
+            return lines.joined(separator: "\n")
+        }
+    }
+
+    private var targetsSummary: String {
+        if targets.count == 1 {
+            return targets[0].title
+        }
+        let modules = targets.filter(\.isModule).count
+        let ranges = targets.count - modules
+        return [
+            modules > 0 ? "\(modules) module\(modules == 1 ? "" : "s")" : nil,
+            ranges > 0 ? "\(ranges) range\(ranges == 1 ? "" : "s")" : nil,
+        ].compactMap { $0 }.joined(separator: " and ")
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selection
+        case targets
+        case execution
+    }
+
+    public init(from decoder: Decoder) throws {
+        try decoder.refuseUnknownKeys(CodingKeys.self)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        selection = try c.decode(TraceScopeSelection.self, forKey: .selection)
+        targets = try c.decode([TraceScopeTarget].self, forKey: .targets)
+        execution = try c.decode(TraceScopeExecution.self, forKey: .execution)
+    }
+
+    init?(agentJSON: Any?) {
+        if agentJSON is NSNull {
+            self.init()
+            return
+        }
+        guard let object = agentJSON as? JSONObject,
+            let selection = (object["selection"] as? String).flatMap(TraceScopeSelection.init(rawValue:)),
+            let targetObjects = object["targets"] as? [JSONObject],
+            let execution = (object["execution"] as? String).flatMap(TraceScopeExecution.init(rawValue:))
+        else { return nil }
+        let targets = targetObjects.compactMap(TraceScopeTarget.init(agentJSON:))
+        guard targets.count == targetObjects.count else { return nil }
+        self.init(selection: selection, targets: targets, execution: execution)
+    }
+
+    var agentJSON: Any {
+        guard selection != .everything else { return NSNull() }
+        return [
+            "selection": selection.rawValue,
+            "targets": targets.map(\.agentJSON),
+            "execution": execution.rawValue,
+        ] as JSONObject
+    }
+}
+
+public enum TraceScopeSelection: String, Codable, CaseIterable, Sendable {
+    case everything
+    case include
+    case exclude
+
+    public var title: String {
+        switch self {
+        case .everything: "Everything"
+        case .include: "Only these"
+        case .exclude: "All except these"
+        }
+    }
+}
+
+public enum TraceScopeTarget: Codable, Hashable, Sendable {
+    case module(name: String)
+    case range(start: AddressAnchor, size: UInt64)
+
+    public var title: String {
+        switch self {
+        case .module(let name):
+            return name
+        case .range(let start, let size):
+            return "\(start.displayString) (\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .memory)))"
+        }
+    }
+
+    public var isModule: Bool {
+        if case .module = self { return true }
+        return false
+    }
+
+    public static func range(startingAt text: String, size sizeText: String, modules: [ProcessModule]) -> TraceScopeTarget? {
+        guard let start = anchor(at: text, modules: modules), let size = number(sizeText), size > 0 else { return nil }
+        return .range(start: start, size: size)
+    }
+
+    private static func anchor(at text: String, modules: [ProcessModule]) -> AddressAnchor? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        if let plus = text.lastIndex(of: "+"), plus != text.startIndex, let offset = number(String(text[text.index(after: plus)...])) {
+            return .moduleOffset(name: String(text[..<plus]), offset: offset)
+        }
+        guard let address = number(text) else { return nil }
+        guard let module = modules.first(where: { address >= $0.base && address < $0.base &+ $0.size }) else { return .absolute(address) }
+        return .moduleOffset(name: module.name, offset: address &- module.base)
+    }
+
+    private static func number(_ text: String) -> UInt64? {
+        let text = text.trimmingCharacters(in: .whitespaces).lowercased()
+        return text.hasPrefix("0x") ? UInt64(text.dropFirst(2), radix: 16) : UInt64(text)
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case module
+        case range
+    }
+
+    private enum ModuleKeys: String, CodingKey {
+        case name
+    }
+
+    private enum RangeKeys: String, CodingKey {
+        case start
+        case size
+    }
+
+    public init(from decoder: Decoder) throws {
+        let (c, kind) = try decoder.soleKey(CodingKeys.self, of: "a scope target")
+        switch kind {
+        case .module:
+            let module = try c.strictlyNested(ModuleKeys.self, forKey: .module)
+            self = .module(name: try module.decode(String.self, forKey: .name))
+        case .range:
+            let range = try c.strictlyNested(RangeKeys.self, forKey: .range)
+            self = .range(start: try range.decode(AddressAnchor.self, forKey: .start), size: try range.decode(UInt64.self, forKey: .size))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .module(let name):
+            var module = c.nestedContainer(keyedBy: ModuleKeys.self, forKey: .module)
+            try module.encode(name, forKey: .name)
+        case .range(let start, let size):
+            var range = c.nestedContainer(keyedBy: RangeKeys.self, forKey: .range)
+            try range.encode(start, forKey: .start)
+            try range.encode(size, forKey: .size)
+        }
+    }
+
+    init?(agentJSON object: JSONObject) {
+        switch object["type"] as? String {
+        case "module":
+            guard let name = object["name"] as? String else { return nil }
+            self = .module(name: name)
+        case "range":
+            guard let startObject = object["start"] as? JSONObject,
+                let start = try? AddressAnchor.fromJSON(startObject),
+                let size = object["size"] as? Int
+            else { return nil }
+            self = .range(start: start, size: UInt64(size))
+        default:
+            return nil
+        }
+    }
+
+    var agentJSON: JSONObject {
+        switch self {
+        case .module(let name): ["type": "module", "name": name]
+        case .range(let start, let size): ["type": "range", "start": start.toJSON(), "size": Int(size)]
+        }
+    }
+}
+
+public enum TraceScopeExecution: String, Codable, CaseIterable, Sendable {
+    case followed
+    case native
+
+    public var title: String {
+        switch self {
+        case .followed: "Followed"
+        case .native: "Native"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .followed: "Code out of scope is followed unrecorded, so the callbacks it makes into code in scope are traced."
+        case .native: "Code out of scope runs at full speed, and so do the callbacks it makes into code in scope."
+        }
+    }
+}

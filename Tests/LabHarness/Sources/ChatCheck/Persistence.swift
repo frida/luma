@@ -235,7 +235,7 @@ func shapes(engine: Engine, session: ProcessSession, project: URL, old: URL, sql
     let binaryCell = REPLCell(sessionID: session.id, code: "2", result: results[3])
     try engine.store.save(cell)
     try engine.store.save(binaryCell)
-    let trace = ITrace(sessionID: session.id, origin: origins[0], buffer: TraceBuffer(), displayName: "t")
+    let trace = ITrace(sessionID: session.id, origin: origins[0], buffer: TraceBuffer(), scope: TraceScope(), displayName: "t")
     try engine.store.save(trace)
     let entry = NotebookEntry(
         kind: .pharo, title: "e", details: "d", styledDetails: styled, pharoSnapshot: snapshot,

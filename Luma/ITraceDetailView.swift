@@ -110,6 +110,12 @@ struct ITraceDetailView: View {
                     Text((live.stoppedAt ?? live.startedAt).formatted(date: .abbreviated, time: .standard))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let scope = live.scope.summary {
+                        Text("Scope: \(scope)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help(live.scope.details)
+                    }
                 }
             }
 

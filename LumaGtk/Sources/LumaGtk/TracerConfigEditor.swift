@@ -25,6 +25,7 @@ final class TracerConfigEditor {
     private var editorPane: EditorPane?
     private var saveBar: SaveBar?
     private var emptyStateSearch: TracerHookSearch?
+    private var traceSetupSection: TraceSetupSection?
     private var popoverSearch: TracerHookSearch?
     private var addPopover: Popover?
     private var tracesObservation: StoreObservation?
@@ -70,6 +71,7 @@ final class TracerConfigEditor {
         } ?? false
 
         config = newConfig
+        traceSetupSection?.update(setup: newConfig.traceSetup)
 
         if selectedRemoved {
             selectedHookID = nil
@@ -167,6 +169,7 @@ final class TracerConfigEditor {
         editorPane = nil
         saveBar = nil
         emptyStateSearch = nil
+        traceSetupSection = nil
         dismissAddPopover()
 
         if config.hooks.isEmpty || forceEmptyState {
@@ -188,6 +191,19 @@ final class TracerConfigEditor {
             )
             emptyStateSearch = search
             contentSlot.append(child: search.widget)
+
+            let (engine, sessionID) = (engine, sessionID)
+            let setupSection = TraceSetupSection(
+                setup: config.traceSetup,
+                modules: { [weak engine] in engine?.modulesSnapshot(forSessionID: sessionID) ?? [] },
+                onChange: { [weak self] setup in
+                    guard let self else { return }
+                    self.config.traceSetup = setup
+                    self.emit()
+                }
+            )
+            traceSetupSection = setupSection
+            contentSlot.append(child: setupSection.widget)
             return
         }
 

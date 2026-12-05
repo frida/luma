@@ -64,8 +64,21 @@ public struct ITraceMetadata: Codable, Sendable {
     public let callIndex: Int
     public let hookTarget: String?
     public let prologueBytes: String?
+    public let scope: Scope?
     public let regSpecs: [RegisterSpec]
+    public let startContext: String?
     public var blocks: [BlockSpec]
+
+    public struct Scope: Codable, Sendable {
+        public let selection: TraceScopeSelection
+        public let execution: TraceScopeExecution
+        public let ranges: [ScopedRange]
+
+        public struct ScopedRange: Codable, Sendable {
+            public let base: String
+            public let size: UInt64
+        }
+    }
 
     public struct RegisterSpec: Codable, Sendable {
         public let name: String
@@ -108,7 +121,9 @@ public enum ITraceDecoder {
     struct RawStream {
         private(set) var panics: [String] = []
         private(set) var undescribedRecords = 0
+        private var scope: [String: Any]?
         private var regSpecs: [[String: Any]] = []
+        private var startContext: String?
         private var serializedBlocks = Data()
         private var describedBlocks: Set<UInt64> = []
         private var unparsedTail: [UInt8] = []
@@ -129,6 +144,8 @@ public enum ITraceDecoder {
             ]
             if let hookTarget { metadata["hookTarget"] = hookTarget }
             if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
+            if let scope { metadata["scope"] = scope }
+            if let startContext { metadata["startContext"] = startContext }
 
             var json = try! JSONSerialization.data(withJSONObject: metadata)
             json.removeLast()
@@ -198,9 +215,13 @@ public enum ITraceDecoder {
 
             case 2:
                 regSpecs = parseStartEvent(payload, at: 0, size: payload.count)
+                startContext = hexString(payload[(8 + regSpecs.count * 8)...])
 
             case 4:
                 panics.append(String(decoding: payload, as: UTF8.self))
+
+            case 7:
+                scope = parseScopeEvent(payload)
 
             default:
                 break
@@ -308,6 +329,21 @@ public enum ITraceDecoder {
         }
 
         return specs
+    }
+
+    private static func parseScopeEvent(_ bytes: [UInt8]) -> [String: Any] {
+        let selections: [TraceScopeSelection] = [.include, .exclude]
+        let executions: [TraceScopeExecution] = [.followed, .native]
+        let rangeCount = Int(readUInt32(bytes, at: 8))
+        let ranges = (0..<rangeCount).map { i -> [String: Any] in
+            let o = 12 + i * 16
+            return ["base": String(format: "0x%llx", readUInt64(bytes, at: o)), "size": readUInt64(bytes, at: o + 8)]
+        }
+        return [
+            "selection": selections[Int(readUInt32(bytes, at: 0))].rawValue,
+            "execution": executions[Int(readUInt32(bytes, at: 4))].rawValue,
+            "ranges": ranges,
+        ]
     }
 
     private static func readUInt32(_ bytes: [UInt8], at offset: Int) -> UInt32 {

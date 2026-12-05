@@ -8,6 +8,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
     public var sessionID: UUID
     public var origin: Origin
     public var buffer: TraceBuffer
+    public var scope: TraceScope
     public var displayName: String
     public var startedAt: Date
     public var stoppedAt: Date?
@@ -69,6 +70,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         case sessionID = "session_id"
         case origin
         case buffer
+        case scope
         case displayName = "display_name"
         case startedAt = "started_at"
         case stoppedAt = "stopped_at"
@@ -83,6 +85,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         sessionID: UUID,
         origin: Origin,
         buffer: TraceBuffer,
+        scope: TraceScope,
         displayName: String,
         startedAt: Date = Date(),
         stoppedAt: Date? = nil,
@@ -95,6 +98,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         self.sessionID = sessionID
         self.origin = origin
         self.buffer = buffer
+        self.scope = scope
         self.displayName = displayName
         self.startedAt = startedAt
         self.stoppedAt = stoppedAt

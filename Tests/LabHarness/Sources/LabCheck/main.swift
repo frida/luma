@@ -1258,8 +1258,8 @@ struct Shapes {
         ]
         cells = results.enumerated().map { REPLCell(sessionID: sessionID, code: "c\($0.offset)", result: $0.element) }
         trace = ITrace(
-            sessionID: sessionID, origin: .functionCall(hookID: UUID(), callIndex: 3), buffer: TraceBuffer(), displayName: "shapes",
-            stoppedAt: Date())
+            sessionID: sessionID, origin: .functionCall(hookID: UUID(), callIndex: 3), buffer: TraceBuffer(), scope: TraceScope(),
+            displayName: "shapes", stoppedAt: Date())
         entry = NotebookEntry(kind: .pharo, title: "shapes", details: "d", styledDetails: styled, pharoSnapshot: snapshot, sessionID: sessionID)
     }
 

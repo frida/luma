@@ -17,6 +17,7 @@ final class ITraceDetailView {
     private let captionLabel: Label
     private let baseCaption: String
     private let startFormatter: DateFormatter
+    private let scopeLabel: Label
     private let recordingSummary: TraceRecordingSummaryLabel
     private let lostSeparator: Label
     private let lostLabel: Label
@@ -126,6 +127,13 @@ final class ITraceDetailView {
         captionLabel.add(cssClass: "caption")
         headerLeft.append(child: captionLabel)
 
+        scopeLabel = Label(str: "")
+        scopeLabel.halign = .start
+        scopeLabel.add(cssClass: "dim-label")
+        scopeLabel.add(cssClass: "caption")
+        headerLeft.append(child: scopeLabel)
+        Self.show(scopeOf: trace, in: scopeLabel)
+
         headerRow.append(child: headerLeft)
 
         let statusRow = Box(orientation: .horizontal, spacing: 4)
@@ -216,6 +224,7 @@ final class ITraceDetailView {
 
     func update(with trace: ITrace) {
         self.trace = trace
+        Self.show(scopeOf: trace, in: scopeLabel)
         recordingSummary.show(trace)
         recordingSummary.widget.visible = trace.failureReason == nil
         Self.show(lostOf: trace, in: lostLabel, after: lostSeparator)
@@ -600,6 +609,12 @@ final class ITraceDetailView {
         empty.append(child: detail)
 
         bodyContainer.append(child: empty)
+    }
+
+    private static func show(scopeOf trace: ITrace, in label: Label) {
+        label.label = trace.scope.summary.map { "Scope: \($0)" } ?? ""
+        label.tooltipText = trace.scope.details
+        label.visible = trace.scope.summary != nil
     }
 
     private static func show(lostOf trace: ITrace, in label: Label, after separator: Label) {

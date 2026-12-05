@@ -72,6 +72,8 @@ public enum MissionTools {
         registerListPackages(in: catalog, engine: engine)
         registerInstallPackage(in: catalog, engine: engine)
         registerRemovePackage(in: catalog, engine: engine)
+        registerReadTraceSetup(in: catalog, engine: engine)
+        registerSetTraceScope(in: catalog, engine: engine)
         registerStartThreadTrace(in: catalog, engine: engine)
         registerStopTrace(in: catalog, engine: engine)
         registerListTraces(in: catalog, engine: engine)
@@ -2601,10 +2603,95 @@ public enum MissionTools {
         }
     }
 
+    private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "read_trace_setup",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
+                """,
+            isObserve: true,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            let scope = engine.traceSetup(sessionID: sessionID).scope
+            return makeResult(jsonObject: ["scope": scopeToolJSON(scope)], summary: "Scope: \(scope.summary ?? "everything")")
+        }
+    }
+
+    private static func registerSetTraceScope(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "set_trace_scope",
+            description: "Choose what code the tracer's traces record, thread traces and hooks' per-call traces alike. A trace keeps the scope it started with, so this applies to traces started from now on. 'selection': everything (the default), include (only code in 'targets') or exclude (all code except 'targets'). A target is {\"module\": name}, or {\"range\": {\"start\": address, \"size\": bytes}} with start a hex address, anchored to the module it falls in, or module+0xoffset. A module that is not loaded when a trace starts is left out of that trace's scope, and a trace whose include scope then holds nothing fails to start. 'execution' says how code out of scope runs: followed (the default) runs it under Stalker unrecorded, so the callbacks it makes into code in scope are traced, each its own call; native runs it at full speed, and the callbacks it makes run natively too, unrecorded. Either way a call into code out of scope shows up as a call whose callee was not followed. Omitting 'targets' or 'execution' keeps the current ones.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"selection":{"type":"string","enum":["everything","include","exclude"]},"targets":{"type":"array","items":{"type":"object","properties":{"module":{"type":"string"},"range":{"type":"object","properties":{"start":{"type":"string","description":"Hex address (0x...) or module+0xoffset"},"size":{"type":"integer","minimum":1}},"required":["start","size"],"additionalProperties":false}},"additionalProperties":false}},"execution":{"type":"string","enum":["followed","native"]}},"required":["session_id","selection"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let selection = (invocation.args["selection"] as? String).flatMap(TraceScopeSelection.init(rawValue:)) else {
+                return errorResult("selection is one of everything, include, exclude", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.scope.selection = selection
+            if let targets = invocation.args["targets"] {
+                guard let parsed = scopeTargets(targets, modules: engine.modulesSnapshot(forSessionID: sessionID)) else {
+                    return errorResult(
+                        "a target is {\"module\": name} or {\"range\": {\"start\": address, \"size\": bytes}}, with start a hex address or module+0xoffset",
+                        code: .invalidInput)
+                }
+                setup.scope.targets = parsed
+            }
+            if let execution = invocation.args["execution"] as? String {
+                guard let parsed = TraceScopeExecution(rawValue: execution) else {
+                    return errorResult("execution is followed or native", code: .invalidInput)
+                }
+                setup.scope.execution = parsed
+            }
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["scope": scopeToolJSON(setup.scope)], summary: "Scope: \(setup.scope.summary ?? "everything")")
+        }
+    }
+
+    private static func scopeTargets(_ raw: Any, modules: [ProcessModule]) -> [TraceScopeTarget]? {
+        guard let objects = raw as? [JSONObject] else { return nil }
+        let targets = objects.compactMap { object -> TraceScopeTarget? in
+            guard object.count == 1 else { return nil }
+            if let name = object["module"] as? String {
+                return .module(name: name)
+            }
+            guard let range = object["range"] as? JSONObject, let start = range["start"] as? String, let size = range["size"] as? Int else {
+                return nil
+            }
+            return .range(startingAt: start, size: String(size), modules: modules)
+        }
+        return targets.count == objects.count ? targets : nil
+    }
+
+    private static func scopeToolJSON(_ scope: TraceScope) -> JSONObject {
+        [
+            "selection": scope.selection.rawValue,
+            "targets": scope.targets.map { target -> JSONObject in
+                switch target {
+                case .module(let name): ["module": name]
+                case .range(let start, let size): ["range": ["start": start.displayString, "size": Int(size)] as JSONObject]
+                }
+            },
+            "execution": scope.execution.rawValue,
+        ]
+    }
+
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
-            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to what the last thread trace in this session used.",
+            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to what the last thread trace in this session used. The trace records the code in the tracer's scope (read_trace_setup, set_trace_scope).",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id","thread_id"],"additionalProperties":false}
                 """,
@@ -2664,7 +2751,7 @@ public enum MissionTools {
     private static func registerListTraces(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_traces",
-            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded, the ring buffer it was drained from (buffer_size, overrun) and lost_records: records that never reached the trace, the newest at the time under drop_newest and the oldest unread under keep_newest. Use summarize_trace before reading raw entries.",
+            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded, the ring buffer it was drained from (buffer_size, overrun) and lost_records: records that never reached the trace, the newest at the time under drop_newest and the oldest unread under keep_newest, and the scope it was recorded under (as set_trace_scope takes it, less any module that was not loaded when it started). Use summarize_trace before reading raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2684,7 +2771,7 @@ public enum MissionTools {
     private static func registerSummarizeTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "summarize_trace",
-            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls. A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call). Cheap; doesn't return raw entries.",
+            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls. A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call), and the scope the trace was recorded under, with the address ranges it covered (scoped_ranges). Under a scope with followed execution, each callback that code out of scope makes into code in scope is a call of its own, nested under the call that went out of scope. Cheap; doesn't return raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"top_n":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -2698,7 +2785,9 @@ public enum MissionTools {
             guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
                 return errorResult("missing or invalid trace_id", code: .invalidInput)
             }
-            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
+            guard let trace = engine.tracesBySession[sessionID]?.first(where: { $0.id == traceID }),
+                let reader = try? await engine.openTrace(trace)
+            else {
                 return errorResult("could not decode trace \(traceID)")
             }
             let topN = (invocation.args["top_n"] as? Int) ?? 10
@@ -2725,7 +2814,11 @@ public enum MissionTools {
                 "register_count": reader.registerNames.count,
                 "top_functions": Array(topFunctions),
                 "longest_function_calls": longest,
+                "scope": scopeToolJSON(trace.scope),
             ]
+            if let scope = reader.scope {
+                payload["scoped_ranges"] = scope.ranges.map { ["base": $0.base, "size": Int($0.size)] as JSONObject }
+            }
             if reader.entryCount > 0 {
                 payload["first_block_address"] = String(format: "0x%llx", reader.entry(at: 0).blockAddress)
                 payload["last_block_address"] = String(format: "0x%llx", reader.entry(at: reader.entryCount - 1).blockAddress)
@@ -3007,6 +3100,7 @@ public enum MissionTools {
             "buffer_size": trace.buffer.size,
             "overrun": trace.buffer.overrun.rawValue,
             "lost_records": trace.lost,
+            "scope": scopeToolJSON(trace.scope),
         ]
         switch trace.status {
         case .recording:

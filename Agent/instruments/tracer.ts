@@ -2,12 +2,17 @@ import type _Java from "frida-java-bridge";
 import type { OverrunPolicy } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace, type BufferOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { Trace, type BufferOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
     threadTraces?: ThreadTraceConfig[];
+    traceSetup: TraceSetupConfig;
     callCounters?: Record<string, number>;
+}
+
+interface TraceSetupConfig {
+    scope: ScopeOptions | null;
 }
 
 interface ThreadTraceConfig {
@@ -155,9 +160,9 @@ class Tracer {
             }
         }
 
-        this.#applyThreadTraces(next.threadTraces ?? []);
-
         this.#config = next;
+
+        this.#applyThreadTraces(next.threadTraces ?? []);
     }
 
     async #attachHook(hookConfig: TracerHookConfig): Promise<Hook> {
@@ -279,6 +284,7 @@ class Tracer {
                             target: { type: "thread", threadId: this.threadId },
                             post: tracer.#post,
                             buffer: { capacity: arming.maxBytesPerInvocation, overrun: arming.overrun },
+                            scope: tracer.#config.traceSetup.scope,
                             maxBytes: (arming.overrun === "drop-newest") ? arming.maxBytesPerInvocation : undefined,
                         }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
                         if (started) {
@@ -391,6 +397,7 @@ class Tracer {
                 target: { type: "thread", threadId: config.threadId },
                 post: this.#post,
                 buffer: config.buffer,
+                scope: this.#config.traceSetup.scope,
             }, {});
         }
     }
@@ -408,6 +415,7 @@ class Tracer {
                 sessionId,
                 origin: options.origin,
                 buffer: options.buffer,
+                scope: options.scope,
                 reason: (e instanceof Error) ? e.message : String(e),
             });
             return false;

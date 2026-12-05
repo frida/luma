@@ -269,9 +269,17 @@ struct TracerConfigView: View {
             if shouldShowEmptyHero {
                 Spacer(minLength: 0)
             }
+            TraceSetupSection(setup: $config.traceSetup, modules: sessionModules)
+                .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
+                .padding([.horizontal, .bottom], 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.3), value: shouldShowEmptyHero)
+    }
+
+    private var sessionModules: [ProcessModule] {
+        guard let session = instrumentSession else { return [] }
+        return engine.modulesSnapshot(forSessionID: session.id)
     }
 
     private var shouldShowEmptyHero: Bool {

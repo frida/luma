@@ -4205,6 +4205,7 @@ public final class Engine {
             sessionID: sessionID,
             origin: .thread(threadID: threadID, threadName: threadName),
             buffer: buffer,
+            scope: traceSetup(sessionID: sessionID).scope,
             displayName: threadName.map { "Thread trace: \($0)" } ?? "Thread trace: tid \(threadID)",
             startedAt: Date()
         )
@@ -4237,6 +4238,28 @@ public final class Engine {
             kind: .tracer,
             sourceIdentifier: "builtin.tracer",
             configJSON: initialConfig.encode(),
+            sessionID: sessionID
+        )
+    }
+
+    public func traceSetup(sessionID: UUID) -> TraceSetup {
+        tracerInstance(forSessionID: sessionID)
+            .flatMap { try? TracerConfig.decode(from: $0.configJSON) }?
+            .traceSetup ?? TraceSetup()
+    }
+
+    public func setTraceSetup(_ setup: TraceSetup, sessionID: UUID) async {
+        if let existing = tracerInstance(forSessionID: sessionID) {
+            var config = (try? TracerConfig.decode(from: existing.configJSON)) ?? TracerConfig()
+            config.traceSetup = setup
+            await applyInstrumentConfig(existing, configJSON: config.encode())
+            return
+        }
+
+        _ = await addInstrument(
+            kind: .tracer,
+            sourceIdentifier: "builtin.tracer",
+            configJSON: TracerConfig(traceSetup: setup).encode(),
             sessionID: sessionID
         )
     }
@@ -4467,7 +4490,11 @@ public final class Engine {
             hooksJSON.append(dict)
         }
 
-        return ["hooks": hooksJSON, "threadTraces": config.threadTraces.map(threadTraceJSON)]
+        return [
+            "hooks": hooksJSON,
+            "threadTraces": config.threadTraces.map(threadTraceJSON),
+            "traceSetup": config.traceSetup.agentJSON,
+        ]
     }
 
     private func threadTraceJSON(_ trace: TracerConfig.ThreadTrace) -> JSONObject {

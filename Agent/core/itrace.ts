@@ -3,8 +3,13 @@ import {
     TraceBufferReader,
     TraceSession,
     type OverrunPolicy,
+    type ScopeExecution,
+    type ScopeSelection,
+    type ScopeTarget,
+    type TraceScope,
     type TraceStrategy,
 } from "frida-itrace";
+import { resolveAnchor, type AnchorJSON } from "./resolver.js";
 
 export type Origin =
     | { kind: "functionCall"; hookId: string; callIndex: number }
@@ -20,6 +25,7 @@ export interface TraceOptions {
     target: TraceStrategy;
     post: PostMessage;
     buffer: BufferOptions;
+    scope: ScopeOptions | null;
     maxBytes?: number;
 }
 
@@ -27,6 +33,16 @@ export interface BufferOptions {
     capacity: number;
     overrun: OverrunPolicy;
 }
+
+export interface ScopeOptions {
+    selection: ScopeSelection;
+    targets: ScopeTargetOptions[];
+    execution: ScopeExecution;
+}
+
+export type ScopeTargetOptions =
+    | { type: "module"; name: string }
+    | { type: "range"; start: AnchorJSON; size: number };
 
 export interface StartDetails {
     hookTarget?: string | null;
@@ -47,6 +63,7 @@ export class Trace {
     readonly origin: Origin;
 
     #bufferOptions: BufferOptions;
+    #scope: ResolvedScope | null;
     #buffer: TraceBuffer;
     #session: TraceSession;
     #post: PostMessage;
@@ -61,10 +78,12 @@ export class Trace {
         this.sessionId = opts.sessionId;
         this.origin = opts.origin;
         this.#bufferOptions = opts.buffer;
+        this.#scope = (opts.scope !== null) ? resolveScope(opts.scope) : null;
         this.#post = opts.post;
         this.#maxBytes = opts.maxBytes ?? 0;
         this.#buffer = TraceBuffer.create(opts.buffer);
-        this.#session = new TraceSession(opts.target, this.#buffer);
+        this.#session = new TraceSession(opts.target, this.#buffer,
+            (this.#scope !== null) ? { scope: this.#scope.session } : {});
     }
 
     start(details: StartDetails, requestStop: () => void): void {
@@ -102,6 +121,7 @@ export class Trace {
             sessionId: this.sessionId,
             origin: this.origin,
             buffer: this.#bufferOptions,
+            scope: this.#scope?.applied ?? null,
             bufferLocation: this.#buffer.location,
             hookTarget: details.hookTarget ?? null,
             prologueBytes: details.prologueBytes ? bufferToHex(details.prologueBytes) : null,
@@ -127,6 +147,39 @@ export class Trace {
                 requestStop();
             }
         }, DRAIN_INTERVAL_MS);
+    }
+}
+
+interface ResolvedScope {
+    applied: ScopeOptions;
+    session: TraceScope;
+}
+
+function resolveScope(scope: ScopeOptions): ResolvedScope {
+    const loaded = scope.targets.flatMap(target => {
+        const resolved = resolveScopeTarget(target);
+        return (resolved !== null) ? [{ target, resolved }] : [];
+    });
+    if (scope.selection === "include" && loaded.length === 0) {
+        throw new Error("Nothing in the trace's scope is loaded");
+    }
+
+    const targets = loaded.map(t => t.resolved);
+    const { execution } = scope;
+    return {
+        applied: { ...scope, targets: loaded.map(t => t.target) },
+        session: (scope.selection === "include") ? { include: targets, execution } : { exclude: targets, execution },
+    };
+}
+
+function resolveScopeTarget(target: ScopeTargetOptions): ScopeTarget | null {
+    switch (target.type) {
+        case "module":
+            return Process.findModuleByName(target.name);
+        case "range": {
+            const base = resolveAnchor(target.start);
+            return (base !== null) ? { base, size: target.size } : null;
+        }
     }
 }
 
