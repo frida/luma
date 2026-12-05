@@ -5,20 +5,49 @@ import LumaCore
 
 @MainActor
 final class ITraceDiffView {
+    struct Side: Sendable {
+        let trace: ITrace
+        let reader: ITraceReader
+        var call: Int
+    }
+
     let widget: Box
 
-    private let left: ITrace
-    private let right: ITrace
-    private let engine: Engine
-    private let sessionID: UUID
+    private var left: Side
+    private var right: Side?
+    private var entryScope = EntryScope.inclusive
+    private let leftHeader: SideHeader
+    private let rightHeader: SideHeader
+    private let scopeToggles = Adw.ToggleGroup()
     private let bodyContainer: Box
-    private var divergenceLabel: Label?
+    private let divergenceLabel: Label
+    private let coverageLabel: Label
+    private var rows: [DiffRow] = []
+    private var diffTask: Task<Void, Never>?
 
-    init(left: ITrace, right: ITrace, engine: Engine, sessionID: UUID) {
+    private nonisolated static let blockLimit = 10_000
+    private static let indentStep = 12
+    private static let indentLimit = 24
+
+    private enum EntryScope: String, CaseIterable {
+        case inclusive
+        case own
+
+        var title: String {
+            switch self {
+            case .inclusive: "Including callees"
+            case .own: "Own entries"
+            }
+        }
+    }
+
+    private enum SideRole {
+        case left
+        case right
+    }
+
+    init(left: Side, right: ITrace, engine: Engine) {
         self.left = left
-        self.right = right
-        self.engine = engine
-        self.sessionID = sessionID
 
         widget = Box(orientation: .vertical, spacing: 0)
         widget.hexpand = true
@@ -30,18 +59,43 @@ final class ITraceDiffView {
 
         let headerRow = Box(orientation: .horizontal, spacing: 8)
         headerRow.hexpand = true
-        let titleLabel = Label(str: "Diff: \(left.displayName) vs \(right.displayName)")
+        let titleLabel = Label(str: "Diff: \(left.trace.displayName) vs \(right.displayName)")
         titleLabel.halign = .start
         titleLabel.hexpand = true
         titleLabel.add(cssClass: "title-3")
         headerRow.append(child: titleLabel)
-        divergenceLabel = Label(str: "")
-        divergenceLabel!.halign = .end
-        divergenceLabel!.add(cssClass: "dim-label")
-        divergenceLabel!.add(cssClass: "caption")
-        divergenceLabel!.visible = false
-        headerRow.append(child: divergenceLabel!)
+        for scope in EntryScope.allCases {
+            let toggle = Adw.Toggle()
+            toggle.name = scope.rawValue
+            toggle.label = scope.title
+            scopeToggles.add(toggle: toggle)
+        }
+        scopeToggles.activeName = entryScope.rawValue
+        scopeToggles.valign = .center
+        headerRow.append(child: scopeToggles)
         widget.append(child: headerRow)
+
+        leftHeader = SideHeader(role: "Left")
+        leftHeader.widget.marginTop = 8
+        widget.append(child: leftHeader.widget)
+        rightHeader = SideHeader(role: "Right")
+        widget.append(child: rightHeader.widget)
+
+        coverageLabel = Label(str: "")
+        coverageLabel.halign = .start
+        coverageLabel.wrap = true
+        coverageLabel.marginTop = 4
+        coverageLabel.add(cssClass: "warning")
+        coverageLabel.visible = false
+        widget.append(child: coverageLabel)
+
+        divergenceLabel = Label(str: "")
+        divergenceLabel.halign = .start
+        divergenceLabel.marginTop = 4
+        divergenceLabel.add(cssClass: "dim-label")
+        divergenceLabel.add(cssClass: "caption")
+        divergenceLabel.visible = false
+        widget.append(child: divergenceLabel)
 
         bodyContainer = Box(orientation: .vertical, spacing: 0)
         bodyContainer.hexpand = true
@@ -49,241 +103,455 @@ final class ITraceDiffView {
         bodyContainer.marginTop = 8
         widget.append(child: bodyContainer)
 
-        let spinner = Adw.Spinner()
-        let loading = Box(orientation: .horizontal, spacing: 8)
-        loading.halign = .center
-        loading.marginTop = 24
-        loading.append(child: spinner)
-        loading.append(child: Label(str: "Decoding captures\u{2026}"))
-        bodyContainer.append(child: loading)
-
-        let leftID = left.id
-        let leftSize = left.dataSize
-        let leftMeta = left.metadataJSON
-        let rightID = right.id
-        let rightSize = right.dataSize
-        let rightMeta = right.metadataJSON
-        let eng = engine
-        let sid = sessionID
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            let result: Result<(DecodedITrace, DecodedITrace), Error>
-            do {
-                let leftData = try await eng.loadTraceData(traceID: leftID, sessionID: sid, expectedSize: leftSize)
-                let rightData = try await eng.loadTraceData(traceID: rightID, sessionID: sid, expectedSize: rightSize)
-                let l = try ITraceDecoder.decode(traceData: leftData, metadataJSON: leftMeta)
-                let r = try ITraceDecoder.decode(traceData: rightData, metadataJSON: rightMeta)
-                result = .success((l, r))
-            } catch {
-                result = .failure(error)
+        leftHeader.onStep = { [weak self] direction in
+            self?.step(.left, direction)
+        }
+        rightHeader.onStep = { [weak self] direction in
+            self?.step(.right, direction)
+        }
+        scopeToggles.onNotifyActiveName { [weak self] toggles, _ in
+            MainActor.assumeIsolated {
+                self?.entryScope = EntryScope(rawValue: toggles.activeName)!
+                self?.compare()
             }
-            self?.applyDecodeResult(result)
+        }
+
+        leftHeader.show(left)
+        let loadingLabel = showLoading("Opening \(right.displayName)\u{2026}")
+        let isSameTrace = right.id == left.trace.id
+        Task { @MainActor [weak self, engine] in
+            do {
+                let rightReader =
+                    isSameTrace
+                    ? left.reader : try await engine.openTrace(right) { loadingLabel.setText(str: Self.describe($0, of: right)) }
+                let rightCall = await Self.counterpart(of: left, in: rightReader, sameTrace: isSameTrace)
+                self?.adopt(Side(trace: right, reader: rightReader, call: rightCall))
+            } catch {
+                self?.showFailure(error)
+            }
         }
     }
 
-    private func applyDecodeResult(_ result: Result<(DecodedITrace, DecodedITrace), Error>) {
+    private func adopt(_ side: Side) {
+        right = side
+        rightHeader.show(side)
+        compare()
+    }
+
+    private func step(_ role: SideRole, _ direction: InvocationDirection) {
+        guard let current = side(role) else { return }
+        let from = direction == .forward ? current.call + 1 : current.call - 1
+        Task { @MainActor [weak self] in
+            let name = current.reader.functionCalls[current.call].functionName
+            guard let next = await Self.invocation(of: name, in: current.reader.functionCalls, from: from, toward: direction),
+                let self
+            else { return }
+            switch role {
+            case .left:
+                self.left.call = next
+                self.leftHeader.show(self.left)
+            case .right:
+                self.right!.call = next
+                self.rightHeader.show(self.right!)
+            }
+            self.compare()
+        }
+    }
+
+    private func side(_ role: SideRole) -> Side? {
+        switch role {
+        case .left: left
+        case .right: right
+        }
+    }
+
+    private func compare() {
+        guard let right else { return }
+        diffTask?.cancel()
+        let left = left
+        let scope = entryScope
+        showLoading("Comparing\u{2026}")
+        diffTask = Task { @MainActor [weak self] in
+            let diff = await Self.diff(left, right, scope: scope)
+            guard !Task.isCancelled else { return }
+            self?.show(diff)
+        }
+    }
+
+    @discardableResult
+    private func showLoading(_ text: String) -> Label {
+        clearBody()
+        let loading = Box(orientation: .horizontal, spacing: 8)
+        loading.halign = .center
+        loading.marginTop = 24
+        loading.append(child: Adw.Spinner())
+        let label = Label(str: text)
+        loading.append(child: label)
+        bodyContainer.append(child: loading)
+        return label
+    }
+
+    private static func describe(_ progress: Engine.TraceOpeningProgress, of trace: ITrace) -> String {
+        switch progress {
+        case .downloading(let received, let total):
+            "Downloading \(trace.displayName): \(percentage(received, of: total))"
+        case .indexing(let scanned, let total):
+            "Indexing \(trace.displayName): \(percentage(scanned, of: total))"
+        }
+    }
+
+    private static func percentage(_ done: Int, of total: Int) -> String {
+        "\(total > 0 ? done * 100 / total : 0)%"
+    }
+
+    private func showFailure(_ error: Error) {
+        clearBody()
+        let errorLabel = Label(str: "Failed to open traces: \(error)")
+        errorLabel.halign = .start
+        errorLabel.wrap = true
+        errorLabel.add(cssClass: "error")
+        bodyContainer.append(child: errorLabel)
+    }
+
+    private func show(_ diff: TraceDiff) {
+        clearBody()
+
+        switch diff.coverage {
+        case .whole:
+            coverageLabel.visible = false
+        case .firstBlocks(let leftCount, let rightCount):
+            coverageLabel.setText(
+                str: "Only the first \(Self.blockLimit.formatted()) blocks of each call are compared: "
+                    + "the left one has \(leftCount.formatted()) and the right one \(rightCount.formatted()).")
+            coverageLabel.visible = true
+        }
+
+        guard let firstDivergence = diff.firstDivergence else {
+            divergenceLabel.visible = false
+            let empty = Label(str: "The calls are identical.")
+            empty.halign = .center
+            empty.add(cssClass: "dim-label")
+            bodyContainer.append(child: empty)
+            return
+        }
+        divergenceLabel.label = "First divergence at row \(firstDivergence)"
+        divergenceLabel.visible = true
+
+        rows = diff.rows
+        let list = makeRowList()
+        let scroll = ScrolledWindow()
+        scroll.hexpand = true
+        scroll.vexpand = true
+        scroll.setPolicy(hscrollbarPolicy: .never, vscrollbarPolicy: .automatic)
+        scroll.set(child: list)
+        bodyContainer.append(child: scroll)
+
+        list.scrollTo(pos: firstDivergence, flags: .none)
+    }
+
+    private func clearBody() {
         while let child = bodyContainer.firstChild {
             bodyContainer.remove(child: child)
         }
+    }
 
-        switch result {
-        case .failure(let error):
-            let errorLabel = Label(str: "Failed to decode captures: \(error)")
-            errorLabel.halign = .start
-            errorLabel.wrap = true
-            errorLabel.add(cssClass: "error")
-            bodyContainer.append(child: errorLabel)
-
-        case .success(let (l, r)):
-            let (rows, firstDivergence) = computeDiff(left: l.entries, right: r.entries)
-
-            if let idx = firstDivergence {
-                divergenceLabel?.label = "First divergence at entry \(idx)"
-                divergenceLabel?.visible = true
-            }
-
-            if rows.isEmpty {
-                let empty = Label(str: "Traces are identical.")
-                empty.halign = .center
-                empty.add(cssClass: "dim-label")
-                bodyContainer.append(child: empty)
-                return
-            }
-
-            let listBox = Box(orientation: .vertical, spacing: 0)
-            listBox.hexpand = true
-
-            for (index, row) in rows.enumerated() {
-                let rowBox = Box(orientation: .horizontal, spacing: 8)
-                rowBox.add(cssClass: row.cssClass)
-                rowBox.marginStart = 4
-                rowBox.marginEnd = 4
-
-                let indexLabel = Label(str: String(format: "%4d", index))
-                indexLabel.add(cssClass: "monospace")
-                indexLabel.add(cssClass: "caption")
-                indexLabel.add(cssClass: "dim-label")
-                rowBox.append(child: indexLabel)
-
-                let indicator = Label(str: row.indicator)
-                indicator.add(cssClass: "monospace")
-                indicator.add(cssClass: "caption")
-                if row.indicatorCssClass != nil {
-                    indicator.add(cssClass: row.indicatorCssClass!)
-                }
-                indicator.setSizeRequest(width: 12, height: -1)
-                rowBox.append(child: indicator)
-
-                let name = Label(str: row.blockName)
-                name.halign = .start
-                name.add(cssClass: "monospace")
-                name.add(cssClass: "caption")
-                name.add(cssClass: "luma-diff-block-name")
-                rowBox.append(child: name)
-
-                for diff in row.registerDiffs.prefix(3) {
-                    let diffBox = Box(orientation: .horizontal, spacing: 2)
-                    let regName = Label(str: diff.registerName)
-                    regName.add(cssClass: "monospace")
-                    regName.add(cssClass: "caption")
-                    regName.add(cssClass: "dim-label")
-                    diffBox.append(child: regName)
-
-                    if let lv = diff.leftValue {
-                        let lbl = Label(str: String(format: "0x%llx", lv))
-                        lbl.add(cssClass: "monospace")
-                        lbl.add(cssClass: "caption")
-                        lbl.add(cssClass: "luma-diff-val-left")
-                        diffBox.append(child: lbl)
-                    }
-
-                    let arrow = Label(str: "\u{2192}")
-                    arrow.add(cssClass: "caption")
-                    arrow.add(cssClass: "dim-label")
-                    diffBox.append(child: arrow)
-
-                    if let rv = diff.rightValue {
-                        let lbl = Label(str: String(format: "0x%llx", rv))
-                        lbl.add(cssClass: "monospace")
-                        lbl.add(cssClass: "caption")
-                        lbl.add(cssClass: "luma-diff-val-right")
-                        diffBox.append(child: lbl)
-                    }
-
-                    rowBox.append(child: diffBox)
-                }
-
-                if row.registerDiffs.count > 3 {
-                    let overflow = Label(str: "+\(row.registerDiffs.count - 3)")
-                    overflow.add(cssClass: "monospace")
-                    overflow.add(cssClass: "caption")
-                    overflow.add(cssClass: "dim-label")
-                    rowBox.append(child: overflow)
-                }
-
-                listBox.append(child: rowBox)
-            }
-
-            let scroll = ScrolledWindow()
-            scroll.hexpand = true
-            scroll.vexpand = true
-            scroll.set(child: listBox)
-            bodyContainer.append(child: scroll)
-
-            if let divIdx = firstDivergence {
-                Task { @MainActor in
-                    await Task.yield()
-                    await Task.yield()
-                    guard let adj = scroll.vadjustment else { return }
-                    let totalRows = Double(rows.count)
-                    guard totalRows > 0 else { return }
-                    let fraction = Double(divIdx) / totalRows
-                    let target = fraction * adj.upper - adj.pageSize / 2
-                    adj.value = max(0, min(target, adj.upper - adj.pageSize))
-                }
+    private func makeRowList() -> ListView {
+        let model = StringList(strings: nil)
+        "".withCString { blank in
+            let items = [UnsafePointer<CChar>?](repeating: blank, count: rows.count) + [nil]
+            items.withUnsafeBufferPointer {
+                model.splice(position: 0, nRemovals: 0, additions: $0.baseAddress)
             }
         }
+        let factory = SignalListItemFactory()
+        factory.onBind { [weak self] _, object in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let item = ListItemRef(raw: object.ptr)
+                item.set(child: Self.makeRowWidget(self.rows[Int(item.position)], index: Int(item.position)))
+            }
+        }
+        return ListView(model: NoSelection(model: model), factory: factory)
+    }
+
+    private static func makeRowWidget(_ row: DiffRow, index: Int) -> Box {
+        let rowBox = Box(orientation: .horizontal, spacing: 8)
+        rowBox.add(cssClass: row.cssClass)
+        rowBox.marginStart = 4
+        rowBox.marginEnd = 4
+
+        let indexLabel = Label(str: String(format: "%4d", index))
+        indexLabel.add(cssClass: "monospace")
+        indexLabel.add(cssClass: "caption")
+        indexLabel.add(cssClass: "dim-label")
+        rowBox.append(child: indexLabel)
+
+        let indicator = Label(str: row.indicator)
+        indicator.add(cssClass: "monospace")
+        indicator.add(cssClass: "caption")
+        if let indicatorCssClass = row.indicatorCssClass {
+            indicator.add(cssClass: indicatorCssClass)
+        }
+        indicator.setSizeRequest(width: 12, height: -1)
+        rowBox.append(child: indicator)
+
+        let name = Label(str: row.blockName.compactSymbolName)
+        name.halign = .start
+        name.hexpand = true
+        name.xalign = 0
+        name.ellipsize = .middle
+        name.tooltipText = row.blockName
+        name.add(cssClass: "monospace")
+        name.add(cssClass: "caption")
+        name.add(cssClass: "luma-diff-block-name")
+        name.marginStart = min(row.depth, indentLimit) * indentStep
+        rowBox.append(child: name)
+
+        for diff in row.registerDiffs.prefix(3) {
+            rowBox.append(child: makeRegisterDiffWidget(diff))
+        }
+
+        if row.registerDiffs.count > 3 {
+            let overflow = Label(str: "+\(row.registerDiffs.count - 3)")
+            overflow.add(cssClass: "monospace")
+            overflow.add(cssClass: "caption")
+            overflow.add(cssClass: "dim-label")
+            rowBox.append(child: overflow)
+        }
+
+        return rowBox
+    }
+
+    private static func makeRegisterDiffWidget(_ diff: RegisterDiff) -> Box {
+        let diffBox = Box(orientation: .horizontal, spacing: 2)
+        let regName = Label(str: diff.registerName)
+        regName.add(cssClass: "monospace")
+        regName.add(cssClass: "caption")
+        regName.add(cssClass: "dim-label")
+        diffBox.append(child: regName)
+
+        if let lv = diff.leftValue {
+            let lbl = Label(str: String(format: "0x%llx", lv))
+            lbl.add(cssClass: "monospace")
+            lbl.add(cssClass: "caption")
+            lbl.add(cssClass: "luma-diff-val-left")
+            diffBox.append(child: lbl)
+        }
+
+        let arrow = Label(str: "\u{2192}")
+        arrow.add(cssClass: "caption")
+        arrow.add(cssClass: "dim-label")
+        diffBox.append(child: arrow)
+
+        if let rv = diff.rightValue {
+            let lbl = Label(str: String(format: "0x%llx", rv))
+            lbl.add(cssClass: "monospace")
+            lbl.add(cssClass: "caption")
+            lbl.add(cssClass: "luma-diff-val-right")
+            diffBox.append(child: lbl)
+        }
+
+        return diffBox
     }
 
     // MARK: - Diff computation
 
-    private struct RegisterDiff {
+    private enum DiffCoverage {
+        case whole
+        case firstBlocks(leftCount: Int, rightCount: Int)
+    }
+
+    private struct TraceDiff: Sendable {
+        let rows: [DiffRow]
+        let firstDivergence: Int?
+        let coverage: DiffCoverage
+    }
+
+    private struct RegisterDiff: Sendable {
         let registerName: String
         let leftValue: UInt64?
         let rightValue: UInt64?
     }
 
-    private struct DiffRow {
+    private struct DiffRow: Sendable {
         let indicator: String
         let indicatorCssClass: String?
         let blockName: String
+        let depth: Int
         let registerDiffs: [RegisterDiff]
         let cssClass: String
     }
 
-    private func computeDiff(
-        left: [TraceEntry], right: [TraceEntry]
-    ) -> ([DiffRow], Int?) {
-        let leftAddrs = left.map(\.blockAddress)
-        let rightAddrs = right.map(\.blockAddress)
-        let lcs = longestCommonSubsequence(leftAddrs, rightAddrs)
-
-        var rows: [DiffRow] = []
-        var li = 0, ri = 0, ci = 0
-        var firstDivergence: Int?
-
-        while li < left.count || ri < right.count {
-            if ci < lcs.count,
-                li < left.count,
-                ri < right.count,
-                left[li].blockAddress == lcs[ci],
-                right[ri].blockAddress == lcs[ci]
-            {
-                let regDiffs = compareRegisters(left[li], right[ri])
-                if !regDiffs.isEmpty, firstDivergence == nil {
-                    firstDivergence = rows.count
-                }
-                rows.append(DiffRow(
-                    indicator: " ",
-                    indicatorCssClass: nil,
-                    blockName: left[li].blockName,
-                    registerDiffs: regDiffs,
-                    cssClass: regDiffs.isEmpty ? "luma-diff-same" : "luma-diff-changed"
-                ))
-                li += 1; ri += 1; ci += 1
-            } else if li < left.count
-                && (ci >= lcs.count || left[li].blockAddress != lcs[ci])
-            {
-                if firstDivergence == nil { firstDivergence = rows.count }
-                rows.append(DiffRow(
-                    indicator: "\u{2212}",
-                    indicatorCssClass: "luma-diff-indicator-removed",
-                    blockName: left[li].blockName,
-                    registerDiffs: [],
-                    cssClass: "luma-diff-removed"
-                ))
-                li += 1
-            } else if ri < right.count
-                && (ci >= lcs.count || right[ri].blockAddress != lcs[ci])
-            {
-                if firstDivergence == nil { firstDivergence = rows.count }
-                rows.append(DiffRow(
-                    indicator: "+",
-                    indicatorCssClass: "luma-diff-indicator-added",
-                    blockName: right[ri].blockName,
-                    registerDiffs: [],
-                    cssClass: "luma-diff-added"
-                ))
-                ri += 1
-            } else {
-                break
-            }
-        }
-
-        return (rows, firstDivergence)
+    private struct CallEntries: Sendable {
+        let entries: [TraceEntry]
+        let depths: [Int]
+        let total: Int
     }
 
-    private func compareRegisters(
+    private enum Alignment {
+        case same(Int, Int)
+        case removed(Int)
+        case added(Int)
+    }
+
+    @concurrent
+    private nonisolated static func counterpart(of left: Side, in reader: ITraceReader, sameTrace: Bool) async -> Int {
+        let calls = reader.functionCalls
+        let name = left.reader.functionCalls[left.call].functionName
+        guard sameTrace else {
+            return firstInvocation(of: name, in: calls, from: 0, toward: .forward) ?? 0
+        }
+        return firstInvocation(of: name, in: calls, from: left.call + 1, toward: .forward)
+            ?? firstInvocation(of: name, in: calls, from: left.call - 1, toward: .backward) ?? left.call
+    }
+
+    @concurrent
+    private nonisolated static func invocation(
+        of name: String, in calls: TraceFunctionCalls, from start: Int, toward direction: InvocationDirection
+    ) async -> Int? {
+        firstInvocation(of: name, in: calls, from: start, toward: direction)
+    }
+
+    private nonisolated static func firstInvocation(
+        of name: String, in calls: TraceFunctionCalls, from start: Int, toward direction: InvocationDirection
+    ) -> Int? {
+        let positions =
+            switch direction {
+            case .forward: stride(from: start, to: calls.count, by: 1)
+            case .backward: stride(from: start, to: -1, by: -1)
+            }
+        var verdicts: [Int: Bool] = [:]
+        return positions.first { position in
+            let nameID = calls.functionNameID(ofCallAt: position)
+            if let verdict = verdicts[nameID] {
+                return verdict
+            }
+            let verdict = calls.functionName(forID: nameID) == name
+            verdicts[nameID] = verdict
+            return verdict
+        }
+    }
+
+    @concurrent
+    private nonisolated static func diff(_ leftSide: Side, _ rightSide: Side, scope: EntryScope) async -> TraceDiff {
+        let left = entries(of: leftSide, scope: scope)
+        let right = entries(of: rightSide, scope: scope)
+        let coverage: DiffCoverage =
+            left.total <= blockLimit && right.total <= blockLimit ? .whole : .firstBlocks(leftCount: left.total, rightCount: right.total)
+
+        var rows: [DiffRow] = []
+        var firstDivergence: Int?
+        for step in align(left.entries.map(\.blockAddress), right.entries.map(\.blockAddress)) {
+            let row: DiffRow
+            let diverges: Bool
+            switch step {
+            case .same(let li, let ri):
+                let regDiffs = compareRegisters(left.entries[li], right.entries[ri])
+                row = DiffRow(
+                    indicator: " ",
+                    indicatorCssClass: nil,
+                    blockName: left.entries[li].blockName,
+                    depth: left.depths[li],
+                    registerDiffs: regDiffs,
+                    cssClass: regDiffs.isEmpty ? "luma-diff-same" : "luma-diff-changed"
+                )
+                diverges = !regDiffs.isEmpty
+            case .removed(let li):
+                row = DiffRow(
+                    indicator: "\u{2212}",
+                    indicatorCssClass: "luma-diff-indicator-removed",
+                    blockName: left.entries[li].blockName,
+                    depth: left.depths[li],
+                    registerDiffs: [],
+                    cssClass: "luma-diff-removed"
+                )
+                diverges = true
+            case .added(let ri):
+                row = DiffRow(
+                    indicator: "+",
+                    indicatorCssClass: "luma-diff-indicator-added",
+                    blockName: right.entries[ri].blockName,
+                    depth: right.depths[ri],
+                    registerDiffs: [],
+                    cssClass: "luma-diff-added"
+                )
+                diverges = true
+            }
+            if firstDivergence == nil, diverges {
+                firstDivergence = rows.count
+            }
+            rows.append(row)
+        }
+        return TraceDiff(rows: rows, firstDivergence: firstDivergence, coverage: coverage)
+    }
+
+    private nonisolated static func entries(of side: Side, scope: EntryScope) -> CallEntries {
+        let calls = side.reader.functionCalls
+        switch scope {
+        case .inclusive:
+            let range = calls[side.call].entryRange
+            let compared = range.lowerBound..<min(range.upperBound, range.lowerBound + blockLimit)
+            let callDepth = calls.depth(ofCallAt: side.call)
+            let depths = compared.map { calls.depth(ofCallAt: side.reader.callIndex(containing: $0)!) - callDepth }
+            return CallEntries(entries: side.reader.entries(in: compared), depths: depths, total: range.count)
+        case .own:
+            let ranges = calls.ownEntryRanges(ofCallAt: side.call)
+            var entries: [TraceEntry] = []
+            for range in ranges where entries.count < blockLimit {
+                entries += side.reader.entries(in: range.lowerBound..<min(range.upperBound, range.lowerBound + blockLimit - entries.count))
+            }
+            return CallEntries(
+                entries: entries, depths: Array(repeating: 0, count: entries.count), total: ranges.reduce(0) { $0 + $1.count })
+        }
+    }
+
+    private nonisolated static func align(_ a: [UInt64], _ b: [UInt64]) -> [Alignment] {
+        var prefix = 0
+        while prefix < a.count, prefix < b.count, a[prefix] == b[prefix] {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < a.count - prefix, suffix < b.count - prefix, a[a.count - 1 - suffix] == b[b.count - 1 - suffix] {
+            suffix += 1
+        }
+        let middle = alignByLongestCommonSubsequence(
+            Array(a[prefix..<(a.count - suffix)]), Array(b[prefix..<(b.count - suffix)]), offset: prefix)
+        let leading = (0..<prefix).map { Alignment.same($0, $0) }
+        let trailing = (0..<suffix).map { Alignment.same(a.count - suffix + $0, b.count - suffix + $0) }
+        return leading + middle + trailing
+    }
+
+    private nonisolated static func alignByLongestCommonSubsequence(_ a: [UInt64], _ b: [UInt64], offset: Int) -> [Alignment] {
+        let moves = LCSMoves(a, b)
+        var i = a.count
+        var j = b.count
+        var steps: [Alignment] = []
+        while i > 0, j > 0 {
+            switch moves[i - 1, j - 1] {
+            case .diagonal:
+                steps.append(.same(offset + i - 1, offset + j - 1))
+                i -= 1
+                j -= 1
+            case .up:
+                steps.append(.removed(offset + i - 1))
+                i -= 1
+            case .left:
+                steps.append(.added(offset + j - 1))
+                j -= 1
+            }
+        }
+        while j > 0 {
+            steps.append(.added(offset + j - 1))
+            j -= 1
+        }
+        while i > 0 {
+            steps.append(.removed(offset + i - 1))
+            i -= 1
+        }
+        return steps.reversed()
+    }
+
+    private nonisolated static func compareRegisters(
         _ a: TraceEntry, _ b: TraceEntry
     ) -> [RegisterDiff] {
         var aByIndex: [Int: RegisterWrite] = [:]
@@ -305,42 +573,10 @@ final class ITraceDiffView {
         return diffs
     }
 
-    private func longestCommonSubsequence(
-        _ a: [UInt64], _ b: [UInt64]
-    ) -> [UInt64] {
-        let m = a.count, n = b.count
-        guard m > 0, n > 0 else { return [] }
-
-        var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
-        for i in 1...m {
-            for j in 1...n {
-                if a[i - 1] == b[j - 1] {
-                    dp[i][j] = dp[i - 1][j - 1] + 1
-                } else {
-                    dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
-                }
-            }
-        }
-
-        var result: [UInt64] = []
-        var i = m, j = n
-        while i > 0, j > 0 {
-            if a[i - 1] == b[j - 1] {
-                result.append(a[i - 1])
-                i -= 1; j -= 1
-            } else if dp[i - 1][j] > dp[i][j - 1] {
-                i -= 1
-            } else {
-                j -= 1
-            }
-        }
-        return result.reversed()
-    }
-
     // MARK: - Presentation
 
-    static func present(from anchor: Widget, left: ITrace, right: ITrace, engine: Engine, sessionID: UUID) {
-        let view = ITraceDiffView(left: left, right: right, engine: engine, sessionID: sessionID)
+    static func present(from anchor: Widget, left: Side, right: ITrace, engine: Engine) {
+        let view = ITraceDiffView(left: left, right: right, engine: engine)
 
         let window = Adw.Window()
         window.title = "ITrace Diff"
@@ -377,5 +613,114 @@ final class ITraceDiffView {
                 retainedWindows.removeValue(forKey: id)
             }
         }
+    }
+}
+
+@MainActor
+private final class SideHeader {
+    let widget = Box(orientation: .horizontal, spacing: 6)
+    var onStep: (InvocationDirection) -> Void = { _ in }
+
+    private let callLabel = Label(str: "")
+
+    init(role: String) {
+        let roleLabel = Label(str: role)
+        roleLabel.add(cssClass: "caption-heading")
+        roleLabel.add(cssClass: "dim-label")
+        roleLabel.setSizeRequest(width: 48, height: -1)
+        roleLabel.xalign = 0
+        widget.append(child: roleLabel)
+
+        callLabel.halign = .start
+        callLabel.hexpand = true
+        callLabel.xalign = 0
+        callLabel.ellipsize = .middle
+        callLabel.add(cssClass: "monospace")
+        callLabel.add(cssClass: "caption")
+        widget.append(child: callLabel)
+
+        widget.append(child: makeStepButton("go-previous-symbolic", tooltip: "Previous call of this function", direction: .backward))
+        widget.append(child: makeStepButton("go-next-symbolic", tooltip: "Next call of this function", direction: .forward))
+    }
+
+    func show(_ side: ITraceDiffView.Side) {
+        let call = side.reader.functionCalls[side.call]
+        callLabel.setText(
+            str: "\(side.trace.displayName) \u{00B7} \(call.functionName.compactSymbolName) \u{00B7} "
+                + "\(call.entryCount.formatted()) entries from #\(call.startIndex)")
+        callLabel.tooltipText = call.functionName
+    }
+
+    private func makeStepButton(_ iconName: String, tooltip: String, direction: InvocationDirection) -> Button {
+        let button = Button(iconName: iconName)
+        button.add(cssClass: "flat")
+        button.tooltipText = tooltip
+        button.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.onStep(direction)
+            }
+        }
+        return button
+    }
+}
+
+private enum InvocationDirection {
+    case forward
+    case backward
+}
+
+private struct LCSMoves {
+    enum Move: UInt8 {
+        case diagonal
+        case up
+        case left
+    }
+
+    private let columns: Int
+    private let packed: [UInt8]
+
+    init(_ a: [UInt64], _ b: [UInt64]) {
+        columns = b.count
+        packed = Self.trace(a, b)
+    }
+
+    subscript(row: Int, column: Int) -> Move {
+        let cell = row * columns + column
+        return Move(rawValue: (packed[cell >> 2] >> UInt8((cell & 3) * 2)) & 3)!
+    }
+
+    private static func trace(_ a: [UInt64], _ b: [UInt64]) -> [UInt8] {
+        let n = b.count
+        var packed = [UInt8](repeating: 0, count: (a.count * n + 3) / 4)
+        var previous = [UInt16](repeating: 0, count: n + 1)
+        var current = [UInt16](repeating: 0, count: n + 1)
+        packed.withUnsafeMutableBufferPointer { moves in
+            b.withUnsafeBufferPointer { b in
+                for (row, value) in a.enumerated() {
+                    previous.withUnsafeBufferPointer { above in
+                        current.withUnsafeMutableBufferPointer { here in
+                            var cell = row * n
+                            for column in 0..<n {
+                                let move: Move
+                                if value == b[column] {
+                                    here[column + 1] = above[column] + 1
+                                    move = .diagonal
+                                } else if above[column + 1] > here[column] {
+                                    here[column + 1] = above[column + 1]
+                                    move = .up
+                                } else {
+                                    here[column + 1] = here[column]
+                                    move = .left
+                                }
+                                moves[cell >> 2] |= move.rawValue << UInt8((cell & 3) * 2)
+                                cell += 1
+                            }
+                        }
+                    }
+                    swap(&previous, &current)
+                }
+            }
+        }
+        return packed
     }
 }

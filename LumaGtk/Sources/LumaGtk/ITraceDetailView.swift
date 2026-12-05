@@ -14,25 +14,69 @@ final class ITraceDetailView {
     private let engine: Engine
     private let sessionID: Foundation.UUID
     private let bodyContainer: Box
-    private let entriesList: ListBox
-    private let entriesScroll: ScrolledWindow
-    private var entryRows: [ListBoxRow] = []
-    private var decoded: DecodedITrace?
-    private var disassembler: TraceDisassembler?
-    private var cfgView: ITraceCFGView?
-    private var timeline: ITraceTimeline?
-    private var selectedCallIndex: Int = 0
-    private var showingGraph = true
-    private var compareButton: Button?
-    private var stopButton: Button?
-    private var lastDecodedRevision: ITrace.Revision?
-    private var redecodeTask: Task<Void, Never>?
-    private var captionLabel: Label?
+    private let captionLabel: Label
     private let baseCaption: String
-    private var serverTotalSize: Int = 0
+    private let startFormatter: DateFormatter
+    private let stopButton: Button
+    private let compareButton: Button
+    private var reader: ITraceReader?
+    private var readerRevision: ITrace.Revision?
+    private var attemptedRevision: ITrace.Revision?
+    private var refreshTask: Task<Void, Never>?
+    private var openingStatus: OpeningStatus?
+    private var browser: Browser?
+    private var disassembler: TraceDisassembler?
+    private var selectedCallIndex = 0
+    private var mode = Mode.graph
+    private var serverTotalSize = 0
     private var invalidationListener: Task<Void, Never>?
     fileprivate var appearance: Appearance = ThemeWatcher.currentAppearance()
     private var themeSignalID: gulong = 0
+
+    private enum Mode {
+        case graph
+        case list
+    }
+
+    private struct Browser {
+        let breadcrumb: CallBreadcrumb
+        let timeline: ITraceTimeline
+        let entries: ITraceEntryList
+        let graph: ITraceCFGView
+    }
+
+    private struct OpeningStatus {
+        let label: Label
+        let progressBar: ProgressBar
+    }
+
+    private enum ReaderRefresh {
+        case open(ITrace)
+        case extend(ITraceReader, to: ITrace)
+
+        var target: ITrace {
+            switch self {
+            case .open(let trace), .extend(_, let trace):
+                return trace
+            }
+        }
+
+        var change: ITraceReaderChange {
+            switch self {
+            case .open: return .reopened
+            case .extend: return .extended
+            }
+        }
+
+        func run(on engine: Engine, onProgress: @escaping @MainActor (Engine.TraceOpeningProgress) -> Void) async throws -> ITraceReader {
+            switch self {
+            case .open(let trace):
+                return try await engine.openTrace(trace, onProgress: onProgress)
+            case .extend(let reader, let trace):
+                return try await engine.extendTrace(reader, to: trace, onProgress: onProgress)
+            }
+        }
+    }
 
     init(
         trace: ITrace,
@@ -48,6 +92,7 @@ final class ITraceDetailView {
         self.otherTraces = otherTraces
         self.engine = engine
         self.sessionID = sessionID
+        self.startFormatter = formatter
         self.baseCaption = "started \(formatter.string(from: trace.startedAt)) · lost \(trace.lost)"
 
         widget = Box(orientation: .vertical, spacing: 0)
@@ -72,16 +117,15 @@ final class ITraceDetailView {
         titleRow.append(child: titleLabel)
         headerLeft.append(child: titleRow)
 
-        let captionLabel = Label(str: baseCaption)
+        captionLabel = Label(str: baseCaption)
         captionLabel.halign = .start
         captionLabel.add(cssClass: "dim-label")
         captionLabel.add(cssClass: "caption")
         headerLeft.append(child: captionLabel)
-        self.captionLabel = captionLabel
 
         headerRow.append(child: headerLeft)
 
-        let stopButton = Button(label: "Stop")
+        stopButton = Button(label: "Stop")
         stopButton.valign = .center
         stopButton.add(cssClass: "destructive-action")
         stopButton.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
@@ -96,15 +140,11 @@ final class ITraceDetailView {
             }
         }
         headerRow.append(child: stopButton)
-        self.stopButton = stopButton
 
-        var pendingCompareButton: Button?
-        if !otherTraces.isEmpty {
-            let btn = Button(label: "Compare with\u{2026}")
-            btn.valign = .center
-            pendingCompareButton = btn
-            headerRow.append(child: btn)
-        }
+        compareButton = Button(label: "Compare with\u{2026}")
+        compareButton.valign = .center
+        compareButton.sensitive = false
+        headerRow.append(child: compareButton)
 
         widget.append(child: headerRow)
 
@@ -114,61 +154,8 @@ final class ITraceDetailView {
         bodyContainer.marginTop = 12
         widget.append(child: bodyContainer)
 
-        entriesList = ListBox()
-        entriesList.hexpand = true
-        entriesList.selectionMode = .single
-        entriesList.add(cssClass: "boxed-list")
-        entriesScroll = ScrolledWindow()
-        entriesScroll.hexpand = true
-        entriesScroll.vexpand = true
-        entriesScroll.set(child: entriesList)
-
-        let spinner = Adw.Spinner()
-        let loading = Box(orientation: .horizontal, spacing: 8)
-        loading.halign = .center
-        loading.marginTop = 24
-        loading.append(child: spinner)
-        let loadingLabel = Label(str: "Decoding trace\u{2026}")
-        loading.append(child: loadingLabel)
-        bodyContainer.append(child: loading)
-
-        let metadataJSON = trace.metadataJSON
-        let initialSize = trace.dataSize
-        let initialIsRunning = trace.isRunning
-        let sid = sessionID
-        let eng = engine
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            if initialSize == 0 {
-                self?.showWaitingState()
-                return
-            }
-            if initialSize > Self.firstPaintBytes {
-                if let preview = try? await eng.loadTraceDataPrefix(traceID: traceID, sessionID: sid, length: Self.firstPaintBytes),
-                    let decoded = try? ITraceDecoder.decode(traceData: preview, metadataJSON: metadataJSON)
-                {
-                    self?.applyDecodeResult(.success(decoded))
-                }
-            }
-            let result: Result<DecodedITrace, Error>
-            do {
-                let traceData = try await eng.loadTraceData(
-                    traceID: traceID,
-                    sessionID: sid,
-                    expectedSize: initialSize,
-                    onProgress: { [weak self] loaded, total in
-                        self?.updateProgress(loaded: loaded, total: total)
-                    }
-                )
-                self?.updateProgress(loaded: nil, total: nil)
-                let decoded = try ITraceDecoder.decode(traceData: traceData, metadataJSON: metadataJSON)
-                self?.lastDecodedRevision = ITrace.Revision(dataSize: traceData.count, isRunning: initialIsRunning)
-                result = .success(decoded)
-            } catch {
-                self?.updateProgress(loaded: nil, total: nil)
-                result = .failure(error)
-            }
-            self?.applyDecodeResult(result)
+        if trace.dataSize == 0 {
+            showWaitingState()
         }
 
         themeSignalID = ThemeWatcher.subscribe(owner: self) { detail in
@@ -180,7 +167,7 @@ final class ITraceDetailView {
             for await invalidation in stream where invalidation.traceID == traceID {
                 guard let self else { return }
                 self.serverTotalSize = invalidation.knownTotalSize
-                self.scheduleRedecode()
+                self.refreshReader()
             }
         }
 
@@ -195,84 +182,312 @@ final class ITraceDetailView {
         }
         widget.add(controller: modeKey)
 
-        if let btn = pendingCompareButton {
-            self.compareButton = btn
-            let traceForCompare = trace
-            let othersForCompare = otherTraces
-            let formatterForCompare = formatter
-            btn.onClicked { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let button = self?.compareButton else { return }
-                    guard let self else { return }
-                    Self.presentComparePopover(
-                        anchor: button,
-                        trace: traceForCompare,
-                        others: othersForCompare,
-                        formatter: formatterForCompare,
-                        engine: self.engine,
-                        sessionID: self.sessionID
-                    )
-                }
+        compareButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.presentComparePopover()
             }
         }
+
+        refreshReader()
     }
 
     func update(with trace: ITrace) {
-        let previousRevision = self.trace.revision
         self.trace = trace
-        stopButton?.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
-        if trace.revision != previousRevision {
-            scheduleRedecode()
-        }
-    }
-
-    private func scheduleRedecode() {
-        redecodeTask?.cancel()
-        redecodeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard let self, !Task.isCancelled else { return }
-            self.startRedecode()
-        }
-    }
-
-    private func startRedecode() {
-        let expected = ITrace.Revision(dataSize: max(trace.dataSize, serverTotalSize), isRunning: trace.isRunning)
-        guard expected != lastDecodedRevision else { return }
-        let traceID = trace.id
-        let metadataJSON = trace.metadataJSON
-        let sid = sessionID
-        let eng = engine
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            let result: Result<DecodedITrace, Error>
-            do {
-                let traceData = try await eng.loadTraceData(traceID: traceID, sessionID: sid, expectedSize: expected.dataSize)
-                let decoded = try ITraceDecoder.decode(traceData: traceData, metadataJSON: metadataJSON)
-                self?.lastDecodedRevision = ITrace.Revision(dataSize: traceData.count, isRunning: expected.isRunning)
-                result = .success(decoded)
-            } catch {
-                result = .failure(error)
-            }
-            self?.applyDecodeResult(result)
-        }
+        stopButton.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
+        refreshReader()
     }
 
     deinit {
         ThemeWatcher.unsubscribe(handlerID: themeSignalID)
         invalidationListener?.cancel()
+        refreshTask?.cancel()
+    }
+
+    private func refreshReader() {
+        guard refreshTask == nil else { return }
+        let engine = self.engine
+        refreshTask = Task { @MainActor [weak self] in
+            while let refresh = self?.beginNextRefresh() {
+                do {
+                    let reader = try await refresh.run(on: engine) { [weak self] progress in
+                        self?.showProgress(progress)
+                    }
+                    self?.adopt(reader, from: refresh)
+                } catch {
+                    self?.showFailure(error)
+                }
+            }
+            self?.refreshTask = nil
+        }
+    }
+
+    private func beginNextRefresh() -> ReaderRefresh? {
+        guard let refresh = nextRefresh() else { return nil }
+        attemptedRevision = refresh.target.revision
+        if reader == nil {
+            showOpeningStatus()
+        }
+        return refresh
+    }
+
+    private func nextRefresh() -> ReaderRefresh? {
+        var target = trace
+        target.dataSize = max(trace.dataSize, serverTotalSize)
+        guard target.dataSize > 0, target.revision != attemptedRevision else { return nil }
+        guard let reader, let readerRevision, !(readerRevision.isRunning && !target.isRunning) else { return .open(target) }
+        return .extend(reader, to: target)
+    }
+
+    private func showProgress(_ progress: Engine.TraceOpeningProgress) {
+        let (activity, done, total) =
+            switch progress {
+            case .downloading(let received, let total): ("Downloading", received, total)
+            case .indexing(let scanned, let total): ("Indexing", scanned, total)
+            }
+        let summary = "\(activity) \(Self.formatBytes(done)) of \(Self.formatBytes(total))\u{2026}"
+        if let openingStatus {
+            openingStatus.label.setText(str: summary)
+            openingStatus.progressBar.fraction = total > 0 ? Double(done) / Double(total) : 0
+        } else if refreshTask != nil, done < total {
+            captionLabel.setText(str: "\(baseCaption) · \(summary)")
+        }
+    }
+
+    private func adopt(_ newReader: ITraceReader, from refresh: ReaderRefresh) {
+        let anchor = reader.flatMap { $0.functionCalls.isEmpty ? nil : CallAnchor(callAt: selectedCallIndex, in: $0) }
+        reader = newReader
+        readerRevision = refresh.target.revision
+        captionLabel.setText(str: baseCaption)
+        disassembler = nil
+
+        guard !newReader.functionCalls.isEmpty else {
+            showEmptyState(isRecording: refresh.target.isRunning)
+            return
+        }
+        selectedCallIndex = anchor?.resolve(in: newReader) ?? 0
+
+        guard let browser else {
+            showBrowser(with: newReader)
+            return
+        }
+        let calls = newReader.functionCalls
+        browser.timeline.update(reader: newReader, change: refresh.change)
+        browser.timeline.setSelected(index: selectedCallIndex)
+        browser.breadcrumb.show(callAt: selectedCallIndex, in: calls)
+        browser.entries.update(reader: newReader, followedCall: calls[selectedCallIndex].entryRange)
+        browser.graph.update(reader: newReader, selectedCallIndex: selectedCallIndex, change: refresh.change)
+    }
+
+    private func showBrowser(with reader: ITraceReader) {
+        clearBody()
+
+        let breadcrumb = CallBreadcrumb()
+        breadcrumb.onSelect = { [weak self] callIndex in
+            self?.selectCall(callIndex)
+        }
+        let timeline = ITraceTimeline(reader: reader)
+        timeline.onSelect = { [weak self] callIndex in
+            self?.selectCall(callIndex)
+        }
+        timeline.onNavigate = { [weak self] step in
+            self?.navigate(step)
+        }
+        let entries = ITraceEntryList(reader: reader)
+        entries.onSelect = { [weak self] entryIndex in
+            self?.followEntry(entryIndex)
+        }
+        let graph = makeGraphView(reader: reader)
+
+        bodyContainer.append(child: breadcrumb.widget)
+        bodyContainer.append(child: timeline.widget)
+        bodyContainer.append(child: entries.widget)
+        bodyContainer.append(child: graph.widget)
+        browser = Browser(breadcrumb: breadcrumb, timeline: timeline, entries: entries, graph: graph)
+        compareButton.sensitive = true
+        timeline.setSelected(index: selectedCallIndex)
+        breadcrumb.show(callAt: selectedCallIndex, in: reader.functionCalls)
+        entries.follow(call: reader.functionCalls[selectedCallIndex].entryRange)
+        applyMode()
+    }
+
+    private func makeGraphView(reader: ITraceReader) -> ITraceCFGView {
+        let canDisassemble = engine.session(id: sessionID)?.processInfo != nil
+        let disasmProvider: (UInt64, Int) async -> StyledText = { [weak self] address, size in
+            guard let self else { return StyledText(spans: []) }
+            return await self.currentDisassembler().disassemble(at: address, size: size, appearance: self.appearance, withFlags: false)
+        }
+        let addressesProvider: (UInt64, Int) async -> [UInt64] = { [weak self] address, size in
+            guard let self else { return [] }
+            return await self.currentDisassembler().instructionAddresses(at: address, size: size)
+        }
+
+        let view = ITraceCFGView(
+            reader: reader,
+            engine: engine,
+            sessionID: sessionID,
+            selectedCallIndex: selectedCallIndex,
+            disasmProvider: canDisassemble ? disasmProvider : nil,
+            instructionAddressesProvider: canDisassemble ? addressesProvider : nil
+        )
+        view.onSelect = { [weak self] entryIndex in
+            self?.browser?.entries.select(entryIndex)
+        }
+        view.onActivateCall = { [weak self] entryIndex in
+            guard let self, let reader = self.reader else { return }
+            self.selectCall(reader.callIndex(containing: entryIndex)!)
+        }
+        view.onNavigate = { [weak self] step in
+            self?.navigate(step)
+        }
+        return view
+    }
+
+    private func currentDisassembler() -> TraceDisassembler {
+        if let disassembler {
+            return disassembler
+        }
+        let made = TraceDisassembler(
+            reader: reader!, processInfo: engine.session(id: sessionID)!.processInfo!, liveNode: engine.node(forSessionID: sessionID))
+        disassembler = made
+        return made
+    }
+
+    private func navigate(_ step: CallStep) {
+        guard let target = reader?.functionCalls.call(step, from: selectedCallIndex) else { return }
+        selectCall(target)
+    }
+
+    private func selectCall(_ index: Int) {
+        guard let browser, let reader else { return }
+        selectedCallIndex = index
+        browser.timeline.setSelected(index: index)
+        browser.breadcrumb.show(callAt: index, in: reader.functionCalls)
+        browser.entries.follow(call: reader.functionCalls[index].entryRange)
+        if mode == .graph {
+            browser.graph.setSelectedCall(index: index)
+        }
+    }
+
+    private func followEntry(_ entryIndex: Int) {
+        let callIndex = reader!.callIndex(containing: entryIndex)!
+        guard callIndex != selectedCallIndex else { return }
+        selectedCallIndex = callIndex
+        browser?.timeline.setSelected(index: callIndex)
+        browser?.breadcrumb.show(callAt: callIndex, in: reader!.functionCalls)
+        browser?.entries.highlight(call: reader!.functionCalls[callIndex].entryRange)
+    }
+
+    private func toggleMode() {
+        switch mode {
+        case .graph: mode = .list
+        case .list: mode = .graph
+        }
+        applyMode()
+    }
+
+    private func applyMode() {
+        guard let browser else { return }
+        browser.entries.widget.visible = mode == .list
+        browser.graph.widget.visible = mode == .graph
+        switch mode {
+        case .graph:
+            browser.graph.setSelectedCall(index: selectedCallIndex)
+            browser.graph.focus()
+        case .list:
+            browser.entries.focus()
+        }
+    }
+
+    private func presentComparePopover() {
+        let candidates = [trace] + otherTraces
+
+        let popover = Popover()
+        popover.autohide = true
+
+        let listBox = ListBox()
+        listBox.selectionMode = .single
+        listBox.add(cssClass: "navigation-sidebar")
+
+        for (index, candidate) in candidates.enumerated() {
+            let row = ListBoxRow()
+            let title = index == 0 ? "Another call in this trace" : candidate.displayName
+            let label = Label(str: "\(title) \u{00B7} \(startFormatter.string(from: candidate.startedAt))")
+            label.halign = .start
+            label.marginStart = 8
+            label.marginEnd = 8
+            label.marginTop = 4
+            label.marginBottom = 4
+            row.set(child: label)
+            listBox.append(child: row)
+        }
+
+        listBox.onRowActivated { [weak self, popover] _, row in
+            MainActor.assumeIsolated {
+                popover.popdown()
+                self?.compare(with: candidates[Int(row.index)])
+            }
+        }
+
+        let scroll = ScrolledWindow()
+        scroll.setSizeRequest(width: 320, height: 240)
+        scroll.add(cssClass: "luma-popover-scroll")
+        scroll.set(child: listBox)
+
+        popover.set(child: WidgetRef(scroll.widget_ptr))
+        popover.set(parent: compareButton)
+        popover.onClosed { _ in
+            MainActor.assumeIsolated {
+                gtk_widget_unparent(popover.widget_ptr)
+            }
+        }
+        popover.popup()
+    }
+
+    private func compare(with other: ITrace) {
+        ITraceDiffView.present(
+            from: compareButton,
+            left: ITraceDiffView.Side(trace: trace, reader: reader!, call: selectedCallIndex),
+            right: other,
+            engine: engine)
     }
 
     fileprivate func handleThemeChanged() {
         let now = ThemeWatcher.currentAppearance()
         guard now != appearance else { return }
         appearance = now
-        cfgView?.invalidateDisasm()
+        browser?.graph.invalidateDisasm()
     }
 
-    private func showWaitingState() {
+    private func clearBody() {
         while let child = bodyContainer.firstChild {
             bodyContainer.remove(child: child)
         }
+        openingStatus = nil
+        browser = nil
+        compareButton.sensitive = false
+    }
+
+    private func showOpeningStatus() {
+        clearBody()
+
+        let status = Box(orientation: .vertical, spacing: 8)
+        status.halign = .center
+        status.marginTop = 24
+
+        let label = Label(str: "Opening trace\u{2026}")
+        label.add(cssClass: "dim-label")
+        status.append(child: label)
+
+        let progressBar = ProgressBar()
+        progressBar.setSizeRequest(width: 320, height: -1)
+        status.append(child: progressBar)
+
+        bodyContainer.append(child: status)
+        openingStatus = OpeningStatus(label: label, progressBar: progressBar)
+    }
+
+    private func showWaitingState() {
+        clearBody()
 
         let waiting = Box(orientation: .vertical, spacing: 8)
         waiting.halign = .center
@@ -291,58 +506,19 @@ final class ITraceDetailView {
         bodyContainer.append(child: waiting)
     }
 
-    private func applyDecodeResult(_ result: Result<DecodedITrace, Error>) {
-        while let child = bodyContainer.firstChild {
-            bodyContainer.remove(child: child)
-        }
+    private func showFailure(_ error: Error) {
+        clearBody()
 
-        switch result {
-        case .failure(let error):
-            let errorLabel = Label(str: "Failed to decode trace: \(error)")
-            errorLabel.halign = .start
-            errorLabel.wrap = true
-            errorLabel.add(cssClass: "error")
-            bodyContainer.append(child: errorLabel)
-
-        case .success(let decoded):
-            self.decoded = decoded
-            if let session = engine.session(id: sessionID), let processInfo = session.processInfo {
-                self.disassembler = TraceDisassembler(
-                    decoded: decoded,
-                    processInfo: processInfo,
-                    liveNode: engine.node(forSessionID: sessionID)
-                )
-            }
-            if decoded.functionCalls.isEmpty {
-                appendEmptyCFGState(isRecording: trace.isRunning)
-                return
-            }
-            let timeline = ITraceTimeline(
-                functionCalls: decoded.functionCalls,
-                totalEntryCount: decoded.entries.count
-            )
-            timeline.onSelect = { [weak self] callIndex in
-                guard let self, let decoded = self.decoded else { return }
-                let call = decoded.functionCalls[callIndex]
-                self.jumpToEntry(index: call.startIndex)
-                self.selectedCallIndex = callIndex
-                self.cfgView?.setSelectedCall(index: callIndex)
-            }
-            self.timeline = timeline
-            bodyContainer.append(child: timeline.widget)
-            populateEntries(decoded.entries)
-            bodyContainer.append(child: entriesScroll)
-            if let existingCFG = cfgView {
-                existingCFG.update(decoded: decoded)
-                bodyContainer.append(child: existingCFG.widget)
-            } else {
-                buildCFGView(from: decoded)
-            }
-            applyMode()
-        }
+        let errorLabel = Label(str: "Failed to open trace: \(error)")
+        errorLabel.halign = .start
+        errorLabel.wrap = true
+        errorLabel.add(cssClass: "error")
+        bodyContainer.append(child: errorLabel)
     }
 
-    private func appendEmptyCFGState(isRecording: Bool) {
+    private func showEmptyState(isRecording: Bool) {
+        clearBody()
+
         let empty = Box(orientation: .vertical, spacing: 8)
         empty.halign = .center
         empty.valign = .center
@@ -369,188 +545,9 @@ final class ITraceDetailView {
         bodyContainer.append(child: empty)
     }
 
-    private func toggleMode() {
-        showingGraph.toggle()
-        applyMode()
-    }
-
-    private func applyMode() {
-        entriesScroll.visible = !showingGraph
-        cfgView?.widget.visible = showingGraph
-        if showingGraph {
-            cfgView?.focus()
-        } else if let selected = entriesList.selectedRow {
-            _ = selected.grabFocus()
-        } else if let first = entryRows.first {
-            _ = first.grabFocus()
-        }
-    }
-
-    private func buildCFGView(from decoded: DecodedITrace) {
-        guard !decoded.functionCalls.isEmpty else { return }
-
-        let disassembler = self.disassembler
-        let provider: ((UInt64, Int) async -> StyledText)? = disassembler.map { d in
-            { [weak self] addr, size in
-                let appearance = await MainActor.run { self?.appearance ?? .light }
-                return await d.disassemble(at: addr, size: size, appearance: appearance, withFlags: false)
-            }
-        }
-        let addressesProvider: ((UInt64, Int) async -> [UInt64])? = disassembler.map { d in
-            { addr, size in
-                await d.instructionAddresses(at: addr, size: size)
-            }
-        }
-
-        let view = ITraceCFGView(
-            decoded: decoded,
-            engine: engine,
-            sessionID: sessionID,
-            selectedCallIndex: selectedCallIndex,
-            disasmProvider: provider,
-            instructionAddressesProvider: addressesProvider
-        )
-        view.onSelect = { [weak self] key in
-            MainActor.assumeIsolated {
-                self?.scrollToEntry(matchingNodeKey: key)
-            }
-        }
-        view.onJumpToFunction = { [weak self] (index: Int) in
-            MainActor.assumeIsolated {
-                guard let self, let decoded = self.decoded else { return }
-                let target = index < 0 ? decoded.functionCalls.count - 1 : index
-                guard target >= 0, target < decoded.functionCalls.count else { return }
-                self.selectedCallIndex = target
-                self.cfgView?.setSelectedCall(index: target)
-                self.timeline?.setSelected(index: target)
-            }
-        }
-        view.onNavigateFunction = { [weak self] (direction: Int) in
-            MainActor.assumeIsolated {
-                guard let self, let decoded = self.decoded else { return }
-                let newIdx = self.selectedCallIndex + direction
-                guard newIdx >= 0, newIdx < decoded.functionCalls.count else { return }
-                self.selectedCallIndex = newIdx
-                self.cfgView?.setSelectedCall(index: newIdx)
-                self.timeline?.setSelected(index: newIdx)
-            }
-        }
-        cfgView = view
-        bodyContainer.append(child: view.widget)
-    }
-
-    private func scrollToEntry(matchingNodeKey key: CFGGraph.NodeKey) {
-        guard let decoded else { return }
-        let addr = key.address
-        for (i, entry) in decoded.entries.enumerated() where entry.blockAddress == addr {
-            jumpToEntry(index: i)
-            return
-        }
-    }
-
-    private func populateEntries(_ entries: [TraceEntry]) {
-        while let row = entriesList.firstChild {
-            entriesList.remove(child: row)
-        }
-        entryRows.removeAll(keepingCapacity: true)
-        entryRows.reserveCapacity(entries.count)
-
-        for (index, entry) in entries.enumerated() {
-            let row = ListBoxRow()
-            row.focusable = true
-            let text = String(
-                format: "#%d  0x%016llx  %@  [+%d writes]",
-                index,
-                entry.blockAddress,
-                entry.blockName,
-                entry.registerWrites.count
-            )
-            let label = Label(str: text)
-            label.halign = .start
-            label.add(cssClass: "monospace")
-            label.marginStart = 8
-            label.marginEnd = 8
-            label.marginTop = 1
-            label.marginBottom = 1
-            row.set(child: label)
-            entriesList.append(child: row)
-            entryRows.append(row)
-        }
-    }
-
-    private func jumpToEntry(index: Int) {
-        guard index >= 0, index < entryRows.count else { return }
-        let row = entryRows[index]
-        entriesList.select(row: row)
-        _ = row.grabFocus()
-    }
-
-    private static func presentComparePopover(
-        anchor: Widget,
-        trace: ITrace,
-        others: [ITrace],
-        formatter: DateFormatter,
-        engine: Engine,
-        sessionID: Foundation.UUID
-    ) {
-        let popover = Popover()
-        popover.autohide = true
-
-        let listBox = ListBox()
-        listBox.selectionMode = .single
-        listBox.add(cssClass: "navigation-sidebar")
-
-        for other in others {
-            let row = ListBoxRow()
-            let label = Label(
-                str: "\(other.displayName) \u{00B7} \(formatter.string(from: other.startedAt))"
-            )
-            label.halign = .start
-            label.marginStart = 8
-            label.marginEnd = 8
-            label.marginTop = 4
-            label.marginBottom = 4
-            row.set(child: label)
-            listBox.append(child: row)
-        }
-
-        listBox.onRowActivated { [popover, weak anchor] _, row in
-            MainActor.assumeIsolated {
-                guard let anchor else { return }
-                let index = Int(row.index)
-                guard index >= 0, index < others.count else { return }
-                popover.popdown()
-                ITraceDiffView.present(from: anchor, left: trace, right: others[index], engine: engine, sessionID: sessionID)
-            }
-        }
-
-        let scroll = ScrolledWindow()
-        scroll.setSizeRequest(width: 320, height: 240)
-        scroll.add(cssClass: "luma-popover-scroll")
-        scroll.set(child: listBox)
-
-        popover.set(child: WidgetRef(scroll.widget_ptr))
-        popover.set(parent: anchor)
-        popover.onClosed { _ in
-            MainActor.assumeIsolated {
-                gtk_widget_unparent(popover.widget_ptr)
-            }
-        }
-        popover.popup()
-    }
-
     private static func isThreadOrigin(_ origin: ITrace.Origin) -> Bool {
         if case .thread = origin { return true }
         return false
-    }
-
-    private func updateProgress(loaded: Int?, total: Int?) {
-        guard let captionLabel else { return }
-        if let loaded, let total {
-            captionLabel.setText(str: "\(baseCaption) · loading \(Self.formatBytes(loaded)) of \(Self.formatBytes(total))")
-        } else {
-            captionLabel.setText(str: baseCaption)
-        }
     }
 
     private static func formatBytes(_ count: Int) -> String {
@@ -558,6 +555,162 @@ final class ITraceDetailView {
         formatter.countStyle = .file
         return formatter.string(fromByteCount: Int64(count))
     }
+}
 
-    private static let firstPaintBytes: Int = 256 * 1024
+@MainActor
+private final class CallBreadcrumb {
+    let widget = ScrolledWindow()
+    var onSelect: (Int) -> Void = { _ in }
+
+    private let row = Box(orientation: .horizontal, spacing: 0)
+    private var crumbs: [Crumb] = []
+
+    private static let labelCharacters = 40
+
+    private struct Crumb {
+        let call: Int
+        let box: Box
+        let label: Label
+    }
+
+    init() {
+        widget.hexpand = true
+        widget.setPolicy(hscrollbarPolicy: .automatic, vscrollbarPolicy: .never)
+        widget.set(child: row)
+        widget.hadjustment.onChanged { adjustment in
+            MainActor.assumeIsolated {
+                adjustment.value = adjustment.upper - adjustment.pageSize
+            }
+        }
+    }
+
+    func show(callAt position: Int, in calls: TraceFunctionCalls) {
+        let stack = Array(sequence(first: position) { calls.parent(ofCallAt: $0) }.reversed())
+        let kept = zip(crumbs, stack).prefix { $0.call == $1 }.count
+        for crumb in crumbs[kept...] {
+            row.remove(child: crumb.box)
+        }
+        crumbs.removeLast(crumbs.count - kept)
+        crumbs.last?.label.remove(cssClass: "accent")
+        for call in stack[kept...] {
+            crumbs.append(makeCrumb(for: call, in: calls))
+        }
+        crumbs.last!.label.add(cssClass: "accent")
+    }
+
+    private func makeCrumb(for call: Int, in calls: TraceFunctionCalls) -> Crumb {
+        let box = Box(orientation: .horizontal, spacing: 0)
+        if !crumbs.isEmpty {
+            let separator = Label(str: "\u{203A}")
+            separator.add(cssClass: "dim-label")
+            box.append(child: separator)
+        }
+
+        let function = calls[call]
+        let name = function.functionName.compactSymbolName
+        let label = Label(str: name)
+        label.ellipsize = .middle
+        label.widthChars = min(name.count, Self.labelCharacters)
+        label.maxWidthChars = Self.labelCharacters
+        let button = Button()
+        button.add(cssClass: "flat")
+        button.add(cssClass: "caption")
+        button.set(child: label)
+        button.tooltipText = "\(function.functionName) \u{00B7} \(function.entryCount.formatted()) entries"
+        button.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.onSelect(call)
+            }
+        }
+        box.append(child: button)
+
+        row.append(child: box)
+        return Crumb(call: call, box: box, label: label)
+    }
+}
+
+private struct CallAnchor {
+    let startIndex: Int
+    let levelAboveInnermost: Int
+
+    init(callAt position: Int, in reader: ITraceReader) {
+        startIndex = reader.functionCalls[position].startIndex
+        levelAboveInnermost = Self.enclosingCalls(ofEntry: startIndex, in: reader).prefix { $0 != position }.count
+    }
+
+    func resolve(in reader: ITraceReader) -> Int {
+        Self.enclosingCalls(ofEntry: startIndex, in: reader).dropFirst(levelAboveInnermost).first { _ in true }!
+    }
+
+    private static func enclosingCalls(ofEntry index: Int, in reader: ITraceReader) -> UnfoldFirstSequence<Int> {
+        sequence(first: reader.callIndex(containing: index)!) { reader.functionCalls.parent(ofCallAt: $0) }
+    }
+}
+
+enum ITraceReaderChange {
+    case extended
+    case reopened
+}
+
+enum CallStep {
+    case parent
+    case firstChild
+    case previousSibling
+    case nextSibling
+}
+
+extension TraceFunctionCall {
+    var entryRange: Swift.Range<Int> {
+        startIndex..<endIndex
+    }
+}
+
+extension TraceFunctionCalls {
+    func call(_ step: CallStep, from position: Int) -> Int? {
+        switch step {
+        case .parent: return parent(ofCallAt: position)
+        case .firstChild: return firstChild(ofCallAt: position)
+        case .previousSibling: return previousSibling(ofCallAt: position)
+        case .nextSibling: return nextSibling(ofCallAt: position)
+        }
+    }
+
+    private func firstChild(ofCallAt position: Int) -> Int? {
+        let candidate = position + 1
+        guard candidate < count, parent(ofCallAt: candidate) == position else { return nil }
+        return candidate
+    }
+
+    private func previousSibling(ofCallAt position: Int) -> Int? {
+        guard let parent = parent(ofCallAt: position) else { return nil }
+        var candidate = position - 1
+        while candidate != parent {
+            let candidateParent = self.parent(ofCallAt: candidate)!
+            if candidateParent == parent {
+                return candidate
+            }
+            candidate = candidateParent
+        }
+        return nil
+    }
+
+    private func nextSibling(ofCallAt position: Int) -> Int? {
+        let candidate = firstPosition(startingAtOrAfter: self[position].endIndex)
+        guard candidate < count, parent(ofCallAt: candidate) == parent(ofCallAt: position) else { return nil }
+        return candidate
+    }
+
+    private func firstPosition(startingAtOrAfter entryIndex: Int) -> Int {
+        var low = 0
+        var high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if self[middle].startIndex < entryIndex {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return low
+    }
 }

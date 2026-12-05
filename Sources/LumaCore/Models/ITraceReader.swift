@@ -1,0 +1,760 @@
+import Foundation
+
+public struct ITraceReader: Sendable {
+    public let functionCalls: TraceFunctionCalls
+    private let file: BlobReader
+    private let layout: TraceLayout
+    private let index: TraceIndex
+
+    public var registerNames: [String] { layout.registerNames }
+    public var entryCount: Int { index.entryCount }
+
+    @concurrent
+    public static func open(
+        _ file: BlobReader,
+        metadataJSON: Data,
+        dataSize: Int,
+        onProgress: @Sendable (Int) -> Void = { _ in }
+    ) async throws -> ITraceReader {
+        let layout = try TraceLayout(metadataJSON: metadataJSON, knownCallNames: [])
+        var index = TraceIndex()
+        index.scan(file, layout: layout, upTo: dataSize, onProgress: onProgress)
+        return ITraceReader(file: file, layout: layout, index: index)
+    }
+
+    @concurrent
+    public func extended(
+        metadataJSON: Data,
+        dataSize: Int,
+        onProgress: @Sendable (Int) -> Void = { _ in }
+    ) async throws -> ITraceReader {
+        let grownLayout = try TraceLayout(metadataJSON: metadataJSON, knownCallNames: layout.callNames)
+        var grownIndex = index
+        grownIndex.scan(file, layout: grownLayout, upTo: dataSize, onProgress: onProgress)
+        return ITraceReader(file: file, layout: grownLayout, index: grownIndex)
+    }
+
+    private init(file: BlobReader, layout: TraceLayout, index: TraceIndex) {
+        self.file = file
+        self.layout = layout
+        self.index = index
+        functionCalls = TraceFunctionCalls(table: index.calls.table, names: layout.callNames, entryCount: index.entryCount)
+    }
+
+    public func entry(at entryIndex: Int) -> TraceEntry {
+        entries(in: entryIndex..<(entryIndex + 1))[0]
+    }
+
+    public func entries(in range: Range<Int>) -> [TraceEntry] {
+        var entries: [TraceEntry] = []
+        entries.reserveCapacity(range.count)
+        walk(from: range.lowerBound, through: range.upperBound - 1) { entryIndex, block, record in
+            guard entryIndex >= range.lowerBound else { return }
+            entries.append(entry(of: block, record: record))
+        }
+        return entries
+    }
+
+    public func registerState(at entryIndex: Int) -> RegisterState {
+        let checkpoint = entryIndex / TraceIndex.checkpointInterval
+        let registerCount = layout.registerNames.count
+        let first = checkpoint * registerCount
+        var values = Array(index.checkpointValues[first..<(first + registerCount)])
+        var written = Array(index.checkpointWritten[first..<(first + registerCount)])
+        var changed = Set<Int>()
+        walk(from: entryIndex, through: entryIndex) { walkedIndex, block, record in
+            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
+                let register = layout.stepRegisters[step]
+                values[register] = layout.value(of: step, in: record)
+                written[register] = true
+                if walkedIndex == entryIndex {
+                    changed.insert(register)
+                }
+            }
+        }
+        var known: [Int: UInt64] = [:]
+        for register in values.indices where written[register] {
+            known[register] = values[register]
+        }
+        return RegisterState(values: known, changed: changed)
+    }
+
+    public func callIndex(containing entryIndex: Int) -> Int? {
+        functionCalls.index(containing: entryIndex)
+    }
+
+    public func blockBytes(at address: UInt64) -> Data? {
+        layout.codeBlockIndicesByAddress[address].flatMap { layout.code(of: $0) }
+    }
+
+    func blockBytes(overlapping range: Range<UInt64>) -> (address: UInt64, bytes: Data)? {
+        guard let block = layout.lastCodeBlock(startingBefore: range.upperBound),
+            let bytes = layout.code(of: block)
+        else { return nil }
+        let address = layout.blockAddresses[block]
+        guard address &+ UInt64(bytes.count) > range.lowerBound else { return nil }
+        return (address, bytes)
+    }
+
+    var namedBlocks: [(address: UInt64, name: String)] {
+        var seen = Set<UInt64>()
+        return layout.blockAddresses.indices.compactMap { block in
+            let address = layout.blockAddresses[block]
+            guard layout.blockNames[block].utf8.contains(UInt8(ascii: "!")), seen.insert(address).inserted else { return nil }
+            return (address, layout.blockNames[block])
+        }
+    }
+
+    private func walk(from firstIndex: Int, through lastIndex: Int, _ visit: (Int, Int, UnsafeRawPointer) -> Void) {
+        let checkpoint = firstIndex / TraceIndex.checkpointInterval
+        let cursor = TraceCursor(
+            file: file, at: index.checkpointOffsets[checkpoint], end: index.scannedSize, capacity: TraceCursor.readCapacity)
+        for entryIndex in (checkpoint * TraceIndex.checkpointInterval)...lastIndex {
+            let header = cursor.bytes(count: 8)!
+            let block = layout.blockIndicesByAddress[header.loadUnaligned(as: UInt64.self)]!
+            let length = layout.recordLengths[block]
+            visit(entryIndex, block, cursor.bytes(count: length)!)
+            cursor.advance(by: length)
+        }
+    }
+
+    private func entry(of block: Int, record: UnsafeRawPointer) -> TraceEntry {
+        let writes = layout.stepRanges[block].compactMap { step -> RegisterWrite? in
+            let register = layout.stepRegisters[step]
+            guard register >= 0 else { return nil }
+            return RegisterWrite(
+                blockOffset: layout.stepBlockOffsets[step],
+                registerName: layout.registerNames[register],
+                registerIndex: register,
+                value: layout.value(of: step, in: record)
+            )
+        }
+        return TraceEntry(
+            blockAddress: layout.blockAddresses[block],
+            blockSize: layout.blockSizes[block],
+            blockName: layout.blockNames[block],
+            registerWrites: writes
+        )
+    }
+}
+
+public struct TraceFunctionCalls: RandomAccessCollection, Sendable {
+    private let table: CallTable
+    private let names: [String]
+    private let entryCount: Int
+
+    init(table: CallTable, names: [String], entryCount: Int) {
+        self.table = table
+        self.names = names
+        self.entryCount = entryCount
+    }
+
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { ancestorCount + table.starts.count }
+
+    public subscript(position: Int) -> TraceFunctionCall {
+        TraceFunctionCall(
+            functionName: names[functionNameID(ofCallAt: position)],
+            startIndex: start(ofCallAt: position),
+            endIndex: end(ofCallAt: position)
+        )
+    }
+
+    public func functionNameID(ofCallAt position: Int) -> Int {
+        Int(position < ancestorCount ? table.ancestorNameIDs[ancestorCount - 1 - position] : table.nameIDs[position - ancestorCount])
+    }
+
+    public func functionName(forID id: Int) -> String {
+        names[id]
+    }
+
+    public var maximumDepth: Int {
+        Int(table.deepest) + ancestorCount
+    }
+
+    public func depth(ofCallAt position: Int) -> Int {
+        position < ancestorCount ? position : Int(table.depths[position - ancestorCount]) + ancestorCount
+    }
+
+    public func parent(ofCallAt position: Int) -> Int? {
+        if position < ancestorCount {
+            return position > 0 ? position - 1 : nil
+        }
+        let parent = Int(table.parents[position - ancestorCount])
+        if parent >= 0 {
+            return parent + ancestorCount
+        }
+        let ancestor = -(parent + 1)
+        return ancestor < ancestorCount ? ancestorCount - 1 - ancestor : nil
+    }
+
+    public func entryCount(ofCallAt position: Int) -> Int {
+        end(ofCallAt: position) - start(ofCallAt: position)
+    }
+
+    public func ownEntryCount(ofCallAt position: Int) -> Int {
+        children(ofCallAt: position).reduce(entryCount(ofCallAt: position)) { $0 - entryCount(ofCallAt: $1) }
+    }
+
+    public func children(ofCallAt position: Int) -> UnfoldSequence<Int, Int> {
+        let end = end(ofCallAt: position)
+        return sequence(state: position + 1) { candidate in
+            guard candidate < count, start(ofCallAt: candidate) < end else { return nil }
+            let child = candidate
+            candidate = firstPosition(startingAtOrAfter: self.end(ofCallAt: child), from: child + 1)
+            return child
+        }
+    }
+
+    public func ownEntryRanges(ofCallAt position: Int) -> [Range<Int>] {
+        var ranges: [Range<Int>] = []
+        var cursor = start(ofCallAt: position)
+        for child in children(ofCallAt: position) {
+            let childStart = start(ofCallAt: child)
+            if cursor < childStart {
+                ranges.append(cursor..<childStart)
+            }
+            cursor = end(ofCallAt: child)
+        }
+        let end = end(ofCallAt: position)
+        if cursor < end {
+            ranges.append(cursor..<end)
+        }
+        return ranges
+    }
+
+    public func callStack(at entryIndex: Int) -> [Int] {
+        guard let innermost = index(containing: entryIndex) else { return [] }
+        return Array(sequence(first: innermost) { parent(ofCallAt: $0) }).reversed()
+    }
+
+    public func forEachCall(overlapping range: Range<Int>, minimumEntryCount: Int, _ body: (Int) -> Void) {
+        guard !range.isEmpty, range.lowerBound < entryCount else { return }
+        let upperBound = Swift.min(range.upperBound, entryCount)
+        visitCalls(containing: range.lowerBound, startingIn: 0..<range.lowerBound, minimumEntryCount: minimumEntryCount, body)
+        var position = firstPosition(startingAtOrAfter: range.lowerBound, from: 0)
+        while position < count, start(ofCallAt: position) < upperBound {
+            if entryCount(ofCallAt: position) >= minimumEntryCount {
+                body(position)
+                position += 1
+                continue
+            }
+            let skippedStart = start(ofCallAt: position)
+            let resumption = skippedStart + minimumEntryCount
+            let skippedEnd = Swift.min(resumption, upperBound)
+            visitCalls(containing: skippedEnd - 1, startingIn: (skippedStart + 1)..<skippedEnd, minimumEntryCount: minimumEntryCount, body)
+            guard resumption < upperBound else { return }
+            position = firstPosition(startingAtOrAfter: resumption, from: position + 1)
+        }
+    }
+
+    func index(containing entryIndex: Int) -> Int? {
+        guard entryIndex >= 0, entryIndex < entryCount else { return nil }
+        var position = firstPosition(startingAtOrAfter: entryIndex + 1, from: ancestorCount) - 1
+        while end(ofCallAt: position) <= entryIndex {
+            position = parent(ofCallAt: position)!
+        }
+        return position
+    }
+
+    private func visitCalls(containing entryIndex: Int, startingIn starts: Range<Int>, minimumEntryCount: Int, _ body: (Int) -> Void) {
+        var position = index(containing: entryIndex)
+        while let call = position, start(ofCallAt: call) >= starts.lowerBound {
+            if start(ofCallAt: call) < starts.upperBound, entryCount(ofCallAt: call) >= minimumEntryCount {
+                body(call)
+            }
+            position = parent(ofCallAt: call)
+        }
+    }
+
+    private var ancestorCount: Int { table.ancestorEnds.count }
+
+    private func start(ofCallAt position: Int) -> Int {
+        position < ancestorCount ? 0 : Int(table.starts[position - ancestorCount])
+    }
+
+    private func end(ofCallAt position: Int) -> Int {
+        let end = position < ancestorCount ? table.ancestorEnds[ancestorCount - 1 - position] : table.ends[position - ancestorCount]
+        return end == CallTable.openEnd ? entryCount : Int(end)
+    }
+
+    private func firstPosition(startingAtOrAfter entryIndex: Int, from lowerBound: Int) -> Int {
+        var low = lowerBound
+        var high = lowerBound
+        var stride = 1
+        while high < count, start(ofCallAt: high) < entryIndex {
+            low = high + 1
+            high = low + stride
+            stride *= 2
+        }
+        high = Swift.min(high, count)
+        while low < high {
+            let mid = (low + high) / 2
+            if start(ofCallAt: mid) < entryIndex {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+}
+
+public enum BlockTerminator: Int, Codable, Sendable {
+    case other
+    case call
+    case `return`
+    case jump
+}
+
+private struct TraceLayout: Sendable {
+    let registerNames: [String]
+    let blockAddresses: [UInt64]
+    let blockSizes: [Int]
+    let blockNames: [String]
+    let blockCode: [String?]
+    let blockCallNameIDs: [UInt32]
+    let blockRoles: [BlockRole]
+    let blockExits: [BlockExit]
+    let recordLengths: [Int]
+    let stepRanges: [Range<Int>]
+    let stepBlockOffsets: [Int]
+    let stepRegisters: [Int]
+    let stepValueOffsets: [Int]
+    let stepValueSizes: [Int]
+    let blockIndicesByAddress: [UInt64: Int]
+    let codeBlockIndicesByAddress: [UInt64: Int]
+    let codeAddresses: [UInt64]
+    let callNames: [String]
+    let stackPointer: StackPointerRegister?
+
+    init(metadataJSON: Data, knownCallNames: [String]) throws {
+        let metadata = try JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON)
+        registerNames = metadata.regSpecs.map(\.name)
+        stackPointer = StackPointerRegister(registerNames: registerNames)
+        let registerSizes = metadata.regSpecs.map(\.size)
+
+        var callNames = knownCallNames
+        var callNameIDs = Dictionary(uniqueKeysWithValues: knownCallNames.enumerated().map { ($1, UInt32($0)) })
+        var blockAddresses: [UInt64] = []
+        var blockSizes: [Int] = []
+        var blockNames: [String] = []
+        var blockCode: [String?] = []
+        var blockCallNameIDs: [UInt32] = []
+        var blockRoles: [BlockRole] = []
+        var blockExits: [BlockExit] = []
+        var recordLengths: [Int] = []
+        var stepRanges: [Range<Int>] = []
+        var stepBlockOffsets: [Int] = []
+        var stepRegisters: [Int] = []
+        var stepValueOffsets: [Int] = []
+        var stepValueSizes: [Int] = []
+        var blockIndicesByAddress: [UInt64: Int] = [:]
+        var codeBlockIndicesByAddress: [UInt64: Int] = [:]
+
+        for spec in metadata.blocks {
+            guard let address = ITraceDecoder.parseHexAddress(spec.address) else { continue }
+            let block = blockAddresses.count
+            blockAddresses.append(address)
+            blockSizes.append(spec.size)
+            blockNames.append(spec.name)
+            blockCode.append(spec.bytes)
+            blockRoles.append(BlockRole(of: spec, at: address))
+            blockExits.append(BlockExit(terminator: spec.terminator, returnAddress: address + UInt64(spec.size)))
+            if blockIndicesByAddress[address] == nil {
+                blockIndicesByAddress[address] = block
+            }
+            if let bytes = spec.bytes, !bytes.isEmpty {
+                codeBlockIndicesByAddress[address] = block
+            }
+
+            let callName = ITraceDecoder.baseSymbol(of: spec.name)
+            if let known = callNameIDs[callName] {
+                blockCallNameIDs.append(known)
+            } else {
+                let id = UInt32(callNames.count)
+                callNameIDs[callName] = id
+                callNames.append(callName)
+                blockCallNameIDs.append(id)
+            }
+
+            let firstStep = stepRegisters.count
+            var valueOffset = 8
+            for pair in spec.writes where pair.count == 2 {
+                let register = pair[1]
+                let valueSize = register < registerSizes.count ? registerSizes[register] : 8
+                stepBlockOffsets.append(pair[0])
+                stepRegisters.append(register < registerSizes.count ? register : -1)
+                stepValueOffsets.append(valueOffset)
+                stepValueSizes.append(valueSize)
+                valueOffset += valueSize
+            }
+            stepRanges.append(firstStep..<stepRegisters.count)
+            recordLengths.append(valueOffset)
+        }
+
+        self.blockAddresses = blockAddresses
+        self.blockSizes = blockSizes
+        self.blockNames = blockNames
+        self.blockCode = blockCode
+        self.blockCallNameIDs = blockCallNameIDs
+        self.blockRoles = blockRoles
+        self.blockExits = blockExits
+        self.recordLengths = recordLengths
+        self.stepRanges = stepRanges
+        self.stepBlockOffsets = stepBlockOffsets
+        self.stepRegisters = stepRegisters
+        self.stepValueOffsets = stepValueOffsets
+        self.stepValueSizes = stepValueSizes
+        self.blockIndicesByAddress = blockIndicesByAddress
+        self.codeBlockIndicesByAddress = codeBlockIndicesByAddress
+        self.codeAddresses = codeBlockIndicesByAddress.keys.sorted()
+        self.callNames = callNames
+    }
+
+    func value(of step: Int, in record: UnsafeRawPointer) -> UInt64 {
+        let start = record + stepValueOffsets[step]
+        let size = stepValueSizes[step]
+        if size >= 8 {
+            return UInt64(littleEndian: start.loadUnaligned(as: UInt64.self))
+        }
+        var value: UInt64 = 0
+        for byte in 0..<size {
+            value |= UInt64(start.load(fromByteOffset: byte, as: UInt8.self)) << (byte * 8)
+        }
+        return value
+    }
+
+    func jumpIsTailCall(from source: Int, to target: Int) -> Bool {
+        switch (blockRoles[source], blockRoles[target]) {
+        case (.stub, _): true
+        case (_, .body): false
+        default: blockCallNameIDs[source] != blockCallNameIDs[target]
+        }
+    }
+
+    func code(of block: Int) -> Data? {
+        blockCode[block].flatMap { ITraceDecoder.hexToData($0) }
+    }
+
+    func lastCodeBlock(startingBefore end: UInt64) -> Int? {
+        var low = 0
+        var high = codeAddresses.count
+        while low < high {
+            let mid = (low + high) / 2
+            if codeAddresses[mid] < end {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low > 0 ? codeBlockIndicesByAddress[codeAddresses[low - 1]] : nil
+    }
+}
+
+private struct TraceIndex: Sendable {
+    private(set) var entryCount = 0
+    private(set) var scannedSize = 0
+    private(set) var checkpointOffsets: [Int] = []
+    private(set) var checkpointValues: [UInt64] = []
+    private(set) var checkpointWritten: [Bool] = []
+    private(set) var calls = CallTreeBuilder()
+    private var values: [UInt64] = []
+    private var written: [Bool] = []
+
+    static let checkpointInterval = 1024
+    private static let progressInterval = 32 << 20
+
+    mutating func scan(_ file: BlobReader, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) {
+        if values.isEmpty {
+            values = Array(repeating: 0, count: layout.registerNames.count)
+            written = Array(repeating: false, count: layout.registerNames.count)
+        }
+        let cursor = TraceCursor(file: file, at: scannedSize, end: dataSize, capacity: TraceCursor.scanCapacity)
+        var nextProgress = scannedSize + Self.progressInterval
+        while let header = cursor.bytes(count: 8),
+            let block = layout.blockIndicesByAddress[header.loadUnaligned(as: UInt64.self)],
+            let record = cursor.bytes(count: layout.recordLengths[block])
+        {
+            if entryCount % Self.checkpointInterval == 0 {
+                checkpointOffsets.append(cursor.offset)
+                checkpointValues.append(contentsOf: values)
+                checkpointWritten.append(contentsOf: written)
+            }
+            calls.enter(entry: entryCount, block: block, layout: layout, stackPointer: stackPointer(in: layout))
+            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
+                let register = layout.stepRegisters[step]
+                values[register] = layout.value(of: step, in: record)
+                written[register] = true
+            }
+            cursor.advance(by: layout.recordLengths[block])
+            entryCount += 1
+            if cursor.offset >= nextProgress {
+                onProgress(cursor.offset)
+                nextProgress = cursor.offset + Self.progressInterval
+            }
+        }
+        scannedSize = cursor.offset
+        onProgress(scannedSize)
+    }
+
+    private func stackPointer(in layout: TraceLayout) -> StackPointerReading? {
+        guard let register = layout.stackPointer, written[register.index] else { return nil }
+        return StackPointerReading(value: values[register.index], convention: register.convention)
+    }
+}
+
+private struct CallTreeBuilder: Sendable {
+    private(set) var table = CallTable()
+    private var frames: [CallFrame] = []
+    private var bottomStackPointer: UInt64?
+    private var previousBlock: Int?
+
+    mutating func enter(entry: Int, block: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
+        if let previousBlock {
+            follow(from: previousBlock, to: block, entry: entry, layout: layout, stackPointer: stackPointer)
+        } else {
+            let root = table.open(start: entry, parent: CallTable.ancestor(0), depth: 0, nameID: layout.blockCallNameIDs[block])
+            frames.append(CallFrame(invocation: root, depth: 0, arrival: .call, returnAddress: nil, returnStackPointer: nil))
+        }
+        previousBlock = block
+    }
+
+    private mutating func follow(from source: Int, to target: Int, entry: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
+        let exit = layout.blockExits[source]
+        let address = layout.blockAddresses[target]
+        let nameID = layout.blockCallNameIDs[target]
+        switch exit.terminator {
+        case .call:
+            guard address != exit.returnAddress else { return }
+            call(returningTo: exit.returnAddress, entry: entry, nameID: nameID, stackPointer: stackPointer?.value)
+        case .return:
+            returned(to: address, entry: entry, nameID: nameID, stackPointer: stackPointer?.valueAfterReturn)
+        case .jump:
+            guard layout.jumpIsTailCall(from: source, to: target) else { return }
+            tailCall(entry: entry, nameID: nameID, stackPointer: stackPointer?.value)
+        case .other:
+            break
+        }
+    }
+
+    private mutating func call(returningTo returnAddress: UInt64, entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+        if frameReturning(from: frames.count - 1) == 0, let stackPointer {
+            bottomStackPointer = Swift.max(bottomStackPointer ?? 0, stackPointer)
+        }
+        let caller = frames.last!
+        let depth = caller.depth + 1
+        let invocation = table.open(start: entry, parent: caller.invocation, depth: depth, nameID: nameID)
+        frames.append(
+            CallFrame(invocation: invocation, depth: depth, arrival: .call, returnAddress: returnAddress, returnStackPointer: stackPointer))
+    }
+
+    private mutating func tailCall(entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+        let jumper = frames.last!
+        let depth = jumper.depth + 1
+        let invocation = table.open(start: entry, parent: jumper.invocation, depth: depth, nameID: nameID)
+        frames.append(
+            CallFrame(
+                invocation: invocation, depth: depth, arrival: .tailCall, returnAddress: jumper.returnAddress,
+                returnStackPointer: stackPointer))
+    }
+
+    private mutating func returned(to address: UInt64, entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+        if let frame = frames.lastIndex(where: { $0.returnAddress == address }) {
+            unwind(keeping: frameReturning(from: frame), at: entry)
+            return
+        }
+        guard let stackPointer else {
+            let returning = frameReturning(from: frames.count - 1)
+            if returning > 0 {
+                unwind(keeping: returning, at: entry)
+            } else {
+                ascend(at: entry, nameID: nameID, stackPointer: nil)
+            }
+            return
+        }
+        var survivors = frames.count
+        while survivors > 1, let returnStackPointer = frames[survivors - 1].returnStackPointer, stackPointer >= returnStackPointer {
+            survivors -= 1
+        }
+        unwind(keeping: survivors, at: entry)
+        if survivors == 1, bottomStackPointer.map({ stackPointer > $0 }) ?? true {
+            ascend(at: entry, nameID: nameID, stackPointer: stackPointer)
+        }
+    }
+
+    private func frameReturning(from frame: Int) -> Int {
+        var returning = frame
+        while frames[returning].arrival == .tailCall {
+            returning -= 1
+        }
+        return returning
+    }
+
+    private mutating func unwind(keeping survivors: Int, at entry: Int) {
+        for frame in frames[survivors...] {
+            table.close(frame.invocation, at: entry)
+        }
+        frames.removeLast(frames.count - survivors)
+    }
+
+    private mutating func ascend(at entry: Int, nameID: UInt32, stackPointer: UInt64?) {
+        unwind(keeping: 1, at: entry)
+        let bottom = frames[0]
+        table.close(bottom.invocation, at: entry)
+        frames[0] = CallFrame(
+            invocation: table.openAncestor(nameID: nameID), depth: bottom.depth - 1, arrival: .call, returnAddress: nil,
+            returnStackPointer: nil)
+        bottomStackPointer = stackPointer
+    }
+}
+
+private struct CallFrame: Sendable {
+    let invocation: Int32
+    let depth: Int32
+    let arrival: Arrival
+    let returnAddress: UInt64?
+    let returnStackPointer: UInt64?
+
+    enum Arrival: Sendable {
+        case call
+        case tailCall
+    }
+}
+
+struct CallTable: Sendable {
+    private(set) var starts: [UInt32] = []
+    private(set) var ends: [UInt32] = []
+    private(set) var parents: [Int32] = []
+    private(set) var depths: [Int32] = []
+    private(set) var nameIDs: [UInt32] = []
+    private(set) var ancestorEnds: [UInt32] = []
+    private(set) var ancestorNameIDs: [UInt32] = []
+    private(set) var deepest: Int32 = 0
+
+    static let openEnd = UInt32.max
+
+    mutating func open(start: Int, parent: Int32, depth: Int32, nameID: UInt32) -> Int32 {
+        starts.append(UInt32(start))
+        ends.append(Self.openEnd)
+        parents.append(parent)
+        depths.append(depth)
+        nameIDs.append(nameID)
+        deepest = max(deepest, depth)
+        return Int32(starts.count - 1)
+    }
+
+    mutating func openAncestor(nameID: UInt32) -> Int32 {
+        ancestorEnds.append(Self.openEnd)
+        ancestorNameIDs.append(nameID)
+        return Self.ancestor(ancestorEnds.count - 1)
+    }
+
+    static func ancestor(_ index: Int) -> Int32 {
+        -Int32(index + 1)
+    }
+
+    mutating func close(_ invocation: Int32, at entry: Int) {
+        if invocation >= 0 {
+            ends[Int(invocation)] = UInt32(entry)
+        } else {
+            ancestorEnds[Int(-invocation - 1)] = UInt32(entry)
+        }
+    }
+}
+
+private enum BlockRole: Sendable {
+    case body
+    case functionStart
+    case stub
+
+    init(of spec: ITraceMetadata.BlockSpec, at address: UInt64) {
+        if spec.size <= CodeStub.longestSize, let code = spec.bytes.flatMap(ITraceDecoder.hexToData),
+            CodeStub(address: address, code: code) != nil
+        {
+            self = .stub
+        } else if spec.startsFunction == true {
+            self = .functionStart
+        } else {
+            self = .body
+        }
+    }
+}
+
+private struct BlockExit: Sendable {
+    let terminator: BlockTerminator
+    let returnAddress: UInt64
+}
+
+private struct StackPointerRegister: Sendable {
+    let index: Int
+    let convention: ReturnConvention
+
+    init?(registerNames: [String]) {
+        if let index = registerNames.firstIndex(of: "rsp") {
+            self.index = index
+            convention = .returnAddressOnStack
+        } else if let index = registerNames.firstIndex(of: "sp") {
+            self.index = index
+            convention = .linkRegister
+        } else {
+            return nil
+        }
+    }
+}
+
+private struct StackPointerReading {
+    let value: UInt64
+    let convention: ReturnConvention
+
+    var valueAfterReturn: UInt64 {
+        switch convention {
+        case .linkRegister: value
+        case .returnAddressOnStack: value &+ 8
+        }
+    }
+}
+
+private enum ReturnConvention: Sendable {
+    case linkRegister
+    case returnAddressOnStack
+}
+
+private final class TraceCursor {
+    private let file: BlobReader
+    private let end: Int
+    private let buffer: UnsafeMutableRawBufferPointer
+    private var bufferStart: Int
+    private var bufferCount = 0
+    private(set) var offset: Int
+
+    static let scanCapacity = 8 << 20
+    static let readCapacity = 256 << 10
+
+    init(file: BlobReader, at offset: Int, end: Int, capacity: Int) {
+        self.file = file
+        self.end = end
+        self.offset = offset
+        bufferStart = offset
+        buffer = .allocate(byteCount: capacity, alignment: 8)
+    }
+
+    deinit {
+        buffer.deallocate()
+    }
+
+    func bytes(count: Int) -> UnsafeRawPointer? {
+        guard offset + count <= end else { return nil }
+        if offset + count > bufferStart + bufferCount {
+            bufferStart = offset
+            let wanted = min(buffer.count, end - offset)
+            bufferCount = file.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[0..<wanted]), at: offset)
+            guard count <= bufferCount else { return nil }
+        }
+        return UnsafeRawPointer(buffer.baseAddress! + (offset - bufferStart))
+    }
+
+    func advance(by count: Int) {
+        offset += count
+    }
+}

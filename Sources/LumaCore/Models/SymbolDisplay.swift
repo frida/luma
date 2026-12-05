@@ -15,17 +15,20 @@ public struct SymbolDisplay: Sendable, Hashable {
     public let source: SymbolicateResult.SourceLocation?
     public let raw: SymbolicateResult?
     public let overlay: Overlay?
+    public let startsFunction: Bool
 
     public init(
         primary: String,
         source: SymbolicateResult.SourceLocation? = nil,
         raw: SymbolicateResult? = nil,
-        overlay: Overlay? = nil
+        overlay: Overlay? = nil,
+        startsFunction: Bool = false
     ) {
         self.primary = primary
         self.source = source
         self.raw = raw
         self.overlay = overlay
+        self.startsFunction = startsFunction
     }
 
     public var displayString: String {

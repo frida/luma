@@ -2669,7 +2669,7 @@ public enum MissionTools {
     private static func registerSummarizeTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "summarize_trace",
-            description: "Summarize a trace: total entries, function-call count, top-N functions by entry count. Cheap; doesn't return raw entries.",
+            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls. A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call). Cheap; doesn't return raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"top_n":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -2683,42 +2683,48 @@ public enum MissionTools {
             guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
                 return errorResult("missing or invalid trace_id", code: .invalidInput)
             }
-            guard let decoded = await engine.decodeTrace(traceID: traceID, sessionID: sessionID) else {
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
                 return errorResult("could not decode trace \(traceID)")
             }
             let topN = (invocation.args["top_n"] as? Int) ?? 10
-            let topCalls = decoded.functionCalls
-                .sorted { $0.entryCount > $1.entryCount }
+            let calls = reader.functionCalls
+            let ownEntryCounts = ownEntryCounts(of: calls)
+            let topFunctions = functionTotals(of: calls, ownEntryCounts: ownEntryCounts)
+                .sorted { $0.ownEntryCount > $1.ownEntryCount }
                 .prefix(topN)
-                .map { call -> [String: Any] in
+                .map { totals -> [String: Any] in
                     [
-                        "function_name": call.functionName,
-                        "entry_count": call.entryCount,
-                        "start_index": call.startIndex,
-                        "end_index": call.endIndex,
+                        "function_name": calls.functionName(forID: totals.nameID),
+                        "call_count": totals.callCount,
+                        "own_entry_count": totals.ownEntryCount,
+                        "total_entry_count": totals.totalEntryCount,
                     ]
                 }
-            let firstAddr = decoded.entries.first.map { String(format: "0x%llx", $0.blockAddress) }
-            let lastAddr = decoded.entries.last.map { String(format: "0x%llx", $0.blockAddress) }
+            let longest = longestCalls(in: calls, limit: topN)
+                .map { position in describeCall(at: position, in: calls, ownEntryCount: Int(ownEntryCounts[position])) }
             var payload: [String: Any] = [
                 "trace_id": traceID.uuidString,
-                "entry_count": decoded.entries.count,
-                "function_call_count": decoded.functionCalls.count,
-                "register_count": decoded.registerNames.count,
-                "top_function_calls": topCalls,
+                "entry_count": reader.entryCount,
+                "function_call_count": calls.count,
+                "max_depth": calls.maximumDepth,
+                "register_count": reader.registerNames.count,
+                "top_functions": Array(topFunctions),
+                "longest_function_calls": longest,
             ]
-            if let firstAddr { payload["first_block_address"] = firstAddr }
-            if let lastAddr { payload["last_block_address"] = lastAddr }
-            return makeResult(jsonObject: payload, summary: "\(decoded.entries.count) entries, \(decoded.functionCalls.count) function calls")
+            if reader.entryCount > 0 {
+                payload["first_block_address"] = String(format: "0x%llx", reader.entry(at: 0).blockAddress)
+                payload["last_block_address"] = String(format: "0x%llx", reader.entry(at: reader.entryCount - 1).blockAddress)
+            }
+            return makeResult(jsonObject: payload, summary: "\(reader.entryCount) entries, \(reader.functionCalls.count) function calls")
         }
     }
 
     private static func registerListTraceFunctionCalls(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_trace_function_calls",
-            description: "Paginate through function calls observed in a trace. Returns name, entry range, and entry count — no addresses or register state.",
+            description: "Paginate through function calls observed in a trace, in the order they started. A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call). Pass parent_index to list only the calls it made. Returns name, depth, parent, entry range, and entry counts with and without callees — no addresses or register state.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"parent_index":{"type":"integer","minimum":0},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
             isObserve: true,
             requiresSession: true
@@ -2730,36 +2736,46 @@ public enum MissionTools {
             guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
                 return errorResult("missing or invalid trace_id", code: .invalidInput)
             }
-            guard let decoded = await engine.decodeTrace(traceID: traceID, sessionID: sessionID) else {
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
                 return errorResult("could not decode trace \(traceID)")
             }
             let offset = (invocation.args["offset"] as? Int) ?? 0
             let limit = (invocation.args["limit"] as? Int) ?? 50
-            let calls = decoded.functionCalls
-            let slice = calls.dropFirst(offset).prefix(limit)
-            let array = slice.enumerated().map { idx, call -> [String: Any] in
-                [
-                    "index": offset + idx,
-                    "function_name": call.functionName,
-                    "start_index": call.startIndex,
-                    "end_index": call.endIndex,
-                    "entry_count": call.entryCount,
-                ]
+            let calls = reader.functionCalls
+            let parentIndex = invocation.args["parent_index"] as? Int
+            if let parentIndex, parentIndex >= calls.count {
+                return errorResult("parent_index \(parentIndex) out of range (\(calls.count) calls)", code: .invalidInput)
             }
-            let payload: [String: Any] = [
+            let page: [Int]
+            let total: Int
+            if let parentIndex {
+                let children = Array(calls.children(ofCallAt: parentIndex))
+                page = Array(children.dropFirst(offset).prefix(limit))
+                total = children.count
+            } else {
+                page = Array(calls.indices.dropFirst(offset).prefix(limit))
+                total = calls.count
+            }
+            let array = page.map { position in
+                describeCall(at: position, in: calls, ownEntryCount: calls.ownEntryCount(ofCallAt: position))
+            }
+            var payload: [String: Any] = [
                 "trace_id": traceID.uuidString,
-                "total": calls.count,
+                "total": total,
                 "offset": offset,
                 "function_calls": array,
             ]
-            return makeResult(jsonObject: payload, summary: "\(slice.count) of \(calls.count) function calls")
+            if let parentIndex {
+                payload["parent_index"] = parentIndex
+            }
+            return makeResult(jsonObject: payload, summary: "\(page.count) of \(total) function calls")
         }
     }
 
     private static func registerReadTraceFunctionCall(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_function_call",
-            description: "Read the basic blocks executed within one function call (resolved by index from list_trace_function_calls). Returns each block's address and size, capped to max_blocks. Pair with the disassemble tool for instruction text.",
+            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"call_index":{"type":"integer","minimum":0},"max_blocks":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"required":["session_id","trace_id","call_index"],"additionalProperties":false}
                 """,
@@ -2776,34 +2792,50 @@ public enum MissionTools {
             guard let callIndex = invocation.args["call_index"] as? Int, callIndex >= 0 else {
                 return errorResult("missing or invalid call_index", code: .invalidInput)
             }
-            guard let decoded = await engine.decodeTrace(traceID: traceID, sessionID: sessionID) else {
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
                 return errorResult("could not decode trace \(traceID)")
             }
-            guard callIndex < decoded.functionCalls.count else {
-                return errorResult("call_index \(callIndex) out of range (\(decoded.functionCalls.count) calls)", code: .invalidInput)
+            guard callIndex < reader.functionCalls.count else {
+                return errorResult("call_index \(callIndex) out of range (\(reader.functionCalls.count) calls)", code: .invalidInput)
             }
-            let call = decoded.functionCalls[callIndex]
+            let calls = reader.functionCalls
+            let call = calls[callIndex]
             let maxBlocks = (invocation.args["max_blocks"] as? Int) ?? 200
-            let cappedEnd = min(call.endIndex, call.startIndex + maxBlocks)
-            let blocks = decoded.entries[call.startIndex..<cappedEnd].enumerated().map { offset, entry -> [String: Any] in
-                [
-                    "entry_index": call.startIndex + offset,
-                    "address": String(format: "0x%llx", entry.blockAddress),
-                    "size": entry.blockSize,
-                    "name": entry.blockName,
-                ]
+            let items = callContents(of: callIndex, in: calls, limit: maxBlocks + 1)
+            let returned = items.prefix(maxBlocks).map { item -> [String: Any] in
+                switch item {
+                case .block(let entryIndex):
+                    let entry = reader.entry(at: entryIndex)
+                    return [
+                        "kind": "block",
+                        "entry_index": entryIndex,
+                        "address": String(format: "0x%llx", entry.blockAddress),
+                        "size": entry.blockSize,
+                        "name": entry.blockName,
+                    ]
+                case .call(let position):
+                    return [
+                        "kind": "call",
+                        "call_index": position,
+                        "function_name": calls[position].functionName,
+                        "entry_count": calls.entryCount(ofCallAt: position),
+                    ]
+                }
             }
             let payload: [String: Any] = [
                 "trace_id": traceID.uuidString,
                 "call_index": callIndex,
                 "function_name": call.functionName,
+                "depth": calls.depth(ofCallAt: callIndex),
                 "start_index": call.startIndex,
                 "end_index": call.endIndex,
-                "returned": blocks.count,
-                "truncated": blocks.count < call.entryCount,
-                "blocks": blocks,
+                "entry_count": call.entryCount,
+                "own_entry_count": calls.ownEntryCount(ofCallAt: callIndex),
+                "returned": returned.count,
+                "truncated": items.count > maxBlocks,
+                "items": returned,
             ]
-            return makeResult(jsonObject: payload, summary: "\(blocks.count) of \(call.entryCount) blocks for \(call.shortName)")
+            return makeResult(jsonObject: payload, summary: "\(returned.count) items for \(call.shortName)")
         }
     }
 
@@ -2827,22 +2859,18 @@ public enum MissionTools {
             guard let entryIndex = invocation.args["entry_index"] as? Int, entryIndex >= 0 else {
                 return errorResult("missing or invalid entry_index", code: .invalidInput)
             }
-            guard let decoded = await engine.decodeTrace(traceID: traceID, sessionID: sessionID) else {
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
                 return errorResult("could not decode trace \(traceID)")
             }
-            guard entryIndex < decoded.registerStates.count else {
-                return errorResult("entry_index \(entryIndex) out of range (\(decoded.registerStates.count) entries)", code: .invalidInput)
+            guard entryIndex < reader.entryCount else {
+                return errorResult("entry_index \(entryIndex) out of range (\(reader.entryCount) entries)", code: .invalidInput)
             }
-            let state = decoded.registerStates[entryIndex]
+            let state = reader.registerState(at: entryIndex)
             var values: [String: String] = [:]
             for (idx, value) in state.values {
-                guard idx < decoded.registerNames.count else { continue }
-                values[decoded.registerNames[idx]] = String(format: "0x%llx", value)
+                values[reader.registerNames[idx]] = String(format: "0x%llx", value)
             }
-            let changed = state.changed.compactMap { idx -> String? in
-                guard idx < decoded.registerNames.count else { return nil }
-                return decoded.registerNames[idx]
-            }
+            let changed = state.changed.map { reader.registerNames[$0] }
             let payload: [String: Any] = [
                 "trace_id": traceID.uuidString,
                 "entry_index": entryIndex,
@@ -2851,6 +2879,107 @@ public enum MissionTools {
             ]
             return makeResult(jsonObject: payload, summary: "Register state at entry \(entryIndex)")
         }
+    }
+
+    private static func openTrace(_ traceID: UUID, sessionID: UUID, in engine: Engine) async -> ITraceReader? {
+        guard let trace = engine.tracesBySession[sessionID]?.first(where: { $0.id == traceID }) else { return nil }
+        return try? await engine.openTrace(trace)
+    }
+
+    private static func ownEntryCounts(of calls: TraceFunctionCalls) -> [UInt32] {
+        var counts = calls.indices.map { UInt32(calls.entryCount(ofCallAt: $0)) }
+        for position in calls.indices {
+            if let parent = calls.parent(ofCallAt: position) {
+                counts[parent] -= UInt32(calls.entryCount(ofCallAt: position))
+            }
+        }
+        return counts
+    }
+
+    private static func functionTotals(of calls: TraceFunctionCalls, ownEntryCounts: [UInt32]) -> [FunctionTotals] {
+        var totals: [Int: FunctionTotals] = [:]
+        var activeCounts: [Int: Int] = [:]
+        var open: [(end: Int, nameID: Int)] = []
+        for position in calls.indices {
+            let call = calls[position]
+            while let innermost = open.last, innermost.end <= call.startIndex {
+                activeCounts[innermost.nameID]! -= 1
+                open.removeLast()
+            }
+            let nameID = calls.functionNameID(ofCallAt: position)
+            var functionTotals = totals[nameID] ?? FunctionTotals(nameID: nameID)
+            functionTotals.callCount += 1
+            functionTotals.ownEntryCount += Int(ownEntryCounts[position])
+            if activeCounts[nameID, default: 0] == 0 {
+                functionTotals.totalEntryCount += call.entryCount
+            }
+            totals[nameID] = functionTotals
+            activeCounts[nameID, default: 0] += 1
+            open.append((call.endIndex, nameID))
+        }
+        return Array(totals.values)
+    }
+
+    private struct FunctionTotals {
+        let nameID: Int
+        var callCount = 0
+        var ownEntryCount = 0
+        var totalEntryCount = 0
+    }
+
+    private static func longestCalls(in calls: TraceFunctionCalls, limit: Int) -> [Int] {
+        var longest: [Int] = []
+        for position in calls.indices {
+            let entryCount = calls.entryCount(ofCallAt: position)
+            guard longest.count < limit || entryCount > calls.entryCount(ofCallAt: longest.last!) else { continue }
+            let rank = longest.firstIndex { calls.entryCount(ofCallAt: $0) < entryCount } ?? longest.count
+            longest.insert(position, at: rank)
+            if longest.count > limit {
+                longest.removeLast()
+            }
+        }
+        return longest
+    }
+
+    private static func describeCall(at position: Int, in calls: TraceFunctionCalls, ownEntryCount: Int) -> [String: Any] {
+        let call = calls[position]
+        var description: [String: Any] = [
+            "index": position,
+            "function_name": call.functionName,
+            "depth": calls.depth(ofCallAt: position),
+            "start_index": call.startIndex,
+            "end_index": call.endIndex,
+            "entry_count": call.entryCount,
+            "own_entry_count": ownEntryCount,
+        ]
+        if let parent = calls.parent(ofCallAt: position) {
+            description["parent_index"] = parent
+        }
+        return description
+    }
+
+    private static func callContents(of position: Int, in calls: TraceFunctionCalls, limit: Int) -> [CallContent] {
+        var contents: [CallContent] = []
+        var children = calls.children(ofCallAt: position).makeIterator()
+        var nextChild = children.next()
+        var entryIndex = calls[position].startIndex
+        let end = calls[position].endIndex
+        while entryIndex < end, contents.count < limit {
+            if let child = nextChild, calls[child].startIndex == entryIndex {
+                contents.append(.call(position: child))
+                entryIndex = calls[child].endIndex
+                nextChild = children.next()
+            } else {
+                contents.append(.block(entryIndex: entryIndex))
+                entryIndex += 1
+            }
+        }
+        return contents
+    }
+
+    private enum CallContent {
+        case block(entryIndex: Int)
+        case call(position: Int)
     }
 
     private static func traceListEntry(_ trace: ITrace) -> [String: Any] {

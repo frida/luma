@@ -3,7 +3,7 @@ import SwiftyR2
 
 @MainActor
 public final class TraceDisassembler {
-    private let decoded: DecodedITrace
+    private let code: TraceCode
     private let processInfo: ProcessSession.ProcessInfo
     private weak var liveNode: ProcessNode?
 
@@ -11,12 +11,16 @@ public final class TraceDisassembler {
     private var openTask: Task<Void, Never>?
     private var currentAppearance: Appearance?
 
-    public init(
-        decoded: DecodedITrace,
+    public convenience init(
+        reader: ITraceReader,
         processInfo: ProcessSession.ProcessInfo,
         liveNode: ProcessNode?
     ) {
-        self.decoded = decoded
+        self.init(code: TraceCode(reader: reader), processInfo: processInfo, liveNode: liveNode)
+    }
+
+    private init(code: TraceCode, processInfo: ProcessSession.ProcessInfo, liveNode: ProcessNode?) {
+        self.code = code
         self.processInfo = processInfo
         self.liveNode = liveNode
     }
@@ -68,7 +72,7 @@ public final class TraceDisassembler {
             let r2 = await R2Core.create()
             self.r2 = r2
 
-            let provider = TraceIOProvider(blockBytes: decoded.blockBytes, liveNode: liveNode)
+            let provider = TraceIOProvider(code: code, liveNode: liveNode)
             await r2.registerIOPlugin(asyncProvider: provider, uriSchemes: ["itrace://"])
 
             await r2.setColorLimit(.mode16M)
@@ -99,16 +103,31 @@ public final class TraceDisassembler {
     }
 
     private func registerFlags() async {
+        let commands = await code.flagCommands()
+        for start in stride(from: 0, to: commands.count, by: Self.flagCommandBatchSize) {
+            let batch = commands[start..<min(start + Self.flagCommandBatchSize, commands.count)]
+            _ = await r2.cmd(batch.joined(separator: "\n"))
+        }
+    }
+
+    private static let flagCommandBatchSize = 4096
+}
+
+private struct TraceCode: Sendable {
+    let reader: ITraceReader
+
+    @concurrent
+    func flagCommands() async -> [String] {
         var seen = Set<UInt64>()
         var usedNames = Set<String>()
+        var commands: [String] = []
 
-        for entry in decoded.entries {
-            guard seen.insert(entry.blockAddress).inserted else { continue }
-            guard let bangIdx = entry.blockName.firstIndex(of: "!") else { continue }
+        for block in reader.namedBlocks {
+            guard seen.insert(block.address).inserted else { continue }
+            guard let bangIdx = block.name.firstIndex(of: "!") else { continue }
 
-            var symbol = String(entry.blockName[entry.blockName.index(after: bangIdx)...])
-            symbol = symbol.replacingOccurrences(of: "0x", with: "")
-            var name = sanitizeFlagName(symbol)
+            let symbol = String(block.name[block.name.index(after: bangIdx)...]).replacingOccurrences(of: "0x", with: "")
+            var name = Self.sanitizeFlagName(symbol)
             guard !name.isEmpty else { continue }
 
             if usedNames.contains(name) {
@@ -118,29 +137,27 @@ public final class TraceDisassembler {
             }
             usedNames.insert(name)
 
-            _ = await r2.cmd("f \(name) @ 0x\(String(entry.blockAddress, radix: 16))")
+            commands.append("f \(name) @ 0x\(String(block.address, radix: 16))")
         }
+
+        return commands
     }
 
-    private func sanitizeFlagName(_ name: String) -> String {
-        var result = ""
-        for ch in name {
-            if ch.isLetter || ch.isNumber || ch == "_" || ch == "." {
-                result.append(ch)
-            } else {
-                result.append("_")
-            }
-        }
-        return result
+    func bytesOverlapping(_ range: Range<UInt64>) -> (address: UInt64, bytes: Data)? {
+        reader.blockBytes(overlapping: range)
+    }
+
+    private static func sanitizeFlagName(_ name: String) -> String {
+        String(name.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." ? $0 : "_" })
     }
 }
 
 private final class TraceIOProvider: R2IOAsyncProvider, @unchecked Sendable {
-    private let blockBytes: [UInt64: Data]
+    private let code: TraceCode
     private weak var liveNode: ProcessNode?
 
-    init(blockBytes: [UInt64: Data], liveNode: ProcessNode?) {
-        self.blockBytes = blockBytes
+    init(code: TraceCode, liveNode: ProcessNode?) {
+        self.code = code
         self.liveNode = liveNode
     }
 
@@ -149,16 +166,16 @@ private final class TraceIOProvider: R2IOAsyncProvider, @unchecked Sendable {
     }
 
     func open(path: String, access: R2IOAccess, mode: Int32) async throws -> R2IOAsyncFile {
-        TraceIOFile(blockBytes: blockBytes, liveNode: liveNode)
+        TraceIOFile(code: code, liveNode: liveNode)
     }
 }
 
 private final class TraceIOFile: R2IOAsyncFile, @unchecked Sendable {
-    private let blockBytes: [UInt64: Data]
+    private let code: TraceCode
     private weak var liveNode: ProcessNode?
 
-    init(blockBytes: [UInt64: Data], liveNode: ProcessNode?) {
-        self.blockBytes = blockBytes
+    init(code: TraceCode, liveNode: ProcessNode?) {
+        self.code = code
         self.liveNode = liveNode
     }
 
@@ -168,9 +185,8 @@ private final class TraceIOFile: R2IOAsyncFile, @unchecked Sendable {
         let reqStart = offset
         let reqEnd = offset + UInt64(count)
 
-        for (blockAddr, data) in blockBytes {
+        if let (blockAddr, data) = code.bytesOverlapping(reqStart..<reqEnd) {
             let blockEnd = blockAddr + UInt64(data.count)
-            guard reqStart < blockEnd, reqEnd > blockAddr else { continue }
 
             var result = [UInt8](repeating: 0, count: count)
 

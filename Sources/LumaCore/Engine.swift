@@ -184,6 +184,10 @@ public final class Engine {
         public let traceID: UUID
         public let knownTotalSize: Int
     }
+    public enum TraceOpeningProgress: Sendable {
+        case downloading(received: Int, total: Int)
+        case indexing(scanned: Int, total: Int)
+    }
     private static let traceDataPageSize: Int = 1 * 1024 * 1024
     @ObservationIgnored private var packagesObservation: StoreObservation?
 
@@ -2162,9 +2166,8 @@ public final class Engine {
                 drainService: drainService(for: device),
                 blobStore: blobs
             )
-            node.onResolveBlockNames = { [weak self] addresses in
-                guard let self else { return Array(repeating: "", count: addresses.count) }
-                return await self.symbolDisplay(sessionID: s.id, addresses: addresses).map { $0.primary }
+            node.onResolveBlockSymbols = { [weak self] addresses in
+                await self?.symbolDisplay(sessionID: s.id, addresses: addresses) ?? []
             }
 
             let existingCells = (try? store.fetchREPLCells(sessionID: s.id)) ?? []
@@ -3282,101 +3285,55 @@ public final class Engine {
         }
     }
 
-    public func loadTraceDataPrefix(
-        traceID: UUID,
-        sessionID: UUID,
-        length: Int
-    ) async throws -> Data {
-        if runningTraces[traceID] != nil {
-            return try blobs.load(id: traceID, kind: .trace).prefix(length)
+    public func openTrace(
+        _ trace: ITrace,
+        onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void = { _ in }
+    ) async throws -> ITraceReader {
+        try await fetchMissingTraceData(of: trace, onProgress: onProgress)
+        let file = try blobs.reader(id: trace.id, kind: .trace)
+        return try await ITraceReader.open(file, metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
+            Task { @MainActor in onProgress(.indexing(scanned: scanned, total: trace.dataSize)) }
         }
-        if blobs.exists(id: traceID, kind: .trace) {
-            let cached = try blobs.load(id: traceID, kind: .trace)
-            if cached.count >= length {
-                return cached.prefix(length)
-            }
-        }
-        if let sid = collabSessionID(forSessionID: sessionID) {
-            let (data, _) = try await collaboration.fetchTraceData(
-                sessionID: sid,
-                traceID: traceID,
-                offset: 0,
-                length: length
-            )
-            return data
-        }
-        throw LumaCoreError.invalidOperation("Trace data unavailable")
     }
 
-    public func loadTraceData(
-        traceID: UUID,
-        sessionID: UUID,
-        expectedSize: Int? = nil,
-        onProgress: (@MainActor (Int, Int) -> Void)? = nil
-    ) async throws -> Data {
-        try await loadBlob(
-            id: traceID, sessionID: sessionID, kind: .trace, expectedSize: expectedSize, onProgress: onProgress)
+    public func extendTrace(
+        _ reader: ITraceReader,
+        to trace: ITrace,
+        onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void = { _ in }
+    ) async throws -> ITraceReader {
+        try await fetchMissingTraceData(of: trace, onProgress: onProgress)
+        return try await reader.extended(metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
+            Task { @MainActor in onProgress(.indexing(scanned: scanned, total: trace.dataSize)) }
+        }
     }
 
-    /// The three tiers a blob is read through: a trace still being recorded,
-    /// this session's on-disk store, then a paginated fetch from the lab.
-    /// The recording tier and the fetch are the trace's to give -- other kinds live
-    /// only in the store until the blob transport is generalized -- so they are
-    /// skipped for everything else.
-    public func loadBlob(
-        id: UUID,
-        sessionID: UUID,
-        kind: BlobKind,
-        expectedSize: Int? = nil,
-        onProgress: (@MainActor (Int, Int) -> Void)? = nil
-    ) async throws -> Data {
-        if kind == .trace, runningTraces[id] != nil {
-            return try blobs.load(id: id, kind: kind)
+    private func fetchMissingTraceData(of trace: ITrace, onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void) async throws {
+        guard runningTraces[trace.id] == nil, let collabID = collabSessionID(forSessionID: trace.sessionID) else { return }
+        try await downloadTrace(id: trace.id, collabSessionID: collabID, size: trace.dataSize) { received, total in
+            onProgress(.downloading(received: received, total: total))
         }
+    }
 
-        let collabID = kind == .trace ? collabSessionID(forSessionID: sessionID) : nil
-        var data: Data
-        var cursor: Int
+    private func downloadTrace(id: UUID, collabSessionID: UUID, size: Int, onProgress: @MainActor (Int, Int) -> Void) async throws {
+        let cachedSize = blobs.size(id: id, kind: .trace)
+        guard cachedSize != size else { return }
 
-        if blobs.exists(id: id, kind: kind) {
-            let cached = try blobs.load(id: id, kind: kind)
-            if expectedSize == nil || cached.count == expectedSize {
-                return cached
-            }
-            if let want = expectedSize, want < cached.count {
-                data = Data()
-                cursor = 0
-            } else {
-                data = cached
-                cursor = cached.count
-            }
-        } else {
-            data = Data()
-            cursor = 0
-        }
+        var cursor = cachedSize.flatMap { $0 < size ? $0 : nil } ?? 0
+        let file = try blobs.appender(id: id, kind: .trace, mode: cursor == 0 ? .truncating : .continuing)
+        defer { try? file.close() }
 
-        guard let sid = collabID else {
-            return try blobs.load(id: id, kind: kind)
-        }
-
-        while expectedSize.map({ cursor < $0 }) ?? true {
-            let remaining = expectedSize.map { $0 - cursor }
-            let length = remaining.map { min($0, Self.traceDataPageSize) } ?? Self.traceDataPageSize
-            let (chunk, totalSize) = try await collaboration.fetchTraceData(
-                sessionID: sid,
+        while cursor < size {
+            let (chunk, _) = try await collaboration.fetchTraceData(
+                sessionID: collabSessionID,
                 traceID: id,
                 offset: cursor,
-                length: length
+                length: min(size - cursor, Self.traceDataPageSize)
             )
             if chunk.isEmpty { break }
-            data.append(chunk)
+            try file.append(chunk)
             cursor += chunk.count
-            onProgress?(cursor, expectedSize ?? totalSize)
-            if expectedSize == nil, cursor >= totalSize { break }
+            onProgress(cursor, size)
         }
-
-        try? blobs.write(data, id: id, kind: kind)
-        return data
     }
 
     private func effectiveLastUploadedSize(traceID: UUID, collabSessionID: UUID) async -> Int {
@@ -4239,17 +4196,6 @@ public final class Engine {
         guard config.threadTraces.contains(where: { $0.id == traceID }) else { return }
         config.threadTraces.removeAll { $0.id == traceID }
         await applyInstrumentConfig(existing, configJSON: config.encode())
-    }
-
-    public func decodeTrace(traceID: UUID, sessionID: UUID) async -> DecodedITrace? {
-        let sessionTraces = tracesBySession[sessionID] ?? []
-        guard let trace = sessionTraces.first(where: { $0.id == traceID }) else { return nil }
-        do {
-            let data = try await loadTraceData(traceID: traceID, sessionID: sessionID, expectedSize: trace.dataSize)
-            return try ITraceDecoder.decode(traceData: data, metadataJSON: trace.metadataJSON)
-        } catch {
-            return nil
-        }
     }
 
     public func rebuildAddressAnnotations(sessionID: UUID) {

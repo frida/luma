@@ -2,9 +2,15 @@ import LumaCore
 import SwiftUI
 
 struct NodeRegisterInfo {
-    let stateBeforeBlock: RegisterState   // state entering this block
-    let stateAfterBlock: RegisterState    // state after all writes
-    let writes: [RegisterWrite]           // writes within this block
+    let stateBeforeBlock: RegisterState
+    let writes: [RegisterWrite]
+}
+
+nonisolated struct CFGCallee {
+    let firstCall: Int
+    let name: String
+    let invocationCount: Int
+    let entryCount: Int
 }
 
 #if canImport(AppKit)
@@ -14,18 +20,20 @@ import MetalKit
 
 struct ITraceCFGView: NSViewRepresentable {
     let graph: CFGGraph
+    let readerOpening: Int
     let currentSection: Int
-    let blockBytes: [UInt64: Data]
-    let nodeRegisterInfo: [CFGGraph.NodeKey: NodeRegisterInfo]
+    let blockBytes: (UInt64) -> Data?
+    let registerInfo: (CFGGraph.NodeKey) -> NodeRegisterInfo?
     let registerNames: [String]
     let disasmProvider: ((UInt64, Int) async -> StyledText)?
     let instructionAddressesProvider: ((UInt64, Int) async -> [UInt64])?
     let engine: Engine
     let sessionID: UUID
     let functionEntries: Set<UInt64>
+    let callees: [CFGGraph.NodeKey: CFGCallee]
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
-    var onNavigateFunction: ((Int) -> Void)?
-    var onJumpToFunction: ((Int) -> Void)?  // absolute index: 0 = first, -1 = last
+    var onNavigateFunction: ((Int) -> Bool)?
+    var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -75,17 +83,24 @@ struct ITraceCFGView: NSViewRepresentable {
         coordinator.sessionID = sessionID
         coordinator.onNavigate = onNavigate
         coordinator.functionEntries = functionEntries
+        coordinator.callees = callees
         coordinator.blockBytes = blockBytes
-        coordinator.nodeRegisterInfo = nodeRegisterInfo
+        coordinator.registerInfo = registerInfo
         coordinator.registerNames = registerNames
         coordinator.currentSection = currentSection
         coordinator.themeAppearance = colorScheme == .dark ? .dark : .light
         coordinator.onNavigateFunction = onNavigateFunction
-        coordinator.onJumpToFunction = onJumpToFunction
+        coordinator.onOpenCallee = onOpenCallee
 
-        let graphChanged = coordinator.graph.entryKey != graph.entryKey
+        let readerReopened = coordinator.readerOpening != readerOpening
+        if readerReopened {
+            coordinator.readerOpening = readerOpening
+            coordinator.forgetDisassembly()
+        }
+        let graphChanged = readerReopened
+            || coordinator.graph.entryKey != graph.entryKey
             || coordinator.graph.nodes.count != graph.nodes.count
-        let isFirstLoad = coordinator.graph.nodes.isEmpty
+        let invocationChanged = coordinator.graph.nodes.isEmpty || coordinator.graph.entryKey.section != graph.entryKey.section
         if graphChanged {
             // Remember selected node position before rebuild.
             let anchorKey = coordinator.selectedKey
@@ -98,18 +113,11 @@ struct ITraceCFGView: NSViewRepresentable {
                 coordinator.nodeHeight(for: nodes[key]!)
             }
 
-            if isFirstLoad || coordinator.pendingFitAlignment != nil {
-                let alignment = coordinator.pendingFitAlignment ?? .leading
-                coordinator.pendingFitAlignment = nil
-                coordinator.fitToView(alignment: alignment)
-
-                if isFirstLoad {
-                    let first = coordinator.graph.nodes.values
-                        .filter { $0.section == coordinator.currentSection }
-                        .min(by: { $0.position.y < $1.position.y })
-                    if let first {
-                        coordinator.selectDeferringBinding(first.key)
-                    }
+            if invocationChanged {
+                coordinator.needsInitialFit = true
+                coordinator.fitToView()
+                if coordinator.pendingNav == nil {
+                    coordinator.selectDeferringBinding(graph.entryKey)
                 }
             } else if let oldPos = oldAnchorPos,
                 let newPos = anchorKey.flatMap({ coordinator.graph.nodes[$0]?.position })
@@ -170,6 +178,13 @@ class CFGContainerView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if coordinator?.needsInitialFit == true {
+            coordinator?.fitToView()
+        }
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         coordinator?.contextMenu(at: convert(event.locationInWindow, from: nil), in: self)
     }
@@ -184,11 +199,9 @@ class CFGContainerView: NSView {
 
         switch event.keyCode {
         case 123:  // left arrow
-            coordinator.pendingNav = (direction: 1, axis: .both)
-            coordinator.onNavigateFunction?(-1)
+            coordinator.navigateFunction(-1)
         case 124:  // right arrow
-            coordinator.pendingNav = (direction: 1, axis: .both)
-            coordinator.onNavigateFunction?(1)
+            coordinator.navigateFunction(1)
         case 125:  // down arrow
             coordinator.moveDown()
             return
@@ -196,6 +209,7 @@ class CFGContainerView: NSView {
             coordinator.moveUp()
             return
         case 36:  // Return
+            coordinator.openSelectedCallee()
             coordinator.showRegisterPopover()
             return
         case 53:  // Escape
@@ -205,11 +219,9 @@ class CFGContainerView: NSView {
             if let chars = event.charactersIgnoringModifiers {
                 switch chars {
                 case "h":
-                    coordinator.pendingNav = (direction: 1, axis: .both)
-                    coordinator.onNavigateFunction?(-1)
+                    coordinator.navigateFunction(-1)
                 case "l":
-                    coordinator.pendingNav = (direction: 1, axis: .both)
-                    coordinator.onNavigateFunction?(1)
+                    coordinator.navigateFunction(1)
                 case "j":
                     coordinator.moveDown()
                     return
@@ -396,6 +408,7 @@ extension ITraceCFGView {
 
     class Coordinator: NSObject, MTKViewDelegate {
         var graph: CFGGraph = .empty
+        var readerOpening = 0
         var selectedKey: CFGGraph.NodeKey?
         var selectedInstructionLine: Int = 0  // line index within selected node's disasm
         var disasmProvider: ((UInt64, Int) async -> StyledText)?
@@ -404,9 +417,10 @@ extension ITraceCFGView {
         var sessionID: UUID?
         var onNavigate: ((SidebarItemID) -> Void)?
         var functionEntries: Set<UInt64> = []
+        var callees: [CFGGraph.NodeKey: CFGCallee] = [:]
         private var disasmAddresses: [UInt64: [UInt64]] = [:]
-        var blockBytes: [UInt64: Data] = [:]
-        var nodeRegisterInfo: [CFGGraph.NodeKey: NodeRegisterInfo] = [:]
+        var blockBytes: (UInt64) -> Data? = { _ in nil }
+        var registerInfo: (CFGGraph.NodeKey) -> NodeRegisterInfo? = { _ in nil }
         var registerNames: [String] = []
         var currentSection: Int = 0
         var themeAppearance: Appearance = .dark {
@@ -418,11 +432,9 @@ extension ITraceCFGView {
             }
         }
         private var isDarkMode: Bool { themeAppearance == .dark }
-        var onNavigateFunction: ((Int) -> Void)?
-        var onJumpToFunction: ((Int) -> Void)?
+        var onNavigateFunction: ((Int) -> Bool)?
+        var onOpenCallee: ((Int) -> Void)?
         var pendingNav: (direction: Int, axis: PanAxis)?
-        enum FitAlignment { case leading, trailing }
-        var pendingFitAlignment: FitAlignment?
         var needsInitialFit = true
         weak var container: CFGContainerView?
 
@@ -450,6 +462,7 @@ extension ITraceCFGView {
         }
 
         private let nodeWidth: CGFloat = 360
+        private static let smallestReadableZoom: CGFloat = 0.6
         private let nodeBaseHeight: CGFloat = 18
         private let disasmFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
 
@@ -495,12 +508,18 @@ extension ITraceCFGView {
             return h
         }
 
+        func forgetDisassembly() {
+            fetchTask?.cancel()
+            disasmRaw.removeAll()
+            disasmAddresses.removeAll()
+        }
+
         func fetchDisasmForVisibleNodes() {
             var toFetch: [(UInt64, Int)] = []
-            for (_, node) in graph.nodes {
+            for (key, node) in graph.nodes where callees[key] == nil {
                 let addr = node.address
                 guard disasmRaw[addr] == nil else { continue }
-                let size = blockBytes[addr]?.count ?? node.size
+                let size = blockBytes(addr)?.count ?? node.size
                 toFetch.append((addr, size))
             }
 
@@ -513,6 +532,7 @@ extension ITraceCFGView {
                     guard !Task.isCancelled else { return }
                     guard self.disasmRaw[addr] == nil else { continue }
                     let result = await provider(addr, size)
+                    guard !Task.isCancelled else { return }
                     self.disasmRaw[addr] = result
                     self.disasmRendered[addr] = result.nsAttributed(font: self.disasmFont)
                     self.nodeHeightCache.removeValue(forKey: addr)
@@ -595,16 +615,9 @@ extension ITraceCFGView {
                 else { continue }
 
                 let intensity = Float(edge.count) / Float(maxCount)
-                let color: SIMD4<Float>
-                if edge.isCrossSection {
-                    color = isDarkMode
-                        ? SIMD4(1.0, 0.7, 0.3, 0.6)
-                        : SIMD4(0.8, 0.5, 0.1, 0.6)
-                } else {
-                    color = isDarkMode
-                        ? SIMD4(0.4, 0.6 + 0.4 * intensity, 1.0, 0.3 + 0.5 * intensity)
-                        : SIMD4(0.2, 0.3 + 0.3 * intensity, 0.8, 0.4 + 0.4 * intensity)
-                }
+                let color: SIMD4<Float> = isDarkMode
+                    ? SIMD4(0.4, 0.6 + 0.4 * intensity, 1.0, 0.3 + 0.5 * intensity)
+                    : SIMD4(0.2, 0.3 + 0.3 * intensity, 0.8, 0.4 + 0.4 * intensity)
 
                 let fromH = nodeHeight(for: fromNode)
                 let toH = nodeHeight(for: toNode)
@@ -647,6 +660,7 @@ extension ITraceCFGView {
 
             for (_, node) in graph.nodes {
                 let isSelected = node.key == selectedKey
+                let callee = callees[node.key]
                 let h = nodeHeight(for: node)
 
                 let topLeft = worldToScreen(CGPoint(x: node.position.x - nodeWidth / 2, y: node.position.y - h / 2))
@@ -660,10 +674,13 @@ extension ITraceCFGView {
                 guard nodeScreenRect.intersects(viewBounds) else { continue }
 
                 let baseColor: SIMD4<Float>
-                if isDarkMode {
-                    baseColor = isSelected ? SIMD4(0.2, 0.45, 0.7, 0.9) : SIMD4(0.15, 0.18, 0.25, 0.85)
-                } else {
-                    baseColor = isSelected ? SIMD4(0.7, 0.85, 1.0, 0.95) : SIMD4(1.0, 1.0, 1.0, 0.95)
+                switch (isDarkMode, isSelected, callee == nil) {
+                case (true, true, _): baseColor = SIMD4(0.2, 0.45, 0.7, 0.9)
+                case (true, false, true): baseColor = SIMD4(0.15, 0.18, 0.25, 0.85)
+                case (true, false, false): baseColor = SIMD4(0.27, 0.18, 0.33, 0.9)
+                case (false, true, _): baseColor = SIMD4(0.7, 0.85, 1.0, 0.95)
+                case (false, false, true): baseColor = SIMD4(1.0, 1.0, 1.0, 0.95)
+                case (false, false, false): baseColor = SIMD4(0.93, 0.88, 0.98, 0.95)
                 }
 
                 let tl = toNDC(topLeft)
@@ -705,7 +722,7 @@ extension ITraceCFGView {
                 textLabels.append(CFGTextOverlayView.NodeLabel(
                     worldRect: worldRect,
                     name: node.name,
-                    cachedDisasm: disasmRendered[node.address],
+                    cachedDisasm: callee.map(calleeSummary) ?? disasmRendered[node.address],
                     isSelected: isSelected,
                     selectedLine: isSelected ? selectedInstructionLine : nil
                 ))
@@ -784,8 +801,8 @@ extension ITraceCFGView {
             let hit = nodeAndLine(at: gesture.location(in: view), in: view)
             select(hit?.node.key, line: hit?.line ?? 0)
 
-            if let node = hit?.node, node.section != currentSection {
-                onJumpToFunction?(node.section)
+            if NSApp.currentEvent?.clickCount == 2 {
+                openSelectedCallee()
             }
 
             container?.metalView.needsDisplay = true
@@ -822,6 +839,18 @@ extension ITraceCFGView {
                 line = max(0, min(instructionCount(for: node) - 1, Int(relY / lineH)))
             }
             return (node, line)
+        }
+
+        func openSelectedCallee() {
+            guard let key = selectedKey, let callee = callees[key] else { return }
+            onOpenCallee?(callee.firstCall)
+        }
+
+        private func calleeSummary(_ callee: CFGCallee) -> NSAttributedString {
+            let calls = callee.invocationCount == 1 ? "1 call" : "\(callee.invocationCount.formatted()) calls"
+            return NSAttributedString(
+                string: "\(calls), \(callee.entryCount.formatted()) blocks",
+                attributes: [.font: disasmFont, .foregroundColor: NSColor.secondaryLabelColor])
         }
 
         // MARK: - Context Menu
@@ -909,7 +938,7 @@ extension ITraceCFGView {
 
         func showRegisterPopover() {
             guard let key = selectedKey, let node = graph.nodes[key],
-                let _ = nodeRegisterInfo[key]
+                let _ = registerInfo(key)
             else { return }
 
             dismissRegisterPopover()
@@ -991,7 +1020,7 @@ extension ITraceCFGView {
 
         private func buildRegisterContent() -> NSMutableAttributedString {
             let key = selectedKey!
-            let info = nodeRegisterInfo[key]!
+            let info = registerInfo(key)!
 
             let instrOffset = selectedInstructionLine * 4
             var values = info.stateBeforeBlock.values
@@ -1153,15 +1182,20 @@ extension ITraceCFGView {
         }
 
         func selectFirstNode() {
-            pendingNav = (direction: 1, axis: .both)
-            pendingFitAlignment = .leading
-            onJumpToFunction?(0)
+            selectEdgeNode(direction: 1)
         }
 
         func selectLastNode() {
-            pendingNav = (direction: -1, axis: .both)
-            pendingFitAlignment = .trailing
-            onJumpToFunction?(-1)
+            selectEdgeNode(direction: -1)
+        }
+
+        private func selectEdgeNode(direction: Int) {
+            let sorted = currentSectionNodes().sorted { $0.position.y < $1.position.y }
+            guard let node = direction > 0 ? sorted.first : sorted.last else { return }
+            select(node.key, line: direction > 0 ? 0 : max(0, instructionCount(for: node) - 1))
+            panToNode(node, axis: .both)
+            container?.metalView.needsDisplay = true
+            container?.textOverlay.needsDisplay = true
         }
 
         func jumpToNextBlock() {
@@ -1209,6 +1243,12 @@ extension ITraceCFGView {
             }
         }
 
+        func navigateFunction(_ direction: Int, landingAt landing: Int = 1) {
+            if onNavigateFunction?(direction) == true {
+                pendingNav = (direction: landing, axis: .both)
+            }
+        }
+
         private func computeFitZoom() -> CGFloat {
             guard let viewSize = container?.bounds.size,
                 viewSize.width > 0, viewSize.height > 0
@@ -1223,24 +1263,16 @@ extension ITraceCFGView {
             return min(zoomX, zoomY, 1.0)
         }
 
-        func fitToView(alignment: FitAlignment = .leading) {
-            guard let viewSize = container?.bounds.size else { return }
-            camera.zoom = computeFitZoom()
+        func fitToView() {
+            guard let viewSize = container?.bounds.size, !viewSize.width.isZero, !viewSize.height.isZero else { return }
+            camera.zoom = max(computeFitZoom(), Self.smallestReadableZoom)
 
             let section = sectionBounds(currentSection)
             let margin: CGFloat = 20
             let hw = viewSize.width / 2
             let hh = viewSize.height / 2
 
-            let x: CGFloat
-            switch alignment {
-            case .leading:
-                x = margin - section.minX * camera.zoom - hw
-            case .trailing:
-                x = (viewSize.width - margin) - section.maxX * camera.zoom - hw
-            }
-
-            camera.offset = CGPoint(x: x, y: margin - section.minY * camera.zoom - hh)
+            camera.offset = CGPoint(x: margin - section.minX * camera.zoom - hw, y: margin - section.minY * camera.zoom - hh)
 
             container?.metalView.needsDisplay = true
             container?.textOverlay.needsDisplay = true
@@ -1356,8 +1388,7 @@ extension ITraceCFGView {
             if let currentIdx {
                 let candidate = currentIdx + direction
                 if candidate < 0 || candidate >= sorted.count {
-                    pendingNav = (direction: direction, axis: .both)
-                    onNavigateFunction?(direction)
+                    navigateFunction(direction, landingAt: direction)
                     return
                 }
                 nextIdx = candidate
@@ -1388,17 +1419,18 @@ private final class MenuActionBox {
 struct ITraceCFGView: View {
     let graph: CFGGraph
     let currentSection: Int
-    let blockBytes: [UInt64: Data]
-    let nodeRegisterInfo: [CFGGraph.NodeKey: NodeRegisterInfo]
+    let blockBytes: (UInt64) -> Data?
+    let registerInfo: (CFGGraph.NodeKey) -> NodeRegisterInfo?
     let registerNames: [String]
     let disasmProvider: ((UInt64, Int) async -> StyledText)?
     let instructionAddressesProvider: ((UInt64, Int) async -> [UInt64])?
     let engine: Engine
     let sessionID: UUID
     let functionEntries: Set<UInt64>
+    let callees: [CFGGraph.NodeKey: CFGCallee]
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
-    var onNavigateFunction: ((Int) -> Void)?
-    var onJumpToFunction: ((Int) -> Void)?
+    var onNavigateFunction: ((Int) -> Bool)?
+    var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?
 
     var body: some View {

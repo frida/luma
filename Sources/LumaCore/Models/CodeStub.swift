@@ -5,6 +5,8 @@ enum CodeStub: Sendable {
     case pointer(slot: UInt64)
     case selector(name: UInt64)
 
+    static let longestSize = 16
+
     init?(address: UInt64, code: Data) {
         let instructions = stride(from: 0, to: code.count - 3, by: 4).map { offset in
             code[code.startIndex + offset..<code.startIndex + offset + 4].enumerated()

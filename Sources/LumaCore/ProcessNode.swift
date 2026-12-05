@@ -130,7 +130,7 @@ public final class ProcessNode: Identifiable {
         case unavailable
     }
 
-    public var onResolveBlockNames: (@MainActor ([UInt64]) async -> [String])?
+    public var onResolveBlockSymbols: (@MainActor ([UInt64]) async -> [SymbolDisplay])?
 
     struct PendingTrace {
         let id: UUID
@@ -2170,15 +2170,15 @@ public final class ProcessNode: Identifiable {
     }
 
     private func annotatingBlocksWithSymbols(_ metadataJSON: Data) async -> Data {
-        guard let onResolveBlockNames,
+        guard let onResolveBlockSymbols,
             let blocks = await Task.detached(operation: { Self.decodeBlocks(of: metadataJSON) }).value,
             !blocks.addresses.isEmpty
         else { return metadataJSON }
 
         let stubs = await resolve(blocks.stubs)
-        let names = await onResolveBlockNames(blocks.addresses + stubs.compactMap(\.forwardingTarget))
+        let symbols = await onResolveBlockSymbols(blocks.addresses + stubs.compactMap(\.forwardingTarget))
 
-        let named = await Task.detached { Self.encode(blocks.metadata, naming: names, stubs: stubs) }.value
+        let named = await Task.detached { Self.encode(blocks.metadata, naming: symbols, stubs: stubs) }.value
         return named ?? metadataJSON
     }
 
@@ -2216,12 +2216,13 @@ public final class ProcessNode: Identifiable {
         return resolved
     }
 
-    private nonisolated static func encode(_ metadata: ITraceMetadata, naming names: [String], stubs: [ResolvedStub]) -> Data? {
+    private nonisolated static func encode(_ metadata: ITraceMetadata, naming symbols: [SymbolDisplay], stubs: [ResolvedStub]) -> Data? {
         var named = metadata
-        for (i, name) in names.prefix(named.blocks.count).enumerated() {
-            named.blocks[i].name = name
+        for (i, symbol) in symbols.prefix(named.blocks.count).enumerated() {
+            named.blocks[i].name = symbol.primary
+            named.blocks[i].startsFunction = symbol.startsFunction
         }
-        var targetNames = names.dropFirst(named.blocks.count).makeIterator()
+        var targetNames = symbols.dropFirst(named.blocks.count).lazy.map(\.primary).makeIterator()
         for stub in stubs {
             switch stub.meaning {
             case .forwarding:

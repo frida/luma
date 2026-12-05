@@ -46,20 +46,17 @@ public struct CFGGraph {
         public let from: NodeKey
         public let to: NodeKey
         public let count: Int
-        public let isCrossSection: Bool
 
-        public init(from: NodeKey, to: NodeKey, count: Int, isCrossSection: Bool) {
+        public init(from: NodeKey, to: NodeKey, count: Int) {
             self.from = from
             self.to = to
             self.count = count
-            self.isCrossSection = isCrossSection
         }
     }
 
     public var nodes: [NodeKey: Node]
     public var edges: [Edge]
     public var entryKey: NodeKey
-    public var sectionCount: Int = 1
 
     public init(nodes: [NodeKey: Node], edges: [Edge], entryKey: NodeKey) {
         self.nodes = nodes
@@ -69,89 +66,6 @@ public struct CFGGraph {
 
     public static var empty: CFGGraph {
         CFGGraph(nodes: [:], edges: [], entryKey: nodeKey(address: 0, section: 0))
-    }
-
-    public static func build<S: Collection>(from entries: S, section: Int = 0) -> CFGGraph where S.Element == TraceEntry {
-        var nodeCounts: [NodeKey: Int] = [:]
-        var nodeInfo: [NodeKey: (address: UInt64, name: String, size: Int)] = [:]
-
-        for entry in entries {
-            let key = nodeKey(address: entry.blockAddress, section: section)
-            nodeCounts[key, default: 0] += 1
-            if nodeInfo[key] == nil {
-                nodeInfo[key] = (address: entry.blockAddress, name: entry.blockName, size: entry.blockSize)
-            }
-        }
-
-        var nodes: [NodeKey: Node] = [:]
-        for (key, count) in nodeCounts {
-            let info = nodeInfo[key]!
-            nodes[key] = Node(
-                key: key,
-                address: info.address,
-                name: info.name,
-                size: info.size,
-                visitCount: count,
-                section: section
-            )
-        }
-
-        let entriesArray = Array(entries)
-        var edgeCounts: [NodeKey: [NodeKey: Int]] = [:]
-        for (a, b) in zip(entriesArray, entriesArray.dropFirst()) {
-            let fromKey = nodeKey(address: a.blockAddress, section: section)
-            let toKey = nodeKey(address: b.blockAddress, section: section)
-            edgeCounts[fromKey, default: [:]][toKey, default: 0] += 1
-        }
-
-        var edges: [Edge] = []
-        for (from, targets) in edgeCounts {
-            for (to, count) in targets {
-                edges.append(Edge(from: from, to: to, count: count, isCrossSection: false))
-            }
-        }
-
-        let entryKey = nodeKey(address: entriesArray.first?.blockAddress ?? 0, section: section)
-
-        var graph = CFGGraph(nodes: nodes, edges: edges, entryKey: entryKey)
-        graph.layout()
-        return graph
-    }
-
-    public static func buildAllFunctions(
-        sections: [(entries: ArraySlice<TraceEntry>, section: Int)],
-        currentSection: Int
-    ) -> CFGGraph {
-        let currentEntries = sections.first { $0.section == currentSection }?.entries
-        let entryKey = nodeKey(address: currentEntries?.first?.blockAddress ?? 0, section: currentSection)
-        var combined = CFGGraph(nodes: [:], edges: [], entryKey: entryKey)
-
-        for (entries, section) in sections where !entries.isEmpty {
-            let sub = build(from: entries, section: section)
-            for (key, node) in sub.nodes {
-                combined.nodes[key] = node
-            }
-            combined.edges.append(contentsOf: sub.edges)
-        }
-
-        combined.sectionCount = sections.count
-
-        for i in 0..<(sections.count - 1) {
-            let (prevEntries, prevSection) = sections[i]
-            let (nextEntries, nextSection) = sections[i + 1]
-            guard let lastPrev = prevEntries.last, let firstNext = nextEntries.first else { continue }
-
-            combined.edges.append(Edge(
-                from: nodeKey(address: lastPrev.blockAddress, section: prevSection),
-                to: nodeKey(address: firstNext.blockAddress, section: nextSection),
-                count: 1,
-                isCrossSection: true
-            ))
-        }
-
-        combined.assignPositions()
-
-        return combined
     }
 
     // MARK: - Layout
@@ -165,7 +79,7 @@ public struct CFGGraph {
 
     private mutating func assignLayers() {
         var adjacency: [NodeKey: [NodeKey]] = [:]
-        for edge in edges where !edge.isCrossSection {
+        for edge in edges {
             adjacency[edge.from, default: []].append(edge.to)
         }
 

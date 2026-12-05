@@ -3,21 +3,26 @@ import LumaCore
 import SwiftUI
 
 struct ITraceDiffView: View {
-    let left: DecodedITrace
-    let right: DecodedITrace
-    let leftName: String
-    let rightName: String
+    let left: DiffSubject
+    let right: DiffSubject
 
-    @State private var diffResult: [DiffEntry] = []
-    @State private var firstDivergenceIndex: Int?
+    @State private var extent: Extent = .inclusive
+    @State private var comparison: Comparison?
 
-    enum Side {
+    @Environment(\.dismiss) private var dismiss
+
+    nonisolated enum Extent: Hashable {
+        case inclusive
+        case own
+    }
+
+    nonisolated enum Side {
         case both
         case leftOnly
         case rightOnly
     }
 
-    struct DiffEntry: Identifiable {
+    nonisolated struct DiffEntry: Identifiable {
         let id = UUID()
         let side: Side
         let leftEntry: TraceEntry?
@@ -25,7 +30,7 @@ struct ITraceDiffView: View {
         let registerDiffs: [RegisterDiff]
     }
 
-    struct RegisterDiff {
+    nonisolated struct RegisterDiff {
         let registerName: String
         let leftValue: UInt64?
         let rightValue: UInt64?
@@ -36,143 +41,200 @@ struct ITraceDiffView: View {
             header
             Divider()
 
-            if diffResult.isEmpty {
-                Text("Traces are identical.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { scrollProxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(diffResult.enumerated()), id: \.element.id) { index, entry in
-                                DiffRow(entry: entry)
-                                    .id(index)
+            if let comparison {
+                if comparison.firstDivergenceIndex == nil {
+                    Text("The calls are identical.")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { scrollProxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(comparison.entries.enumerated()), id: \.element.id) { index, entry in
+                                    DiffRow(entry: entry)
+                                        .id(index)
+                                }
                             }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
-                    }
-                    .onAppear {
-                        if let idx = firstDivergenceIndex {
-                            scrollProxy.scrollTo(idx, anchor: .center)
+                        .onAppear {
+                            if let idx = comparison.firstDivergenceIndex {
+                                scrollProxy.scrollTo(idx, anchor: .center)
+                            }
                         }
                     }
                 }
+            } else {
+                ProgressView("Comparing…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear { computeDiff() }
+        .task(id: extent) {
+            comparison = nil
+            comparison = await Comparison.compute(left, right, extent: extent)
+        }
     }
 
     private var header: some View {
-        HStack {
-            Text("Diff: \(leftName) vs \(rightName)")
-                .font(.headline)
-            Spacer()
-            if let idx = firstDivergenceIndex {
-                Text("First divergence at entry \(idx)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Diff: \(left.title) vs \(right.title)")
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(left.traceName) vs \(right.traceName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 12) {
+                Picker("Blocks", selection: $extent) {
+                    Text("Including callees").tag(Extent.inclusive)
+                    Text("Own only").tag(Extent.own)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                if case .leadingBlocks(let count) = comparison?.scope {
+                    Label("Comparing only the first \(count.formatted()) blocks of each call", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                if let idx = comparison?.firstDivergenceIndex {
+                    Text("First divergence at entry \(idx)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 
-    private func computeDiff() {
-        let leftAddrs = left.entries.map(\.blockAddress)
-        let rightAddrs = right.entries.map(\.blockAddress)
+    nonisolated struct Comparison {
+        let scope: Scope
+        let entries: [DiffEntry]
+        let firstDivergenceIndex: Int?
 
-        let lcs = longestCommonSubsequence(leftAddrs, rightAddrs)
-
-        var result: [DiffEntry] = []
-        var li = 0, ri = 0, ci = 0
-        var foundDivergence: Int?
-
-        while li < left.entries.count || ri < right.entries.count {
-            if ci < lcs.count,
-                li < left.entries.count,
-                ri < right.entries.count,
-                left.entries[li].blockAddress == lcs[ci],
-                right.entries[ri].blockAddress == lcs[ci]
-            {
-                let regDiffs = compareRegisters(
-                    left.entries[li], right.entries[ri])
-                let entry = DiffEntry(
-                    side: .both,
-                    leftEntry: left.entries[li],
-                    rightEntry: right.entries[ri],
-                    registerDiffs: regDiffs
-                )
-                if !regDiffs.isEmpty && foundDivergence == nil {
-                    foundDivergence = result.count
-                }
-                result.append(entry)
-                li += 1
-                ri += 1
-                ci += 1
-            } else if li < left.entries.count
-                && (ci >= lcs.count || left.entries[li].blockAddress != lcs[ci])
-            {
-                if foundDivergence == nil {
-                    foundDivergence = result.count
-                }
-                result.append(DiffEntry(
-                    side: .leftOnly,
-                    leftEntry: left.entries[li],
-                    rightEntry: nil,
-                    registerDiffs: []
-                ))
-                li += 1
-            } else if ri < right.entries.count
-                && (ci >= lcs.count || right.entries[ri].blockAddress != lcs[ci])
-            {
-                if foundDivergence == nil {
-                    foundDivergence = result.count
-                }
-                result.append(DiffEntry(
-                    side: .rightOnly,
-                    leftEntry: nil,
-                    rightEntry: right.entries[ri],
-                    registerDiffs: []
-                ))
-                ri += 1
-            } else {
-                break
-            }
+        enum Scope {
+            case wholeCalls
+            case leadingBlocks(Int)
         }
 
-        diffResult = result
-        firstDivergenceIndex = foundDivergence
+        private static let blockLimit = 10_000
+
+        @concurrent
+        static func compute(_ left: DiffSubject, _ right: DiffSubject, extent: Extent) async -> Comparison {
+            let leftSelection = left.entries(extent: extent, limit: blockLimit)
+            let rightSelection = right.entries(extent: extent, limit: blockLimit)
+            let leftEntries = leftSelection.entries
+            let rightEntries = rightSelection.entries
+            let alignment = TraceAlignment(leftEntries.map(\.blockAddress), rightEntries.map(\.blockAddress))
+
+            var entries: [DiffEntry] = []
+            var firstDivergenceIndex: Int?
+            for step in alignment.steps {
+                let entry: DiffEntry
+                switch step {
+                case .both(let l, let r):
+                    entry = DiffEntry(
+                        side: .both,
+                        leftEntry: leftEntries[l],
+                        rightEntry: rightEntries[r],
+                        registerDiffs: compareRegisters(leftEntries[l], rightEntries[r])
+                    )
+                case .leftOnly(let l):
+                    entry = DiffEntry(side: .leftOnly, leftEntry: leftEntries[l], rightEntry: nil, registerDiffs: [])
+                case .rightOnly(let r):
+                    entry = DiffEntry(side: .rightOnly, leftEntry: nil, rightEntry: rightEntries[r], registerDiffs: [])
+                }
+                if firstDivergenceIndex == nil, entry.side != .both || !entry.registerDiffs.isEmpty {
+                    firstDivergenceIndex = entries.count
+                }
+                entries.append(entry)
+            }
+            let scope: Scope = (leftSelection.completeness, rightSelection.completeness) == (.whole, .whole)
+                ? .wholeCalls
+                : .leadingBlocks(blockLimit)
+            return Comparison(scope: scope, entries: entries, firstDivergenceIndex: firstDivergenceIndex)
+        }
+
+        private static func compareRegisters(_ a: TraceEntry, _ b: TraceEntry) -> [RegisterDiff] {
+            var diffs: [RegisterDiff] = []
+
+            var aByIndex: [Int: RegisterWrite] = [:]
+            for w in a.registerWrites { aByIndex[w.registerIndex] = w }
+            var bByIndex: [Int: RegisterWrite] = [:]
+            for w in b.registerWrites { bByIndex[w.registerIndex] = w }
+
+            let allIndices = Set(aByIndex.keys).union(bByIndex.keys).sorted()
+
+            for idx in allIndices {
+                let aVal = aByIndex[idx]?.value
+                let bVal = bByIndex[idx]?.value
+
+                if aVal != bVal {
+                    let name = aByIndex[idx]?.registerName
+                        ?? bByIndex[idx]?.registerName ?? "r\(idx)"
+                    diffs.append(RegisterDiff(
+                        registerName: name,
+                        leftValue: aVal,
+                        rightValue: bVal
+                    ))
+                }
+            }
+
+            return diffs
+        }
+    }
+}
+
+nonisolated struct DiffSubject {
+    let reader: ITraceReader
+    let callIndex: Int
+    let traceName: String
+
+    var title: String {
+        let call = reader.functionCalls[callIndex]
+        return "\(call.shortName) at block \(call.startIndex.formatted())"
     }
 
-    private func compareRegisters(
-        _ a: TraceEntry, _ b: TraceEntry
-    ) -> [RegisterDiff] {
-        var diffs: [RegisterDiff] = []
-
-        var aByIndex: [Int: RegisterWrite] = [:]
-        for w in a.registerWrites { aByIndex[w.registerIndex] = w }
-        var bByIndex: [Int: RegisterWrite] = [:]
-        for w in b.registerWrites { bByIndex[w.registerIndex] = w }
-
-        let allIndices = Set(aByIndex.keys).union(bByIndex.keys).sorted()
-
-        for idx in allIndices {
-            let aVal = aByIndex[idx]?.value
-            let bVal = bByIndex[idx]?.value
-
-            if aVal != bVal {
-                let name = aByIndex[idx]?.registerName
-                    ?? bByIndex[idx]?.registerName ?? "r\(idx)"
-                diffs.append(RegisterDiff(
-                    registerName: name,
-                    leftValue: aVal,
-                    rightValue: bVal
-                ))
+    func entries(extent: ITraceDiffView.Extent, limit: Int) -> EntrySelection {
+        switch extent {
+        case .inclusive:
+            let call = reader.functionCalls[callIndex]
+            let end = min(call.endIndex, call.startIndex + limit)
+            return EntrySelection(entries: reader.entries(in: call.startIndex..<end), completeness: end == call.endIndex ? .whole : .leading)
+        case .own:
+            var entries: [TraceEntry] = []
+            let coverage = reader.walkInvocation(ofCallAt: callIndex, ownEntryLimit: limit) { step in
+                if case .block(_, let entry) = step {
+                    entries.append(entry)
+                }
+            }
+            switch coverage {
+            case .complete: return EntrySelection(entries: entries, completeness: .whole)
+            case .truncated: return EntrySelection(entries: entries, completeness: .leading)
             }
         }
+    }
 
-        return diffs
+    struct EntrySelection {
+        let entries: [TraceEntry]
+        let completeness: Completeness
+    }
+
+    enum Completeness {
+        case whole
+        case leading
     }
 }
 
@@ -267,37 +329,99 @@ private struct DiffRow: View {
     }
 }
 
-private func longestCommonSubsequence(
-    _ a: [UInt64], _ b: [UInt64]
-) -> [UInt64] {
-    let m = a.count, n = b.count
-    guard m > 0, n > 0 else { return [] }
+nonisolated private struct TraceAlignment {
+    enum Step {
+        case both(Int, Int)
+        case leftOnly(Int)
+        case rightOnly(Int)
+    }
 
-    var dp = Array(repeating: Array(repeating: 0, count: n + 1), count: m + 1)
+    let steps: [Step]
 
-    for i in 1...m {
-        for j in 1...n {
-            if a[i - 1] == b[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1
-            } else {
-                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    init(_ left: [UInt64], _ right: [UInt64]) {
+        let sharedPrefix = zip(left, right).prefix { $0 == $1 }.count
+        let sharedSuffix = zip(left[sharedPrefix...].reversed(), right[sharedPrefix...].reversed()).prefix { $0 == $1 }.count
+        let leftMiddle = sharedPrefix..<(left.count - sharedSuffix)
+        let rightMiddle = sharedPrefix..<(right.count - sharedSuffix)
+
+        var steps = (0..<sharedPrefix).map { Step.both($0, $0) }
+        steps += Self.longestCommonSubsequence(left, leftMiddle, right, rightMiddle)
+        steps += (0..<sharedSuffix).map { Step.both(leftMiddle.upperBound + $0, rightMiddle.upperBound + $0) }
+        self.steps = steps
+    }
+
+    private static func longestCommonSubsequence(
+        _ left: [UInt64], _ leftRange: Range<Int>, _ right: [UInt64], _ rightRange: Range<Int>
+    ) -> [Step] {
+        let m = leftRange.count
+        let n = rightRange.count
+        var moves = MoveTable(rows: m, columns: n)
+        var below = [Int32](repeating: 0, count: n + 1)
+        var current = [Int32](repeating: 0, count: n + 1)
+        for i in stride(from: m - 1, through: 0, by: -1) {
+            let a = left[leftRange.lowerBound + i]
+            current[n] = 0
+            for j in stride(from: n - 1, through: 0, by: -1) {
+                if a == right[rightRange.lowerBound + j] {
+                    current[j] = below[j + 1] + 1
+                    moves[i, j] = .both
+                } else if below[j] >= current[j + 1] {
+                    current[j] = below[j]
+                    moves[i, j] = .leftOnly
+                } else {
+                    current[j] = current[j + 1]
+                    moves[i, j] = .rightOnly
+                }
+            }
+            swap(&below, &current)
+        }
+
+        var steps: [Step] = []
+        var i = 0
+        var j = 0
+        while i < m || j < n {
+            let move: MoveTable.Move = i == m ? .rightOnly : j == n ? .leftOnly : moves[i, j]
+            switch move {
+            case .both:
+                steps.append(.both(leftRange.lowerBound + i, rightRange.lowerBound + j))
+                i += 1
+                j += 1
+            case .leftOnly:
+                steps.append(.leftOnly(leftRange.lowerBound + i))
+                i += 1
+            case .rightOnly:
+                steps.append(.rightOnly(rightRange.lowerBound + j))
+                j += 1
             }
         }
+        return steps
+    }
+}
+
+nonisolated private struct MoveTable {
+    enum Move: UInt8 {
+        case both
+        case leftOnly
+        case rightOnly
     }
 
-    var result: [UInt64] = []
-    var i = m, j = n
-    while i > 0, j > 0 {
-        if a[i - 1] == b[j - 1] {
-            result.append(a[i - 1])
-            i -= 1
-            j -= 1
-        } else if dp[i - 1][j] > dp[i][j - 1] {
-            i -= 1
-        } else {
-            j -= 1
+    private let columns: Int
+    private var packed: [UInt8]
+
+    init(rows: Int, columns: Int) {
+        self.columns = columns
+        packed = [UInt8](repeating: 0, count: (rows * columns + 3) / 4)
+    }
+
+    subscript(row: Int, column: Int) -> Move {
+        get {
+            let cell = row * columns + column
+            return Move(rawValue: (packed[cell >> 2] >> UInt8((cell & 3) * 2)) & 3)!
+        }
+        set {
+            let cell = row * columns + column
+            let shift = UInt8((cell & 3) * 2)
+            packed[cell >> 2] = packed[cell >> 2] & ~(3 << shift) | (newValue.rawValue << shift)
         }
     }
-
-    return result.reversed()
 }

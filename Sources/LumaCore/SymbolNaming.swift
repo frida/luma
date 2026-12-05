@@ -39,22 +39,30 @@ struct SymbolNaming: Sendable {
 
     private func display(of address: UInt64, live: SymbolicateResult?, layout: ModuleLayout, index: ModuleSymbolIndex) -> SymbolDisplay {
         let module = layout.module(containing: address)
+        let startsFunction = module.map { startsFunction(at: address, in: $0, index: index) } ?? false
         if let overlay = overlay(of: address, module: module, index: index) {
             return SymbolDisplay(
                 primary: overlay.title + offsetSuffix(overlay.offset),
                 source: live?.source,
                 raw: live,
-                overlay: overlay
+                overlay: overlay,
+                startsFunction: startsFunction
             )
         }
         if let live {
-            return SymbolDisplay(primary: live.qualifiedName, source: live.source, raw: live)
+            return SymbolDisplay(primary: live.qualifiedName, source: live.source, raw: live, startsFunction: startsFunction)
         }
-        if let module, let derived = derivedDisplay(of: address, module: module, index: index) {
-            return derived
+        if let module, let derived = derivedName(of: address, module: module, index: index) {
+            return SymbolDisplay(primary: derived, startsFunction: startsFunction)
         }
         let anchor: AddressAnchor = module.map { .moduleOffset(name: $0.name, offset: address &- $0.base) } ?? .absolute(address)
         return SymbolDisplay(primary: anchor.displayString)
+    }
+
+    private func startsFunction(at address: UInt64, in module: ProcessModule, index: ModuleSymbolIndex) -> Bool {
+        let offset = address &- module.base
+        return index.enclosingSymbol(modulePath: module.path, offset: offset)?.offset == offset
+            || index.enclosingFunction(modulePath: module.path, offset: offset)?.functionOffset == offset
     }
 
     private func overlay(of address: UInt64, module: ProcessModule?, index: ModuleSymbolIndex) -> SymbolDisplay.Overlay? {
@@ -69,14 +77,14 @@ struct SymbolNaming: Sendable {
         return SymbolDisplay.Overlay(title: title, offset: address &- entryAddress)
     }
 
-    private func derivedDisplay(of address: UInt64, module: ProcessModule, index: ModuleSymbolIndex) -> SymbolDisplay? {
+    private func derivedName(of address: UInt64, module: ProcessModule, index: ModuleSymbolIndex) -> String? {
         let offset = address &- module.base
         if let symbol = index.enclosingSymbol(modulePath: module.path, offset: offset) {
-            return SymbolDisplay(primary: "\(module.name)!\(symbol.name)\(offsetSuffix(offset &- symbol.offset))")
+            return "\(module.name)!\(symbol.name)\(offsetSuffix(offset &- symbol.offset))"
         }
         if let function = index.enclosingFunction(modulePath: module.path, offset: offset) {
             let name = function.name ?? "sub_\(String(function.functionOffset, radix: 16))"
-            return SymbolDisplay(primary: "\(module.name)!\(name)\(offsetSuffix(offset &- function.functionOffset))")
+            return "\(module.name)!\(name)\(offsetSuffix(offset &- function.functionOffset))"
         }
         return nil
     }

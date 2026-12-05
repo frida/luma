@@ -8,25 +8,37 @@ struct ITraceDetailView: View {
     let engine: Engine
     @Binding var selection: SidebarItemID?
 
-    @State private var decoded: DecodedITrace?
+    @State private var reading: Reading = .opening
+    @State private var readRevision: LumaCore.ITrace.Revision?
+    @State private var following: Following = .idle
+    @State private var progress: Engine.TraceOpeningProgress?
     @State private var disassembler: TraceDisassembler?
-    @State private var disasmCache: [UInt64: AttributedString] = [:]
-    @State private var isLoading = true
-    @State private var errorText: String?
-    @State private var selectedEntryIndex: Int?
+    @State private var readerOpenings = 0
     @State private var selectedCallIndex: Int?
-    @State private var callChangeFromTimeline = false
-    @State private var showRegisters = true
-    @State private var cfgGraph: CFGGraph?
-    @State private var cfgNodeRegisterInfo: [CFGGraph.NodeKey: NodeRegisterInfo] = [:]
+    @State private var invocationGraph: InvocationGraph?
+    @State private var cfgTask: Task<Void, Never>?
     @State private var cfgSelectedNodeKey: CFGGraph.NodeKey?
-    @State private var cfgWindowRange: Range<Int> = 0..<0
-    @State private var showDiffPicker = false
-    @State private var diffTarget: LumaCore.ITrace?
-
-    @FocusState private var isFocused: Bool
+    @State private var showComparisonPicker = false
+    @State private var comparison: ComparisonTarget?
 
     @Environment(\.colorScheme) private var colorScheme
+
+    private enum Reading {
+        case empty
+        case opening
+        case failed(String)
+        case open(ITraceReader)
+    }
+
+    private enum Following {
+        case idle
+        case catchingUp
+    }
+
+    private enum ReaderChange {
+        case extended
+        case reopened
+    }
 
     private var node: LumaCore.ProcessNode? {
         engine.node(forSessionID: session.id)
@@ -36,152 +48,33 @@ struct ITraceDetailView: View {
         engine.tracesBySession[session.id]?.first(where: { $0.id == trace.id }) ?? trace
     }
 
-    @State private var lastDecodedRevision: LumaCore.ITrace.Revision?
-    @State private var redecodeTask: Task<Void, Never>?
-    @State private var loadProgress: (loaded: Int, total: Int)?
-    @State private var serverTotalSize: Int = 0
-
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
 
-            if isLoading {
-                ProgressView("Decoding trace…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if decoded == nil, liveTrace.dataSize == 0, liveTrace.isRunning {
-                VStack(spacing: 8) {
-                    Image(systemName: "record.circle")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.red)
-                    Text("Waiting for trace data…")
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorText {
-                Text(errorText)
+            switch reading {
+            case .empty:
+                emptyCFGState(isRecording: liveTrace.isRunning)
+            case .opening:
+                openingState
+            case .failed(let message):
+                Text(message)
                     .font(.system(.body, design: .monospaced))
                     .foregroundStyle(.red)
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else if let decoded {
-                VStack(spacing: 0) {
-                    if !decoded.functionCalls.isEmpty {
-                        ITraceTimeline(
-                            functionCalls: decoded.functionCalls,
-                            totalEntryCount: decoded.entries.count,
-                            selectedCallIndex: Binding(
-                                get: { selectedCallIndex },
-                                set: { newValue in
-                                    callChangeFromTimeline = true
-                                    selectedCallIndex = newValue
-                                }
-                            )
-                        )
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .onChange(of: selectedCallIndex) { _, newIdx in
-                            if callChangeFromTimeline {
-                                syncEntrySelectionFromCall(newIdx, decoded: decoded)
-                                callChangeFromTimeline = false
-                            }
-                            rebuildCFGIfNeeded(decoded: decoded)
-                        }
-                    }
-
-                    if let cfgGraph {
-                        ITraceCFGView(
-                            graph: cfgGraph,
-                            currentSection: selectedCallIndex ?? 0,
-                            blockBytes: decoded.blockBytes,
-                            nodeRegisterInfo: cfgNodeRegisterInfo,
-                            registerNames: decoded.registerNames,
-                            disasmProvider: disassembler.map { d in
-                                { [colorScheme] addr, size in
-                                    await d.disassemble(at: addr, size: size, appearance: colorScheme == .dark ? .dark : .light, withFlags: false)
-                                }
-                            },
-                            instructionAddressesProvider: disassembler.map { d in
-                                { addr, size in
-                                    await d.instructionAddresses(at: addr, size: size)
-                                }
-                            },
-                            engine: engine,
-                            sessionID: session.id,
-                            functionEntries: Set(decoded.functionCalls.map { decoded.entries[$0.startIndex].blockAddress }),
-                            selectedNodeKey: $cfgSelectedNodeKey,
-                            onNavigateFunction: { direction in
-                                let newIdx = (selectedCallIndex ?? 0) + direction
-                                guard newIdx >= 0, newIdx < decoded.functionCalls.count else { return }
-                                selectedCallIndex = newIdx
-                            },
-                            onJumpToFunction: { index in
-                                let target = index < 0 ? decoded.functionCalls.count - 1 : index
-                                guard target >= 0, target < decoded.functionCalls.count else { return }
-                                selectedCallIndex = target
-                            },
-                            onNavigate: { selection = $0 }
-                        )
-                    } else {
-                        emptyCFGState(isRecording: liveTrace.isRunning)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                emptyCFGState(isRecording: liveTrace.isRunning)
+            case .open(let reader):
+                traceContent(reader)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear { decodeTrace() }
-        .onChange(of: liveTrace.revision) { _, revision in
-            scheduleRedecodeIfNeeded(for: revision)
+        .onAppear { followTrace() }
+        .onChange(of: liveTrace.revision) { _, _ in
+            followTrace()
         }
-        .task(id: trace.id) {
-            for await invalidation in engine.traceCacheInvalidations
-                where invalidation.traceID == trace.id
-            {
-                serverTotalSize = invalidation.knownTotalSize
-                scheduleRedecodeIfNeeded(for: .init(dataSize: invalidation.knownTotalSize, isRunning: liveTrace.isRunning))
-            }
-        }
-        .onChange(of: colorScheme) { _, _ in
-            var seen = Set<UInt64>()
-            let shown = (decoded?.entries ?? []).filter { disasmCache[$0.blockAddress] != nil && seen.insert($0.blockAddress).inserted }
-            disasmCache.removeAll()
-            shown.forEach(fetchDisasmIfNeeded)
-        }
-    }
-
-    private func renderPrefix(snapshot: LumaCore.ITrace) async {
-        do {
-            let preview = try await engine.loadTraceDataPrefix(
-                traceID: snapshot.id,
-                sessionID: session.id,
-                length: Self.firstPaintBytes
-            )
-            let result = try ITraceDecoder.decode(
-                traceData: preview,
-                metadataJSON: snapshot.metadataJSON
-            )
-            disassembler = TraceDisassembler(
-                decoded: result,
-                processInfo: session.processInfo!,
-                liveNode: node
-            )
-            decoded = result
-            isLoading = false
-            rebuildCFG(decoded: result)
-        } catch {
-        }
-    }
-
-    private func scheduleRedecodeIfNeeded(for revision: LumaCore.ITrace.Revision) {
-        guard revision != lastDecodedRevision else { return }
-        redecodeTask?.cancel()
-        redecodeTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            if Task.isCancelled { return }
-            decodeTrace()
+        .onChange(of: selectedCallIndex) { _, _ in
+            rebuildCFG()
         }
     }
 
@@ -192,8 +85,8 @@ struct ITraceDetailView: View {
                 Text(live.displayName)
                     .font(.headline)
                 HStack(spacing: 12) {
-                    if let decoded {
-                        Text("\(decoded.entries.count) blocks")
+                    if case .open(let reader) = reading {
+                        Text("\(reader.entryCount) blocks")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -207,8 +100,8 @@ struct ITraceDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                    if let loadProgress {
-                        Text("loading \(formatBytes(loadProgress.loaded)) of \(formatBytes(loadProgress.total))")
+                    if case .open = reading, following == .catchingUp, let progress {
+                        Text(progressDescription(progress))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -232,25 +125,19 @@ struct ITraceDetailView: View {
             }
 
             Button("Compare…") {
-                showDiffPicker = true
+                showComparisonPicker = true
             }
-            .disabled(otherTracesForSameHook.isEmpty)
-            .popover(isPresented: $showDiffPicker) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Compare with:")
-                        .font(.headline)
-                    List(otherTracesForSameHook) { other in
-                        Button(other.displayName) {
-                            diffTarget = other
-                            showDiffPicker = false
-                        }
+            .disabled(selectedCallIndex == nil)
+            .popover(isPresented: $showComparisonPicker) {
+                if let openReader, let selectedCallIndex {
+                    ComparisonPicker(reader: openReader, callIndex: selectedCallIndex, otherTraces: otherTracesForSameHook) {
+                        comparison = $0
+                        showComparisonPicker = false
                     }
-                    .frame(minWidth: 250, minHeight: 150)
                 }
-                .padding(12)
             }
-            .sheet(item: $diffTarget) { target in
-                diffSheet(with: target)
+            .sheet(item: $comparison) { target in
+                comparisonSheet(for: target)
             }
         }
         .padding(.horizontal, 12)
@@ -275,118 +162,103 @@ struct ITraceDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func instructionList(_ decoded: DecodedITrace) -> some View {
-        ScrollViewReader { scrollProxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(decoded.entries.enumerated()), id: \.offset) { index, entry in
-                        ITraceEntryRow(
-                            entry: entry,
-                            disasm: disasmCache[entry.blockAddress],
-                            isSelected: selectedEntryIndex == index
-                        )
-                        .id(index)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            selectedEntryIndex = index
-                            isFocused = true
-                        }
-                        .onAppear {
-                            fetchDisasmIfNeeded(for: entry)
-                        }
+    private var openingState: some View {
+        Group {
+            if let progress {
+                ProgressView(value: progressFraction(progress)) {
+                    Text(progressDescription(progress))
+                }
+            } else {
+                ProgressView("Opening trace…")
+            }
+        }
+        .frame(maxWidth: 360)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func traceContent(_ reader: ITraceReader) -> some View {
+        if reader.functionCalls.isEmpty {
+            emptyCFGState(isRecording: liveTrace.isRunning)
+        } else {
+            VStack(spacing: 0) {
+                ITraceTimeline(reader: reader, selectedCallIndex: $selectedCallIndex)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+
+                if let selectedCallIndex {
+                    CallBreadcrumb(calls: reader.functionCalls, selectedCallIndex: selectedCallIndex) {
+                        self.selectedCallIndex = $0
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-            }
-            .focusable(true)
-            .focused($isFocused)
-            .focusEffectDisabled(true)
-            .textSelection(.disabled)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                isFocused = true
-            }
-            .onKeyPress(.upArrow) {
-                moveSelection(-1, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress(.downArrow) {
-                moveSelection(1, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress("k") {
-                moveSelection(-1, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress("j") {
-                moveSelection(1, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress(.home) {
-                jumpTo(0, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress(.end) {
-                jumpTo(decoded.entries.count - 1, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress(.pageUp) {
-                moveSelection(-20, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onKeyPress(.pageDown) {
-                moveSelection(20, scrollProxy: scrollProxy)
-                return .handled
-            }
-            .onChange(of: selectedEntryIndex) { _, newIdx in
-                syncCallSelectionFromEntry(newIdx, decoded: decoded)
-                if let newIdx {
-                    withAnimation {
-                        scrollProxy.scrollTo(newIdx, anchor: .center)
-                    }
+
+                Divider()
+
+                if let invocationGraph {
+                    cfgView(invocationGraph, reader: reader)
+                        .overlay(alignment: .topTrailing) {
+                            truncationNotice(of: invocationGraph)
+                        }
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func jumpTo(_ index: Int, scrollProxy: ScrollViewProxy) {
-        guard let decoded, !decoded.entries.isEmpty else { return }
-        let clamped = max(0, min(decoded.entries.count - 1, index))
-        selectedEntryIndex = clamped
-        scrollProxy.scrollTo(clamped, anchor: .center)
-    }
-
-    private func moveSelection(_ delta: Int, scrollProxy: ScrollViewProxy) {
-        guard let decoded else { return }
-        let current = selectedEntryIndex ?? 0
-        let next = max(0, min(decoded.entries.count - 1, current + delta))
-        selectedEntryIndex = next
-        scrollProxy.scrollTo(next, anchor: .center)
-    }
-
-    private func registerPanel(_ entry: TraceEntry) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Registers")
-                    .font(.headline)
-                    .padding(.bottom, 4)
-
-                ForEach(Array(entry.registerWrites.enumerated()), id: \.offset) { _, write in
-                    HStack {
-                        Text(write.registerName)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 50, alignment: .trailing)
-                        Text(String(format: "0x%llx", write.value))
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
+    private func cfgView(_ invocation: InvocationGraph, reader: ITraceReader) -> some View {
+        ITraceCFGView(
+            graph: invocation.graph,
+            readerOpening: invocation.readerOpening,
+            currentSection: selectedCallIndex ?? 0,
+            blockBytes: { reader.blockBytes(at: $0) },
+            registerInfo: { invocation.registerInfo(of: $0, in: reader) },
+            registerNames: reader.registerNames,
+            disasmProvider: disassembler.map { d in
+                { [colorScheme] addr, size in
+                    await d.disassemble(at: addr, size: size, appearance: colorScheme == .dark ? .dark : .light, withFlags: false)
                 }
-            }
-            .padding(12)
+            },
+            instructionAddressesProvider: disassembler.map { d in
+                { addr, size in
+                    await d.instructionAddresses(at: addr, size: size)
+                }
+            },
+            engine: engine,
+            sessionID: session.id,
+            functionEntries: invocation.functionEntries,
+            callees: invocation.callees,
+            selectedNodeKey: $cfgSelectedNodeKey,
+            onNavigateFunction: { direction in
+                navigate(direction < 0 ? .previousSibling : .nextSibling, in: reader)
+            },
+            onOpenCallee: { selectedCallIndex = $0 },
+            onNavigate: { selection = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private func truncationNotice(of invocation: InvocationGraph) -> some View {
+        if case .truncated(let shown) = invocation.coverage {
+            Label(
+                "Showing the first \(shown.formatted()) of \(invocation.ownEntryCount.formatted()) blocks",
+                systemImage: "exclamationmark.triangle"
+            )
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+            .padding(8)
         }
-        .frame(minWidth: 200, idealWidth: 250, maxWidth: 300)
+    }
+
+    private var openReader: ITraceReader? {
+        if case .open(let reader) = reading { return reader }
+        return nil
     }
 
     private var otherTracesForSameHook: [LumaCore.ITrace] {
@@ -395,10 +267,113 @@ struct ITraceDetailView: View {
             .sorted(by: { $0.startedAt < $1.startedAt })
     }
 
+    @ViewBuilder
+    private func comparisonSheet(for target: ComparisonTarget) -> some View {
+        if let openReader, let selectedCallIndex {
+            DiffLoader(
+                engine: engine,
+                left: DiffSubject(reader: openReader, callIndex: selectedCallIndex, traceName: trace.displayName),
+                target: target
+            )
+        }
+    }
+
+    private func followTrace() {
+        guard following == .idle else { return }
+        following = .catchingUp
+        Task { @MainActor in
+            await catchUp()
+            following = .idle
+        }
+    }
+
+    private func catchUp() async {
+        var target = liveTrace
+        while target.revision != readRevision {
+            progress = nil
+            if target.dataSize == 0 {
+                reading = .empty
+                readRevision = target.revision
+            } else {
+                do {
+                    let (reader, change) = try await read(target)
+                    adopt(reader, revision: target.revision, change: change)
+                } catch {
+                    reading = .failed("Failed to open trace: \(error.localizedDescription)")
+                    readRevision = target.revision
+                }
+            }
+            target = liveTrace
+        }
+    }
+
+    private func read(_ target: LumaCore.ITrace) async throws -> (ITraceReader, ReaderChange) {
+        if let openReader, target.isRunning {
+            return (try await engine.extendTrace(openReader, to: target) { progress = $0 }, .extended)
+        }
+        if openReader == nil {
+            reading = .opening
+        }
+        return (try await engine.openTrace(target) { progress = $0 }, .reopened)
+    }
+
+    private func adopt(_ reader: ITraceReader, revision: LumaCore.ITrace.Revision, change: ReaderChange) {
+        let previous = openReader.flatMap { previous in selectedCallIndex.map { (call: previous.functionCalls[$0], anchor: CallAnchor(callAt: $0, in: previous)) } }
+        reading = .open(reader)
+        readRevision = revision
+        disassembler = TraceDisassembler(reader: reader, processInfo: session.processInfo!, liveNode: node)
+        if change == .reopened {
+            readerOpenings += 1
+        }
+
+        let callIndex = previous.flatMap { reader.callIndex(anchoredAt: $0.anchor) } ?? (reader.functionCalls.isEmpty ? nil : 0)
+        if callIndex != selectedCallIndex {
+            selectedCallIndex = callIndex
+        } else if let callIndex, change == .reopened || previous?.call.endIndex != reader.functionCalls[callIndex].endIndex {
+            rebuildCFG()
+        }
+    }
+
+    private func navigate(_ navigation: CallNavigation, in reader: ITraceReader) -> Bool {
+        guard let selectedCallIndex, let target = reader.functionCalls.call(navigation, from: selectedCallIndex) else { return false }
+        self.selectedCallIndex = target
+        return true
+    }
+
+    private func rebuildCFG() {
+        cfgTask?.cancel()
+        guard let reader = openReader, let callIndex = selectedCallIndex else {
+            invocationGraph = nil
+            return
+        }
+        let readerOpening = readerOpenings
+        cfgTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            let graph = await InvocationGraph.build(from: reader, opening: readerOpening, callIndex: callIndex)
+            guard !Task.isCancelled else { return }
+            invocationGraph = graph
+        }
+    }
+
+    private func progressDescription(_ progress: Engine.TraceOpeningProgress) -> String {
+        switch progress {
+        case .downloading(let received, let total):
+            "Downloading \(formatBytes(received)) of \(formatBytes(total))"
+        case .indexing(let scanned, let total):
+            "Indexing \(formatBytes(scanned)) of \(formatBytes(total))"
+        }
+    }
+
+    private func progressFraction(_ progress: Engine.TraceOpeningProgress) -> Double {
+        switch progress {
+        case .downloading(let done, let total), .indexing(let done, let total):
+            Double(done) / Double(max(total, 1))
+        }
+    }
+
     private func formatBytes(_ count: Int) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(count))
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
     private func isThreadOrigin(_ origin: LumaCore.ITrace.Origin) -> Bool {
@@ -412,231 +387,318 @@ struct ITraceDetailView: View {
         }
         return false
     }
-
-    @ViewBuilder
-    private func diffSheet(with target: LumaCore.ITrace) -> some View {
-        DiffLoader(
-            engine: engine,
-            sessionID: session.id,
-            leftDecoded: decoded,
-            target: target,
-            leftName: trace.displayName,
-            expectedSize: target.dataSize
-        )
-    }
-
-    private static let firstPaintBytes = 256 * 1024
-
-    private func decodeTrace() {
-        let snapshot = liveTrace
-        if snapshot.dataSize == 0 {
-            isLoading = false
-            errorText = nil
-            return
-        }
-        let isFirstDecode = (decoded == nil)
-        isLoading = isFirstDecode
-        errorText = nil
-
-        Task { @MainActor in
-            if isFirstDecode, snapshot.dataSize > Self.firstPaintBytes {
-                await renderPrefix(snapshot: snapshot)
-            }
-            defer { isLoading = false }
-
-            do {
-                let expected = max(snapshot.dataSize, serverTotalSize)
-                let traceData = try await engine.loadTraceData(
-                    traceID: snapshot.id,
-                    sessionID: session.id,
-                    expectedSize: expected,
-                    onProgress: { loaded, total in
-                        loadProgress = (loaded, total)
-                    }
-                )
-                loadProgress = nil
-                let result = try ITraceDecoder.decode(
-                    traceData: traceData,
-                    metadataJSON: snapshot.metadataJSON
-                )
-
-                disassembler = TraceDisassembler(
-                    decoded: result,
-                    processInfo: session.processInfo!,
-                    liveNode: node
-                )
-
-                decoded = result
-                lastDecodedRevision = snapshot.revision
-
-                if isFirstDecode {
-                    if !result.functionCalls.isEmpty {
-                        selectedCallIndex = 0
-                    }
-                    if !result.entries.isEmpty {
-                        selectedEntryIndex = 0
-                    }
-                }
-
-                rebuildCFG(decoded: result)
-            } catch {
-                errorText = "Failed to decode trace: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func fetchDisasmIfNeeded(for entry: TraceEntry) {
-        guard disasmCache[entry.blockAddress] == nil, let disassembler else { return }
-
-        Task { @MainActor in
-            let size = decoded?.blockBytes[entry.blockAddress]?.count ?? entry.blockSize
-            let styled = await disassembler.disassemble(
-                at: entry.blockAddress,
-                size: size,
-                appearance: colorScheme == .dark ? .dark : .light
-            )
-            disasmCache[entry.blockAddress] = styled.attributed
-        }
-    }
-
-    private func syncEntrySelectionFromCall(_ callIdx: Int?, decoded: DecodedITrace) {
-        guard let callIdx, callIdx < decoded.functionCalls.count else { return }
-        let call = decoded.functionCalls[callIdx]
-        selectedEntryIndex = call.startIndex
-        cfgSelectedNodeKey = CFGGraph.nodeKey(address: decoded.entries[call.startIndex].blockAddress, section: callIdx)
-    }
-
-    private func syncCallSelectionFromEntry(_ entryIdx: Int?, decoded: DecodedITrace) {
-        guard let entryIdx else { return }
-        for (i, call) in decoded.functionCalls.enumerated() {
-            if entryIdx >= call.startIndex && entryIdx < call.endIndex {
-                if selectedCallIndex != i {
-                    selectedCallIndex = i
-                }
-                return
-            }
-        }
-    }
-
-    private func rebuildCFGIfNeeded(decoded: DecodedITrace) {
-        guard let callIdx = selectedCallIndex else { return }
-        // Rebuild if the current selection is within 3 of the window edge,
-        // or if no graph exists yet.
-        let margin = 3
-        if cfgGraph != nil
-            && callIdx >= cfgWindowRange.lowerBound + margin
-            && callIdx < cfgWindowRange.upperBound - margin
-        {
-            return
-        }
-        rebuildCFG(decoded: decoded)
-    }
-
-    private func rebuildCFG(decoded: DecodedITrace) {
-        guard let callIdx = selectedCallIndex,
-            callIdx < decoded.functionCalls.count
-        else {
-            cfgGraph = nil
-            return
-        }
-
-        let calls = decoded.functionCalls
-        let windowSize = 10
-        let lo = max(0, callIdx - windowSize)
-        let hi = min(calls.count, callIdx + windowSize + 1)
-
-        cfgWindowRange = lo..<hi
-
-        var sections: [(entries: ArraySlice<TraceEntry>, section: Int)] = []
-        for i in lo..<hi {
-            let entries = decoded.entries[calls[i].startIndex..<calls[i].endIndex]
-            sections.append((entries: entries, section: i))
-        }
-
-        cfgGraph = CFGGraph.buildAllFunctions(sections: sections, currentSection: callIdx)
-
-        var infoMap: [CFGGraph.NodeKey: NodeRegisterInfo] = [:]
-        for i in lo..<hi {
-            let call = calls[i]
-            for entryIdx in call.startIndex..<call.endIndex {
-                guard entryIdx < decoded.registerStates.count else { continue }
-                let key = CFGGraph.nodeKey(
-                    address: decoded.entries[entryIdx].blockAddress, section: i)
-                let stateBefore = entryIdx > 0
-                    ? decoded.registerStates[entryIdx - 1]
-                    : RegisterState(values: [:], changed: [])
-                infoMap[key] = NodeRegisterInfo(
-                    stateBeforeBlock: stateBefore,
-                    stateAfterBlock: decoded.registerStates[entryIdx],
-                    writes: decoded.entries[entryIdx].registerWrites
-                )
-            }
-        }
-        cfgNodeRegisterInfo = infoMap
-    }
 }
 
-private struct ITraceEntryRow: View {
-    let entry: TraceEntry
-    let disasm: AttributedString?
-    let isSelected: Bool
+private struct ComparisonPicker: View {
+    let reader: ITraceReader
+    let callIndex: Int
+    let otherTraces: [LumaCore.ITrace]
+    let onPick: (ComparisonTarget) -> Void
+
+    @State private var namesakes: Namesakes?
+
+    nonisolated private static let listedNamesakeLimit = 200
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let disasm {
-                Text(disasm)
-                    .font(.system(.caption, design: .monospaced))
-            } else {
-                Text("…")
-                    .font(.system(.caption, design: .monospaced))
+        let calls = reader.functionCalls
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Compare \(calls[callIndex].shortName) with:")
+                .font(.headline)
+            List {
+                Section("Other calls in this trace") {
+                    namesakeRows
+                }
+                if !otherTraces.isEmpty {
+                    Section("The same function in another trace") {
+                        ForEach(otherTraces) { other in
+                            Button(other.displayName) {
+                                onPick(.trace(other))
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(minWidth: 340, minHeight: 260)
+        }
+        .padding(12)
+        .task {
+            namesakes = await Self.namesakes(of: callIndex, in: reader)
+        }
+    }
+
+    @ViewBuilder
+    private var namesakeRows: some View {
+        let calls = reader.functionCalls
+        switch namesakes {
+        case nil:
+            ProgressView()
+                .controlSize(.small)
+        case .some(let namesakes) where namesakes.positions.isEmpty:
+            Text("None")
+                .foregroundStyle(.secondary)
+        case .some(let namesakes):
+            ForEach(namesakes.positions, id: \.self) { position in
+                Button {
+                    onPick(.call(position))
+                } label: {
+                    Text("At block \(calls[position].startIndex.formatted()), \(calls.entryCount(ofCallAt: position).formatted()) blocks")
+                        .monospacedDigit()
+                }
+            }
+            if namesakes.total > namesakes.positions.count {
+                Text("\((namesakes.total - namesakes.positions.count).formatted()) more not listed")
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.vertical, 3)
-        .padding(.horizontal, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
+    }
+
+    @concurrent
+    private static func namesakes(of callIndex: Int, in reader: ITraceReader) async -> Namesakes {
+        let found = reader.functionCalls.calls(namedLike: callIndex, limit: listedNamesakeLimit)
+        return Namesakes(positions: found.positions, total: found.total)
+    }
+
+    private struct Namesakes {
+        let positions: [Int]
+        let total: Int
+    }
+}
+
+private enum ComparisonTarget: Identifiable {
+    case call(Int)
+    case trace(LumaCore.ITrace)
+
+    var id: String {
+        switch self {
+        case .call(let position): "call-\(position)"
+        case .trace(let trace): "trace-\(trace.id)"
+        }
     }
 }
 
 private struct DiffLoader: View {
     let engine: LumaCore.Engine
-    let sessionID: UUID
-    let leftDecoded: DecodedITrace?
-    let target: LumaCore.ITrace
-    let leftName: String
-    let expectedSize: Int
+    let left: DiffSubject
+    let target: ComparisonTarget
 
-    @State private var rightDecoded: DecodedITrace?
-    @State private var errorText: String?
+    @State private var right: Counterpart = .opening
+
+    private enum Counterpart {
+        case opening
+        case failed(String)
+        case found(DiffSubject)
+    }
 
     var body: some View {
         Group {
-            if let leftDecoded, let rightDecoded {
-                ITraceDiffView(
-                    left: leftDecoded,
-                    right: rightDecoded,
-                    leftName: leftName,
-                    rightName: target.displayName
-                )
-                .frame(minWidth: 700, minHeight: 500)
-            } else if let errorText {
-                Text(errorText).padding()
-            } else {
+            switch right {
+            case .opening:
                 ProgressView().padding()
+            case .failed(let message):
+                Text(message).padding()
+            case .found(let subject):
+                ITraceDiffView(left: left, right: subject)
+                    .frame(minWidth: 700, minHeight: 500)
             }
         }
         .task(id: target.id) {
+            right = await counterpart()
+        }
+    }
+
+    private func counterpart() async -> Counterpart {
+        switch target {
+        case .call(let position):
+            return .found(DiffSubject(reader: left.reader, callIndex: position, traceName: left.traceName))
+        case .trace(let other):
             do {
-                let data = try await engine.loadTraceData(
-                    traceID: target.id,
-                    sessionID: sessionID,
-                    expectedSize: expectedSize
-                )
-                rightDecoded = try ITraceDecoder.decode(traceData: data, metadataJSON: target.metadataJSON)
+                let reader = try await engine.openTrace(other)
+                guard !reader.functionCalls.isEmpty else { return .failed("\(other.displayName) holds no blocks.") }
+                let name = left.reader.functionCalls[left.callIndex].functionName
+                let callIndex = await Self.firstCall(named: name, in: reader) ?? 0
+                return .found(DiffSubject(reader: reader, callIndex: callIndex, traceName: other.displayName))
             } catch {
-                errorText = "Failed to decode: \(error.localizedDescription)"
+                return .failed("Failed to open: \(error.localizedDescription)")
             }
         }
+    }
+
+    @concurrent
+    private static func firstCall(named name: String, in reader: ITraceReader) async -> Int? {
+        reader.functionCalls.firstCall(named: name)
+    }
+}
+
+private struct CallBreadcrumb: View {
+    let calls: TraceFunctionCalls
+    let selectedCallIndex: Int
+    let onSelect: (Int) -> Void
+
+    @State private var scrollPosition = ScrollPosition(edge: .trailing)
+
+    var body: some View {
+        let path = calls.ancestry(ofCallAt: selectedCallIndex)
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3) {
+                    ForEach(path, id: \.self) { position in
+                        if position != path.first {
+                            Image(systemName: "chevron.compact.right")
+                                .foregroundStyle(.tertiary)
+                        }
+                        crumb(position)
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+            .scrollPosition($scrollPosition)
+            .onChange(of: selectedCallIndex) { _, _ in
+                scrollPosition.scrollTo(edge: .trailing)
+            }
+
+            Text("\(calls.entryCount(ofCallAt: selectedCallIndex).formatted()) blocks, \(calls.ownEntryCount(ofCallAt: selectedCallIndex).formatted()) own")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .padding(.trailing, 10)
+        }
+        .frame(height: 22)
+    }
+
+    private func crumb(_ position: Int) -> some View {
+        let isSelected = position == selectedCallIndex
+        return Button(calls[position].shortName) {
+            onSelect(position)
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: isSelected ? .semibold : .regular, design: .monospaced))
+        .foregroundStyle(isSelected ? .primary : .secondary)
+        .help(calls[position].functionName)
+    }
+}
+
+nonisolated private struct InvocationGraph {
+    let graph: CFGGraph
+    let readerOpening: Int
+    let callees: [CFGGraph.NodeKey: CFGCallee]
+    let coverage: InvocationCoverage
+    let ownEntryCount: Int
+    let functionEntries: Set<UInt64>
+    private let lastVisits: [CFGGraph.NodeKey: Int]
+
+    private static let ownEntryLimit = 100_000
+
+    @concurrent
+    static func build(from reader: ITraceReader, opening readerOpening: Int, callIndex: Int) async -> sending InvocationGraph {
+        let calls = reader.functionCalls
+        var builder = InvocationGraphBuilder(section: callIndex)
+        let coverage = reader.walkInvocation(ofCallAt: callIndex, ownEntryLimit: ownEntryLimit) { step in
+            switch step {
+            case .block(let entryIndex, let entry):
+                builder.visit(entry, at: entryIndex)
+            case .callee(let callee):
+                builder.visitCallee(callee, in: calls)
+            }
+        }
+        return InvocationGraph(
+            graph: builder.graph(),
+            readerOpening: readerOpening,
+            callees: builder.callees,
+            coverage: coverage,
+            ownEntryCount: calls.ownEntryCount(ofCallAt: callIndex),
+            functionEntries: builder.firstBlockAddress.map { [$0] } ?? [],
+            lastVisits: builder.lastVisits
+        )
+    }
+
+    func registerInfo(of key: CFGGraph.NodeKey, in reader: ITraceReader) -> NodeRegisterInfo? {
+        lastVisits[key].map { entryIndex in
+            NodeRegisterInfo(
+                stateBeforeBlock: entryIndex > 0
+                    ? reader.registerState(at: entryIndex - 1)
+                    : RegisterState(values: [:], changed: []),
+                writes: reader.entry(at: entryIndex).registerWrites
+            )
+        }
+    }
+}
+
+nonisolated private struct InvocationGraphBuilder {
+    let section: Int
+    private(set) var callees: [CFGGraph.NodeKey: CFGCallee] = [:]
+    private(set) var lastVisits: [CFGGraph.NodeKey: Int] = [:]
+    private(set) var firstBlockAddress: UInt64?
+    private var blocks: [CFGGraph.NodeKey: TraceEntry] = [:]
+    private var visitCounts: [CFGGraph.NodeKey: Int] = [:]
+    private var calleeKeys: [CallSite: CFGGraph.NodeKey] = [:]
+    private var edgeCounts: [Transition: Int] = [:]
+    private var entryKey: CFGGraph.NodeKey?
+    private var previous: CFGGraph.NodeKey?
+
+    init(section: Int) {
+        self.section = section
+    }
+
+    mutating func visit(_ entry: TraceEntry, at entryIndex: Int) {
+        let key = CFGGraph.nodeKey(address: entry.blockAddress, section: section)
+        if blocks[key] == nil {
+            blocks[key] = entry
+        }
+        if firstBlockAddress == nil {
+            firstBlockAddress = entry.blockAddress
+        }
+        visitCounts[key, default: 0] += 1
+        lastVisits[key] = entryIndex
+        advance(to: key)
+    }
+
+    mutating func visitCallee(_ callee: Int, in calls: TraceFunctionCalls) {
+        let site = CallSite(caller: previous, calleeNameID: calls.functionNameID(ofCallAt: callee))
+        let key = calleeKeys[site] ?? CFGGraph.nodeKey(address: UInt64.max - UInt64(calleeKeys.count), section: section)
+        calleeKeys[site] = key
+        let tally = callees[key]
+        callees[key] = CFGCallee(
+            firstCall: tally?.firstCall ?? callee,
+            name: calls[callee].functionName,
+            invocationCount: (tally?.invocationCount ?? 0) + 1,
+            entryCount: (tally?.entryCount ?? 0) + calls.entryCount(ofCallAt: callee)
+        )
+        advance(to: key)
+    }
+
+    func graph() -> CFGGraph {
+        var nodes: [CFGGraph.NodeKey: CFGGraph.Node] = [:]
+        for (key, entry) in blocks {
+            nodes[key] = CFGGraph.Node(
+                key: key, address: entry.blockAddress, name: entry.blockName, size: entry.blockSize, visitCount: visitCounts[key]!,
+                section: section)
+        }
+        for (key, callee) in callees {
+            nodes[key] = CFGGraph.Node(
+                key: key, address: key.address, name: callee.name, size: 0, visitCount: callee.invocationCount, section: section)
+        }
+        let edges = edgeCounts.map { CFGGraph.Edge(from: $0.key.from, to: $0.key.to, count: $0.value) }
+        var graph = CFGGraph(nodes: nodes, edges: edges, entryKey: entryKey!)
+        graph.layout()
+        return graph
+    }
+
+    private mutating func advance(to key: CFGGraph.NodeKey) {
+        if let previous {
+            edgeCounts[Transition(from: previous, to: key), default: 0] += 1
+        } else {
+            entryKey = key
+        }
+        previous = key
+    }
+
+    private struct CallSite: Hashable {
+        let caller: CFGGraph.NodeKey?
+        let calleeNameID: Int
+    }
+
+    private struct Transition: Hashable {
+        let from: CFGGraph.NodeKey
+        let to: CFGGraph.NodeKey
     }
 }

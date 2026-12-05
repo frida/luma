@@ -1,28 +1,6 @@
 import Foundation
 
-public struct DecodedITrace {
-    public let registerNames: [String]
-    public var entries: [TraceEntry]
-    public let blockBytes: [UInt64: Data]
-    public let functionCalls: [TraceFunctionCall]
-    public let registerStates: [RegisterState]
-
-    public init(
-        registerNames: [String],
-        entries: [TraceEntry],
-        blockBytes: [UInt64: Data],
-        functionCalls: [TraceFunctionCall],
-        registerStates: [RegisterState]
-    ) {
-        self.registerNames = registerNames
-        self.entries = entries
-        self.blockBytes = blockBytes
-        self.functionCalls = functionCalls
-        self.registerStates = registerStates
-    }
-}
-
-public struct RegisterState {
+public struct RegisterState: Sendable {
     public let values: [Int: UInt64]
     public let changed: Set<Int>
 
@@ -32,7 +10,7 @@ public struct RegisterState {
     }
 }
 
-public struct TraceFunctionCall {
+public struct TraceFunctionCall: Sendable {
     public let functionName: String
     public let startIndex: Int
     public let endIndex: Int
@@ -53,7 +31,7 @@ public struct TraceFunctionCall {
     }
 }
 
-public struct TraceEntry {
+public struct TraceEntry: Sendable {
     public let blockAddress: UInt64
     public let blockSize: Int
     public var blockName: String
@@ -67,7 +45,7 @@ public struct TraceEntry {
     }
 }
 
-public struct RegisterWrite {
+public struct RegisterWrite: Sendable {
     public let blockOffset: Int
     public let registerName: String
     public let registerIndex: Int
@@ -98,19 +76,24 @@ public struct ITraceMetadata: Codable, Sendable {
         public var name: String
         public let address: String
         public let size: Int
+        public let terminator: BlockTerminator
         public let bytes: String?
         public let module: ModuleRef?
         public let writes: [[Int]]
+        public var startsFunction: Bool?
 
         public struct ModuleRef: Codable, Sendable {
             public let path: String
             public let base: String
         }
 
-        public init(name: String, address: String, size: Int, bytes: String?, module: ModuleRef?, writes: [[Int]]) {
+        public init(
+            name: String, address: String, size: Int, terminator: BlockTerminator, bytes: String?, module: ModuleRef?, writes: [[Int]]
+        ) {
             self.name = name
             self.address = address
             self.size = size
+            self.terminator = terminator
             self.bytes = bytes
             self.module = module
             self.writes = writes
@@ -119,94 +102,6 @@ public struct ITraceMetadata: Codable, Sendable {
 }
 
 public enum ITraceDecoder {
-
-    public static func decode(traceData: Data, metadataJSON: Data) throws -> DecodedITrace {
-        let metadata = try JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON)
-
-        let registerNames = metadata.regSpecs.map(\.name)
-
-        let blocksByAddress = Dictionary(
-            metadata.blocks.compactMap { block -> (UInt64, ITraceMetadata.BlockSpec)? in
-                guard let addr = parseHexAddress(block.address) else { return nil }
-                return (addr, block)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
-
-        var blockBytesMap: [UInt64: Data] = [:]
-        for block in metadata.blocks {
-            guard let addr = parseHexAddress(block.address),
-                let hex = block.bytes, !hex.isEmpty,
-                let data = hexToData(hex)
-            else { continue }
-            blockBytesMap[addr] = data
-        }
-
-        var entries: [TraceEntry] = []
-
-        var offset = 0
-        let bytes = [UInt8](traceData)
-
-        while offset + 8 <= bytes.count {
-            let blockAddress = readUInt64(bytes, at: offset)
-            offset += 8
-
-            guard let block = blocksByAddress[blockAddress] else {
-                break
-            }
-
-            var writes: [RegisterWrite] = []
-
-            for pair in block.writes {
-                guard pair.count == 2 else { continue }
-                let blockOffset = pair[0]
-                let registerIndex = pair[1]
-
-                guard registerIndex < metadata.regSpecs.count else {
-                    offset += 8
-                    continue
-                }
-
-                let spec = metadata.regSpecs[registerIndex]
-                let valueSize = spec.size
-
-                guard offset + valueSize <= bytes.count else { break }
-
-                let value: UInt64
-                if valueSize <= 8 {
-                    value = readUIntN(bytes, at: offset, size: valueSize)
-                } else {
-                    value = readUInt64(bytes, at: offset)
-                }
-                offset += valueSize
-
-                writes.append(RegisterWrite(
-                    blockOffset: blockOffset,
-                    registerName: spec.name,
-                    registerIndex: registerIndex,
-                    value: value
-                ))
-            }
-
-            entries.append(TraceEntry(
-                blockAddress: blockAddress,
-                blockSize: block.size,
-                blockName: block.name,
-                registerWrites: writes
-            ))
-        }
-
-        let functionCalls = groupIntoFunctionCalls(entries)
-        let registerStates = computeRegisterStates(entries)
-
-        return DecodedITrace(
-            registerNames: registerNames,
-            entries: entries,
-            blockBytes: blockBytesMap,
-            functionCalls: functionCalls,
-            registerStates: registerStates
-        )
-    }
 
     // MARK: - Binary Buffer Parsing (frida-itrace v5)
 
@@ -337,7 +232,7 @@ public enum ITraceDecoder {
         _ = readUInt32(bytes, at: o); o += 4
         let moduleBase = readUInt64(bytes, at: o); o += 8
         let modulePathSize = Int(readUInt16(bytes, at: o)); o += 2
-        _ = readUInt16(bytes, at: o); o += 2
+        let terminator = Int(readUInt16(bytes, at: o)); o += 2
 
         var writes: [[Int]] = []
         for _ in 0..<numWrites {
@@ -372,6 +267,7 @@ public enum ITraceDecoder {
             "record_size": Int(recordSize),
             "name": name,
             "size": bSize,
+            "terminator": terminator,
             "writes": writes,
             "bytes": codeHex,
         ]
@@ -443,14 +339,14 @@ public enum ITraceDecoder {
 
         guard !meaningfulAddresses.isEmpty else { return }
 
-        let rawTrace = try? decode(traceData: traceData, metadataJSON: metadataJSON)
-        guard let rawTrace, !rawTrace.entries.isEmpty else { return }
+        let entries = decodeEntries(traceData, metadata: metadata)
+        guard !entries.isEmpty else { return }
 
-        let firstMeaningfulIdx = rawTrace.entries.firstIndex { $0.blockName.contains("!") }
-        let lastMeaningfulIdx = rawTrace.entries.lastIndex { $0.blockName.contains("!") }
+        let firstMeaningfulIdx = entries.firstIndex { $0.blockName.contains("!") }
+        let lastMeaningfulIdx = entries.lastIndex { $0.blockName.contains("!") }
         guard let firstMeaningfulIdx, let lastMeaningfulIdx else { return }
 
-        var cleanEntries = Array(rawTrace.entries[firstMeaningfulIdx...lastMeaningfulIdx])
+        var cleanEntries = Array(entries[firstMeaningfulIdx...lastMeaningfulIdx])
 
         var mergedBlockSpec: ITraceMetadata.BlockSpec?
 
@@ -463,12 +359,12 @@ public enum ITraceDecoder {
             if overwrittenSize > 0, overwrittenSize <= prologueData.count {
                 var restoreWrites: [RegisterWrite] = []
                 if firstMeaningfulIdx >= 2 {
-                    let restoreEntry = rawTrace.entries[firstMeaningfulIdx - 2]
+                    let restoreEntry = entries[firstMeaningfulIdx - 2]
                     restoreWrites = deduplicateAndSort(Array(restoreEntry.registerWrites.dropFirst()))
                         .map { RegisterWrite(blockOffset: 0, registerName: $0.registerName, registerIndex: $0.registerIndex, value: $0.value) }
                 }
 
-                let trampolineEntry = rawTrace.entries[firstMeaningfulIdx - 1]
+                let trampolineEntry = entries[firstMeaningfulIdx - 1]
                 var trampolineWrites = Array(trampolineEntry.registerWrites.dropFirst())
                 if trampolineWrites.last?.registerName == "x16" {
                     trampolineWrites.removeLast()
@@ -486,10 +382,9 @@ public enum ITraceDecoder {
 
                 let mergedWrites = restoreWrites + trampolineWrites + shiftedWrites
 
+                let firstBlock = metadata.blocks.first { parseHexAddress($0.address) == firstEntry.blockAddress }!
                 var mergedBytesData = Data(prologueData.prefix(overwrittenSize))
-                if let realHex = metadata.blocks.first(where: { parseHexAddress($0.address) == firstEntry.blockAddress })?.bytes,
-                    let realBytes = hexToData(realHex)
-                {
+                if let realHex = firstBlock.bytes, let realBytes = hexToData(realHex) {
                     mergedBytesData.append(realBytes)
                 }
 
@@ -503,6 +398,7 @@ public enum ITraceDecoder {
                     name: mergedName,
                     address: String(format: "0x%llx", hookTarget),
                     size: mergedBytesData.count,
+                    terminator: firstBlock.terminator,
                     bytes: hexString(mergedBytesData),
                     module: metadata.blocks.first { $0.name.contains("!") }?.module,
                     writes: mergedWrites.map { [$0.blockOffset, $0.registerIndex] }
@@ -533,6 +429,72 @@ public enum ITraceDecoder {
         }
     }
 
+    private static func decodeEntries(_ traceData: Data, metadata: ITraceMetadata) -> [TraceEntry] {
+        let blocksByAddress = Dictionary(
+            metadata.blocks.compactMap { block -> (UInt64, ITraceMetadata.BlockSpec)? in
+                guard let addr = parseHexAddress(block.address) else { return nil }
+                return (addr, block)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        var entries: [TraceEntry] = []
+
+        var offset = 0
+        let bytes = [UInt8](traceData)
+
+        while offset + 8 <= bytes.count {
+            let blockAddress = readUInt64(bytes, at: offset)
+            offset += 8
+
+            guard let block = blocksByAddress[blockAddress] else {
+                break
+            }
+
+            var writes: [RegisterWrite] = []
+
+            for pair in block.writes {
+                guard pair.count == 2 else { continue }
+                let blockOffset = pair[0]
+                let registerIndex = pair[1]
+
+                guard registerIndex < metadata.regSpecs.count else {
+                    offset += 8
+                    continue
+                }
+
+                let spec = metadata.regSpecs[registerIndex]
+                let valueSize = spec.size
+
+                guard offset + valueSize <= bytes.count else { break }
+
+                let value: UInt64
+                if valueSize <= 8 {
+                    value = readUIntN(bytes, at: offset, size: valueSize)
+                } else {
+                    value = readUInt64(bytes, at: offset)
+                }
+                offset += valueSize
+
+                writes.append(RegisterWrite(
+                    blockOffset: blockOffset,
+                    registerName: spec.name,
+                    registerIndex: registerIndex,
+                    value: value
+                ))
+            }
+
+            entries.append(TraceEntry(
+                blockAddress: blockAddress,
+                blockSize: block.size,
+                blockName: block.name,
+                registerWrites: writes
+            ))
+        }
+
+        return entries
+    }
+
     private static func rebuildTraceData(entries: [TraceEntry], metadata: ITraceMetadata) -> Data {
         var out = Data()
 
@@ -561,52 +523,6 @@ public enum ITraceDecoder {
     }
 
     // MARK: - Helpers
-
-    private static func computeRegisterStates(_ entries: [TraceEntry]) -> [RegisterState] {
-        var current: [Int: UInt64] = [:]
-        var states: [RegisterState] = []
-        states.reserveCapacity(entries.count)
-
-        for entry in entries {
-            var changed = Set<Int>()
-            for write in entry.registerWrites {
-                current[write.registerIndex] = write.value
-                changed.insert(write.registerIndex)
-            }
-            states.append(RegisterState(values: current, changed: changed))
-        }
-
-        return states
-    }
-
-    private static func groupIntoFunctionCalls(_ entries: [TraceEntry]) -> [TraceFunctionCall] {
-        guard !entries.isEmpty else { return [] }
-
-        var calls: [TraceFunctionCall] = []
-        var currentSymbol = baseSymbol(of: entries[0].blockName)
-        var startIndex = 0
-
-        for i in 1..<entries.count {
-            let symbol = baseSymbol(of: entries[i].blockName)
-            if symbol != currentSymbol {
-                calls.append(TraceFunctionCall(
-                    functionName: currentSymbol,
-                    startIndex: startIndex,
-                    endIndex: i
-                ))
-                currentSymbol = symbol
-                startIndex = i
-            }
-        }
-
-        calls.append(TraceFunctionCall(
-            functionName: currentSymbol,
-            startIndex: startIndex,
-            endIndex: entries.count
-        ))
-
-        return calls
-    }
 
     public static func baseSymbol(of name: String) -> String {
         let target = name.hasPrefix(ResolvedStub.forwardingPrefix) ? name.dropFirst(ResolvedStub.forwardingPrefix.count) : Substring(name)
