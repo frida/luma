@@ -4,17 +4,23 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
     public var syscallArguments: TraceSyscallArguments
     public var samples: [TraceSample]
+    public var patches: [TracePatch]
 
-    public init(scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, samples: [TraceSample] = []) {
+    public init(
+        scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, samples: [TraceSample] = [],
+        patches: [TracePatch] = []
+    ) {
         self.scope = scope
         self.syscallArguments = syscallArguments
         self.samples = samples
+        self.patches = patches
     }
 
     private enum CodingKeys: String, CodingKey {
         case scope
         case syscallArguments = "syscall_arguments"
         case samples
+        case patches
     }
 
     public init(from decoder: Decoder) throws {
@@ -23,11 +29,12 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         scope = try c.decode(TraceScope.self, forKey: .scope)
         syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
         samples = try c.decode([TraceSample].self, forKey: .samples)
+        patches = try c.decode([TracePatch].self, forKey: .patches)
     }
 
     func agentJSON(syscallTable: SyscallTable?) -> JSONObject {
         let syscallSamples = syscallArguments == .sampled ? syscallTable?.argumentSamplesAgentJSON ?? [] : []
-        return ["scope": scope.agentJSON, "samples": samples.map(\.agentJSON) + syscallSamples]
+        return ["scope": scope.agentJSON, "samples": samples.map(\.agentJSON) + syscallSamples, "patches": patches.map(\.agentJSON)]
     }
 }
 

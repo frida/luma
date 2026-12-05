@@ -6,6 +6,7 @@ struct TraceSetupSection: View {
     let modules: [ProcessModule]
     let registers: [String]
     let syscallTable: SyscallTable?
+    let patchSite: (AddressAnchor) async -> TracePatchSite
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -17,6 +18,7 @@ struct TraceSetupSection: View {
             TraceScopeEditor(scope: $setup.scope, modules: modules)
             TraceSyscallArgumentsToggle(syscallArguments: $setup.syscallArguments, isAvailable: syscallTable != nil)
             TraceSampleList(samples: $setup.samples, registers: registers)
+            TracePatchList(patches: $setup.patches, site: patchSite)
         }
     }
 }
@@ -106,6 +108,79 @@ private struct TraceSampleList: View {
             .help("Edit")
             Button {
                 samples.removeAll { $0.id == sample.id }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+}
+
+private struct TracePatchList: View {
+    @Binding var patches: [TracePatch]
+    let site: (AddressAnchor) async -> TracePatchSite
+
+    @State private var editing: TracePatchProposal?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Patches")
+                .font(.subheadline.weight(.semibold))
+            if patches.isEmpty {
+                Text("Choose Patch Instruction\u{2026} on an instruction to change what it does each time it is about to execute. Running traces take patches as they change.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(patches.enumerated()), id: \.element.id) { index, patch in
+                        row(patch)
+                        if index < patches.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                )
+            }
+        }
+        .sheet(item: $editing) { proposal in
+            TracePatchEditor(patch: proposal.patch, site: proposal.site, confirmation: "Save") { edited in
+                if let edited, let position = patches.firstIndex(where: { $0.id == edited.id }) {
+                    patches[position] = edited
+                }
+                editing = nil
+            }
+        }
+    }
+
+    private func row(_ patch: TracePatch) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(patch.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                Text(patch.summary)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                Task { editing = TracePatchProposal(patch: patch, site: await site(patch.address)) }
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.borderless)
+            .help("Edit")
+            Button {
+                patches.removeAll { $0.id == patch.id }
             } label: {
                 Image(systemName: "minus.circle")
             }

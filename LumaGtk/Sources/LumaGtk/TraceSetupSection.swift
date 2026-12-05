@@ -11,16 +11,18 @@ final class TraceSetupSection {
     private let scopeEditor: TraceScopeEditor
     private let syscallArgumentsToggle: TraceSyscallArgumentsToggle
     private let sampleList: TraceSampleList
+    private let patchList: TracePatchList
 
     init(
         setup: TraceSetup, modules: @escaping () -> [ProcessModule], registers: @escaping () -> [String],
-        syscallTable: SyscallTable?, onChange: @escaping (TraceSetup) -> Void
+        patchSite: @escaping (AddressAnchor) async -> TracePatchSite, syscallTable: SyscallTable?, onChange: @escaping (TraceSetup) -> Void
     ) {
         self.setup = setup
         self.onChange = onChange
         scopeEditor = TraceScopeEditor(scope: setup.scope, modules: modules)
         syscallArgumentsToggle = TraceSyscallArgumentsToggle(syscallArguments: setup.syscallArguments, isAvailable: syscallTable != nil)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
+        patchList = TracePatchList(patches: setup.patches, site: patchSite)
 
         widget = Box(orientation: .vertical, spacing: 8)
         widget.halign = .center
@@ -60,6 +62,13 @@ final class TraceSetupSection {
             self.setup.samples = samples
             self.onChange(self.setup)
         }
+
+        widget.append(child: patchList.widget)
+        patchList.onChange = { [weak self] patches in
+            guard let self else { return }
+            self.setup.patches = patches
+            self.onChange(self.setup)
+        }
     }
 
     func update(setup newSetup: TraceSetup) {
@@ -67,6 +76,7 @@ final class TraceSetupSection {
         scopeEditor.update(scope: newSetup.scope)
         syscallArgumentsToggle.update(syscallArguments: newSetup.syscallArguments)
         sampleList.update(samples: newSetup.samples)
+        patchList.update(patches: newSetup.patches)
     }
 }
 
@@ -221,6 +231,127 @@ private final class TraceSampleList {
             guard let self, let edited, let position = self.samples.firstIndex(where: { $0.id == edited.id }) else { return }
             self.samples[position] = edited
             self.commit()
+        }
+    }
+}
+
+@MainActor
+private final class TracePatchList {
+    let widget = Box(orientation: .vertical, spacing: 6)
+
+    var onChange: ([TracePatch]) -> Void = { _ in }
+
+    private var patches: [TracePatch]
+    private let site: (AddressAnchor) async -> TracePatchSite
+    private let list = ListBox()
+    private let emptyNote = Label(
+        str: "Choose Patch Instruction\u{2026} on an instruction to change what it does each time it is about to execute. Running traces take patches as they change.")
+
+    init(patches: [TracePatch], site: @escaping (AddressAnchor) async -> TracePatchSite) {
+        self.patches = patches
+        self.site = site
+
+        widget.marginTop = 8
+        let heading = Label(str: "Patches")
+        heading.halign = .start
+        heading.add(cssClass: "heading")
+        widget.append(child: heading)
+
+        emptyNote.halign = .start
+        emptyNote.xalign = 0
+        emptyNote.wrap = true
+        emptyNote.add(cssClass: "dim-label")
+        emptyNote.add(cssClass: "caption")
+        widget.append(child: emptyNote)
+
+        list.selectionMode = .none
+        list.add(cssClass: "boxed-list")
+        widget.append(child: list)
+
+        refresh()
+    }
+
+    func update(patches newPatches: [TracePatch]) {
+        guard newPatches != patches else { return }
+        patches = newPatches
+        refresh()
+    }
+
+    private func commit() {
+        refresh()
+        onChange(patches)
+    }
+
+    private func refresh() {
+        while let child = list.firstChild {
+            list.remove(child: child)
+        }
+        emptyNote.visible = patches.isEmpty
+        list.visible = !patches.isEmpty
+        for patch in patches {
+            list.append(child: makeRow(patch))
+        }
+    }
+
+    private func makeRow(_ patch: TracePatch) -> ListBoxRow {
+        let box = Box(orientation: .horizontal, spacing: 8)
+        box.marginStart = 10
+        box.marginEnd = 6
+        box.marginTop = 4
+        box.marginBottom = 4
+
+        let text = Box(orientation: .vertical, spacing: 2)
+        text.hexpand = true
+        let title = Label(str: patch.title)
+        title.halign = .start
+        title.ellipsize = .end
+        text.append(child: title)
+        let summary = Label(str: patch.summary)
+        summary.halign = .start
+        summary.ellipsize = .middle
+        summary.add(cssClass: "dim-label")
+        summary.add(cssClass: "caption")
+        summary.add(cssClass: "monospace")
+        text.append(child: summary)
+        box.append(child: text)
+
+        let id = patch.id
+        let editButton = Button(iconName: "document-edit-symbolic")
+        editButton.add(cssClass: "flat")
+        editButton.tooltipText = "Edit"
+        editButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.edit(id) }
+        }
+        box.append(child: editButton)
+
+        let removeButton = Button(iconName: "list-remove-symbolic")
+        removeButton.add(cssClass: "flat")
+        removeButton.tooltipText = "Remove"
+        removeButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.patches.removeAll { $0.id == id }
+                self.commit()
+            }
+        }
+        box.append(child: removeButton)
+
+        let row = ListBoxRow()
+        row.activatable = false
+        row.set(child: box)
+        return row
+    }
+
+    private func edit(_ id: TracePatch.ID) {
+        guard let patch = patches.first(where: { $0.id == id }) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let site = await self.site(patch.address)
+            TracePatchDialog.present(patch, at: site, confirmation: "_Save", over: self.widget) { [weak self] edited in
+                guard let self, let edited, let position = self.patches.firstIndex(where: { $0.id == edited.id }) else { return }
+                self.patches[position] = edited
+                self.commit()
+            }
         }
     }
 }

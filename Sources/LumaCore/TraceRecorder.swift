@@ -86,7 +86,7 @@ actor TraceRecorder {
         agentChunksContinuation.yield(AgentChunk(data: data, lost: lost))
     }
 
-    func identify(_ identities: [UInt32: TraceSampleIdentity]) {
+    func identify(_ identities: TraceProbeIdentities) {
         stream.identify(identities)
         progressChanged()
     }

@@ -16,7 +16,7 @@ final class ITraceEntryList {
     private var reader: ITraceReader
     private var selectedIndex: Int?
     private var followedCall: Swift.Range<Int> = 0..<0
-    private var page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], syscalls: [:])
+    private var page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], patchHits: [:], syscalls: [:])
     private let canvas = ScrollableCanvas(accessibleRole: .list)
     private let font: UnsafeMutablePointer<PangoFontDescription>
     private let layout: UnsafeMutablePointer<PangoLayout>
@@ -68,7 +68,7 @@ final class ITraceEntryList {
     func update(reader: ITraceReader, followedCall: Swift.Range<Int>) {
         self.reader = reader
         self.followedCall = followedCall
-        page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], syscalls: [:])
+        page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], patchHits: [:], syscalls: [:])
         sizeToEntries()
         canvas.queueDraw()
     }
@@ -151,6 +151,7 @@ final class ITraceEntryList {
             page = EntryPage(
                 range: fetched, entries: reader.entries(in: fetched),
                 sampleHits: Dictionary(grouping: reader.sampleHits(in: fetched), by: \.entryIndex),
+                patchHits: Dictionary(grouping: reader.patchHits(in: fetched), by: \.entryIndex),
                 syscalls: Dictionary(grouping: reader.syscalls(in: fetched), by: \.entryIndex))
         }
         let start = range.lowerBound - page.range.lowerBound
@@ -197,7 +198,9 @@ final class ITraceEntryList {
     }
 
     private func entryMarks(at index: Int) -> TraceMarks {
-        TraceMarks(hits: page.sampleHits[index] ?? [], syscalls: page.syscalls[index] ?? [], scope: .block)
+        TraceMarks(
+            sampleHits: page.sampleHits[index] ?? [], patchHits: page.patchHits[index] ?? [], syscalls: page.syscalls[index] ?? [],
+            scope: .block)
     }
 
     private func installPointerSelection() {
@@ -267,5 +270,6 @@ private struct EntryPage {
     let range: Swift.Range<Int>
     let entries: [TraceEntry]
     let sampleHits: [Int: [TraceSampleHit]]
+    let patchHits: [Int: [TracePatchHit]]
     let syscalls: [Int: [TraceSyscall]]
 }

@@ -270,7 +270,8 @@ struct TracerConfigView: View {
                 Spacer(minLength: 0)
             }
             TraceSetupSection(
-                setup: $config.traceSetup, modules: sessionModules, registers: sampleRegisters, syscallTable: sessionSyscallTable)
+                setup: $config.traceSetup, modules: sessionModules, registers: sampleRegisters, syscallTable: sessionSyscallTable,
+                patchSite: patchSite)
                 .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
                 .padding([.horizontal, .bottom], 16)
         }
@@ -290,6 +291,11 @@ struct TracerConfigView: View {
 
     private var sessionSyscallTable: SyscallTable? {
         instrumentSession.flatMap { engine.syscallTable(sessionID: $0.id) }
+    }
+
+    private func patchSite(_ anchor: AddressAnchor) async -> TracePatchSite {
+        guard let session = instrumentSession else { return TracePatchSite(registers: [], instruction: nil) }
+        return await engine.tracePatchSite(sessionID: session.id, anchor: anchor)
     }
 
     private var shouldShowEmptyHero: Bool {

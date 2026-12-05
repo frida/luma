@@ -18,6 +18,7 @@ final class ITraceDetailView {
     private let baseCaption: String
     private let startFormatter: DateFormatter
     private let scopeLabel: Label
+    private let patchHitsLabel: Label
     private let recordingSummary: TraceRecordingSummaryLabel
     private let lostSeparator: Label
     private let lostLabel: Label
@@ -133,6 +134,13 @@ final class ITraceDetailView {
         scopeLabel.add(cssClass: "caption")
         headerLeft.append(child: scopeLabel)
         Self.show(scopeOf: trace, in: scopeLabel)
+
+        patchHitsLabel = Label(str: "")
+        patchHitsLabel.halign = .start
+        patchHitsLabel.add(cssClass: "dim-label")
+        patchHitsLabel.add(cssClass: "caption")
+        patchHitsLabel.visible = false
+        headerLeft.append(child: patchHitsLabel)
 
         headerRow.append(child: headerLeft)
 
@@ -296,6 +304,7 @@ final class ITraceDetailView {
         reader = newReader
         readerRevision = refresh.target.revision
         captionLabel.setText(str: baseCaption)
+        Self.show(patchHitsOf: newReader, in: patchHitsLabel)
         disassembler = nil
 
         guard !newReader.functionCalls.isEmpty else {
@@ -615,6 +624,12 @@ final class ITraceDetailView {
         label.label = trace.scope.summary.map { "Scope: \($0)" } ?? ""
         label.tooltipText = trace.scope.details
         label.visible = trace.scope.summary != nil
+    }
+
+    private static func show(patchHitsOf reader: ITraceReader, in label: Label) {
+        label.label = reader.patchHitSummary ?? ""
+        label.tooltipText = reader.patchListing
+        label.visible = reader.patchHitSummary != nil
     }
 
     private static func show(lostOf trace: ITrace, in label: Label, after separator: Label) {

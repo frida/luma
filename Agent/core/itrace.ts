@@ -2,7 +2,9 @@ import {
     TraceBuffer,
     TraceBufferReader,
     TraceSession,
+    type BranchOutcome,
     type OverrunPolicy,
+    type PatchSpec,
     type SampleRead,
     type SampleSource,
     type SampleSpec,
@@ -29,7 +31,7 @@ export interface TraceOptions {
     post: PostMessage;
     buffer: BufferOptions;
     scope: ScopeOptions | null;
-    samples: SampleOptions[];
+    probes: ProbeOptions;
     maxBytes?: number;
 }
 
@@ -48,6 +50,11 @@ export type ScopeTargetOptions =
     | { type: "module"; name: string }
     | { type: "range"; start: AnchorJSON; size: number };
 
+export interface ProbeOptions {
+    samples: SampleOptions[];
+    patches: PatchOptions[];
+}
+
 export type SampleOptions = SampleSiteOptions & {
     id: string;
     origin: SampleOrigin;
@@ -65,6 +72,19 @@ export type SampleSiteOptions =
 export type SampleOrigin =
     | { setup: string }
     | { syscallArgument: number };
+
+export interface PatchOptions {
+    id: string;
+    address: AnchorJSON;
+    label: string | null;
+    title: string;
+    patch: PatchKindOptions;
+}
+
+export type PatchKindOptions =
+    | { type: "set-register"; register: string; value: string }
+    | { type: "skip" }
+    | { type: "branch"; outcome: BranchOutcome };
 
 export interface StartDetails {
     hookTarget?: string | null;
@@ -88,8 +108,9 @@ export class Trace {
     #scope: ResolvedScope | null;
     #buffer: TraceBuffer;
     #session: TraceSession;
-    #samples = new Map<string, AppliedSample>();
-    #initialSamples: SampleChanges;
+    #samples: AppliedProbes<SampleOptions>;
+    #patches: AppliedProbes<PatchOptions>;
+    #initialProbes: ProbeChanges;
     #post: PostMessage;
     #maxBytes: number;
 
@@ -108,7 +129,10 @@ export class Trace {
         this.#buffer = TraceBuffer.create(opts.buffer);
         this.#session = new TraceSession(opts.target, this.#buffer,
             (this.#scope !== null) ? { scope: this.#scope.session } : {});
-        this.#initialSamples = this.#changeSamples(opts.samples);
+        const session = this.#session;
+        this.#samples = new AppliedProbes(options => session.addSample(resolveSample(options)), id => session.removeSample(id));
+        this.#patches = new AppliedProbes(options => session.addPatch(resolvePatch(options)), id => session.removePatch(id));
+        this.#initialProbes = this.#changeProbes(opts.probes);
     }
 
     start(details: StartDetails, requestStop: () => void): void {
@@ -122,10 +146,10 @@ export class Trace {
         }
     }
 
-    applySamples(next: SampleOptions[]): void {
-        const changes = this.#changeSamples(next);
-        if (changes.samples.length !== 0 || changes.skippedSamples.length !== 0) {
-            this.#post("itrace:samples", { sessionId: this.sessionId, ...changes });
+    applyProbes(next: ProbeOptions): void {
+        const changes = this.#changeProbes(next);
+        if (Object.values(changes).some(changed => changed.length !== 0)) {
+            this.#post("itrace:probes", { sessionId: this.sessionId, ...changes });
         }
     }
 
@@ -154,7 +178,7 @@ export class Trace {
             origin: this.origin,
             buffer: this.#bufferOptions,
             scope: this.#scope?.applied ?? null,
-            ...this.#initialSamples,
+            ...this.#initialProbes,
             bufferLocation: this.#buffer.location,
             hookTarget: details.hookTarget ?? null,
             prologueBytes: details.prologueBytes ? bufferToHex(details.prologueBytes) : null,
@@ -169,32 +193,15 @@ export class Trace {
         return drain;
     }
 
-    #changeSamples(next: SampleOptions[]): SampleChanges {
-        const wanted = new Map(next.map(options => [options.id, { options, key: canonicalJSON(options) }]));
-        for (const [id, applied] of this.#samples) {
-            if (wanted.get(id)?.key !== applied.key) {
-                if (applied.sessionId !== null) {
-                    this.#session.removeSample(applied.sessionId);
-                }
-                this.#samples.delete(id);
-            }
-        }
-
-        const changes: SampleChanges = { samples: [], skippedSamples: [] };
-        for (const [id, { options, key }] of wanted) {
-            if (this.#samples.has(id)) {
-                continue;
-            }
-            try {
-                const sessionId = this.#session.addSample(resolveSample(options));
-                this.#samples.set(id, { key, sessionId });
-                changes.samples.push({ id: sessionId, origin: options.origin, label: options.label });
-            } catch (e) {
-                this.#samples.set(id, { key, sessionId: null });
-                changes.skippedSamples.push({ title: options.title, reason: (e instanceof Error) ? e.message : String(e) });
-            }
-        }
-        return changes;
+    #changeProbes(next: ProbeOptions): ProbeChanges {
+        const samples = this.#samples.change(next.samples);
+        const patches = this.#patches.change(next.patches);
+        return {
+            samples: samples.added.map(({ id, options }) => ({ id, origin: options.origin, label: options.label })),
+            skippedSamples: samples.skipped,
+            patches: patches.added.map(({ id, options }) => ({ id, patch: options.id, label: options.label })),
+            skippedPatches: patches.skipped,
+        };
     }
 
     #startDrainTimer(reader: TraceBufferReader, requestStop: () => void): void {
@@ -211,14 +218,65 @@ export class Trace {
     }
 }
 
-interface AppliedSample {
+class AppliedProbes<T extends { id: string; title: string }> {
+    #applied = new Map<string, AppliedProbe>();
+    #add: (options: T) => number;
+    #remove: (sessionId: number) => void;
+
+    constructor(add: (options: T) => number, remove: (sessionId: number) => void) {
+        this.#add = add;
+        this.#remove = remove;
+    }
+
+    change(next: T[]): AppliedChanges<T> {
+        const wanted = new Map(next.map(options => [options.id, { options, key: canonicalJSON(options) }]));
+        for (const [id, applied] of this.#applied) {
+            if (wanted.get(id)?.key !== applied.key) {
+                if (applied.sessionId !== null) {
+                    this.#remove(applied.sessionId);
+                }
+                this.#applied.delete(id);
+            }
+        }
+
+        const changes: AppliedChanges<T> = { added: [], skipped: [] };
+        for (const [id, { options, key }] of wanted) {
+            if (this.#applied.has(id)) {
+                continue;
+            }
+            try {
+                const sessionId = this.#add(options);
+                this.#applied.set(id, { key, sessionId });
+                changes.added.push({ id: sessionId, options });
+            } catch (e) {
+                this.#applied.set(id, { key, sessionId: null });
+                changes.skipped.push({ title: options.title, reason: (e instanceof Error) ? e.message : String(e) });
+            }
+        }
+        return changes;
+    }
+}
+
+interface AppliedProbe {
     key: string;
     sessionId: number | null;
 }
 
-interface SampleChanges {
+interface AppliedChanges<T> {
+    added: { id: number; options: T }[];
+    skipped: SkippedProbe[];
+}
+
+interface ProbeChanges {
     samples: { id: number; origin: SampleOrigin; label: string | null }[];
-    skippedSamples: { title: string; reason: string }[];
+    skippedSamples: SkippedProbe[];
+    patches: { id: number; patch: string; label: string | null }[];
+    skippedPatches: SkippedProbe[];
+}
+
+interface SkippedProbe {
+    title: string;
+    reason: string;
 }
 
 function resolveSample(options: SampleOptions): SampleSpec {
@@ -235,6 +293,22 @@ function resolveSample(options: SampleOptions): SampleSpec {
         throw new Error(whyUnresolved(options.address));
     }
     return { address, ...details };
+}
+
+function resolvePatch(options: PatchOptions): PatchSpec {
+    const address = resolveAnchor(options.address);
+    if (address === null) {
+        throw new Error(whyUnresolved(options.address));
+    }
+    const { patch } = options;
+    switch (patch.type) {
+        case "set-register":
+            return { type: patch.type, address, register: patch.register, value: uint64(patch.value) };
+        case "skip":
+            return { type: patch.type, address };
+        case "branch":
+            return { type: patch.type, address, outcome: patch.outcome };
+    }
 }
 
 function whyUnresolved(anchor: AnchorJSON): string {

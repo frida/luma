@@ -81,6 +81,7 @@ public final class Engine {
     public internal(set) var childSelectionRequest: ChildSelectionRequest?
     public private(set) var threadTraceProposal: ThreadTraceProposal?
     public private(set) var traceSampleProposal: TraceSampleProposal?
+    public private(set) var tracePatchProposal: TracePatchProposal?
     private var remoteInstrumentAgents: [UUID: InstrumentAgentState] = [:]
 
     public let eventLog = EventLog()
@@ -181,6 +182,7 @@ public final class Engine {
     @ObservationIgnored private var finalTraceWaiters: [UUID: [AsyncStream<Void>.Continuation]] = [:]
     @ObservationIgnored private var threadTraceProposalAnswer: CheckedContinuation<TraceBuffer?, Never>?
     @ObservationIgnored private var traceSampleProposalAnswer: CheckedContinuation<TraceSample?, Never>?
+    @ObservationIgnored private var tracePatchProposalAnswer: CheckedContinuation<TracePatch?, Never>?
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
     public var traceCacheInvalidations: AsyncStream<TraceCacheInvalidation> { _traceCacheInvalidations.makeStream() }
@@ -4008,6 +4010,7 @@ public final class Engine {
         }
         if facts.mapping == .executable, !traceSampleRegisters(sessionID: sessionID).isEmpty {
             actions.append(traceSampleAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
+            actions.append(tracePatchAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
         }
         return actions
     }
@@ -4083,6 +4086,52 @@ public final class Engine {
         let answer = traceSampleProposalAnswer
         traceSampleProposalAnswer = nil
         answer?.resume(returning: sample)
+    }
+
+    private func tracePatchAction(sessionID: UUID, address: UInt64, anchor: AddressAnchor?) -> AddressAction {
+        AddressAction(
+            title: "Patch Instruction\u{2026}",
+            systemImage: "bandage",
+            perform: { [weak self] in
+                guard let self else { return nil }
+                let site = await self.tracePatchSite(sessionID: sessionID, address: address)
+                let proposed = TracePatch(
+                    address: anchor ?? self.node(forSessionID: sessionID)?.anchor(for: address) ?? .absolute(address),
+                    kind: site.proposedKind)
+                guard let patch = await self.proposeTracePatch(proposed, at: site) else { return nil }
+                var setup = self.traceSetup(sessionID: sessionID)
+                setup.patches.append(patch)
+                await self.setTraceSetup(setup, sessionID: sessionID)
+                return nil
+            }
+        )
+    }
+
+    private func proposeTracePatch(_ patch: TracePatch, at site: TracePatchSite) async -> TracePatch? {
+        answerTracePatchProposal(with: nil)
+        return await withCheckedContinuation { answer in
+            tracePatchProposalAnswer = answer
+            tracePatchProposal = TracePatchProposal(patch: patch, site: site)
+        }
+    }
+
+    public func answerTracePatchProposal(with patch: TracePatch?) {
+        tracePatchProposal = nil
+        let answer = tracePatchProposalAnswer
+        tracePatchProposalAnswer = nil
+        answer?.resume(returning: patch)
+    }
+
+    public func tracePatchSite(sessionID: UUID, anchor: AddressAnchor) async -> TracePatchSite {
+        await tracePatchSite(sessionID: sessionID, address: await resolve(sessionID: sessionID, anchor: anchor))
+    }
+
+    private func tracePatchSite(sessionID: UUID, address: UInt64?) async -> TracePatchSite {
+        let registers = session(id: sessionID)?.processInfo.map { TracePatch.registers(forArchitecture: $0.arch) } ?? []
+        guard let address, let disassembler = disassembler(forSessionID: sessionID) else {
+            return TracePatchSite(registers: registers, instruction: nil)
+        }
+        return TracePatchSite(registers: registers, instruction: await disassembler.tracePatchInstruction(at: address))
     }
 
     public func traceSampleRegisters(sessionID: UUID) -> [String] {

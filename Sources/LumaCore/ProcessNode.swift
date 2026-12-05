@@ -414,8 +414,8 @@ public final class ProcessNode: Identifiable {
 
                 let hookTarget = dict["hookTarget"] as? String
                 let prologueBytes = dict["prologueBytes"] as? String
-                let samples = Self.sampleIdentities(dict["samples"])
-                reportSkippedSamples(dict["skippedSamples"])
+                let probes = Self.probeIdentities(dict)
+                reportSkippedProbes(dict)
                 Task { @MainActor in
                     await self.handleITraceStart(
                         token: token,
@@ -423,19 +423,19 @@ public final class ProcessNode: Identifiable {
                         origin: origin,
                         buffer: buffer,
                         scope: scope,
-                        samples: samples,
+                        probes: probes,
                         bufferLocation: bufferLocation,
                         hookTarget: hookTarget,
                         prologueBytes: prologueBytes)
                 }
                 return true
 
-            case "itrace:samples":
+            case "itrace:probes":
                 guard let sessionId = dict["sessionId"] as? String else { return false }
-                let samples = Self.sampleIdentities(dict["samples"])
-                reportSkippedSamples(dict["skippedSamples"])
+                let probes = Self.probeIdentities(dict)
+                reportSkippedProbes(dict)
                 Task { @MainActor in
-                    await self.pendingTraces[sessionId]?.recorder.identify(samples)
+                    await self.pendingTraces[sessionId]?.recorder.identify(probes)
                 }
                 return true
 
@@ -2076,7 +2076,7 @@ public final class ProcessNode: Identifiable {
         origin: ITrace.Origin,
         buffer: TraceBuffer,
         scope: TraceScope,
-        samples: [UInt32: TraceSampleIdentity],
+        probes: TraceProbeIdentities,
         bufferLocation: String,
         hookTarget: String?,
         prologueBytes: String?
@@ -2098,7 +2098,7 @@ public final class ProcessNode: Identifiable {
         pendingTraces[sessionId] = pending
         emitRunningTrace(pending, progress: recorder.initialProgress)
         followUpdates(of: pending, sessionId: sessionId)
-        await recorder.identify(samples)
+        await recorder.identify(probes)
 
         let drain = await negotiateDrain(sessionId: sessionId, bufferLocation: bufferLocation)
         pendingTraces[sessionId]?.drain = drain
@@ -2158,20 +2158,34 @@ public final class ProcessNode: Identifiable {
         }
     }
 
-    private static func sampleIdentities(_ raw: Any?) -> [UInt32: TraceSampleIdentity] {
+    private static func probeIdentities(_ dict: [String: Any]) -> TraceProbeIdentities {
+        TraceProbeIdentities(
+            samples: identities(dict["samples"]) { object in
+                TraceSampleOrigin(agentJSON: object["origin"]).map { TraceSampleIdentity(origin: $0, label: object["label"] as? String) }
+            },
+            patches: identities(dict["patches"]) { object in
+                (object["patch"] as? String).flatMap(UUID.init(uuidString:)).map {
+                    TracePatchIdentity(patch: $0, label: object["label"] as? String)
+                }
+            })
+    }
+
+    private static func identities<Identity>(_ raw: Any?, _ identity: ([String: Any]) -> Identity?) -> [UInt32: Identity] {
         let objects = raw as? [[String: Any]] ?? []
         return Dictionary(
-            objects.compactMap { object -> (UInt32, TraceSampleIdentity)? in
-                guard let id = object["id"] as? Int, let origin = TraceSampleOrigin(agentJSON: object["origin"]) else { return nil }
-                return (UInt32(id), TraceSampleIdentity(origin: origin, label: object["label"] as? String))
+            objects.compactMap { object -> (UInt32, Identity)? in
+                guard let id = object["id"] as? Int, let identity = identity(object) else { return nil }
+                return (UInt32(id), identity)
             }
         ) { _, latest in latest }
     }
 
-    private func reportSkippedSamples(_ raw: Any?) {
-        for skipped in raw as? [[String: Any]] ?? [] {
-            guard let title = skipped["title"] as? String, let reason = skipped["reason"] as? String else { continue }
-            yieldEngineEvent(subsystem: "itrace", level: .warning, text: "Left the sample “\(title)” out of the trace: \(reason)")
+    private func reportSkippedProbes(_ dict: [String: Any]) {
+        for (key, noun) in [("skippedSamples", "sample"), ("skippedPatches", "patch")] {
+            for skipped in dict[key] as? [[String: Any]] ?? [] {
+                guard let title = skipped["title"] as? String, let reason = skipped["reason"] as? String else { continue }
+                yieldEngineEvent(subsystem: "itrace", level: .warning, text: "Left the \(noun) “\(title)” out of the trace: \(reason)")
+            }
         }
     }
 

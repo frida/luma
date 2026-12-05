@@ -2,7 +2,7 @@ import type _Java from "frida-java-bridge";
 import type { OverrunPolicy } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace, type BufferOptions, type SampleOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { Trace, type BufferOptions, type ProbeOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
@@ -11,9 +11,8 @@ interface TracerConfig {
     callCounters?: Record<string, number>;
 }
 
-interface TraceSetupConfig {
+interface TraceSetupConfig extends ProbeOptions {
     scope: ScopeOptions | null;
-    samples: SampleOptions[];
 }
 
 interface ThreadTraceConfig {
@@ -164,7 +163,7 @@ class Tracer {
         this.#config = next;
 
         for (const trace of this.#activeTraces.values()) {
-            trace.applySamples(next.traceSetup.samples);
+            trace.applyProbes(next.traceSetup);
         }
         this.#applyThreadTraces(next.threadTraces ?? []);
     }
@@ -289,7 +288,7 @@ class Tracer {
                             post: tracer.#post,
                             buffer: { capacity: arming.maxBytesPerInvocation, overrun: arming.overrun },
                             scope: tracer.#config.traceSetup.scope,
-                            samples: tracer.#config.traceSetup.samples,
+                            probes: tracer.#config.traceSetup,
                             maxBytes: (arming.overrun === "drop-newest") ? arming.maxBytesPerInvocation : undefined,
                         }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
                         if (started) {
@@ -403,7 +402,7 @@ class Tracer {
                 post: this.#post,
                 buffer: config.buffer,
                 scope: this.#config.traceSetup.scope,
-                samples: this.#config.traceSetup.samples,
+                probes: this.#config.traceSetup,
             }, {});
         }
     }

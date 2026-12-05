@@ -173,6 +173,13 @@ private func fetchFunctionEnd(hex: String) async -> UInt64? {
         return targets
     }
 
+    public func tracePatchInstruction(at address: UInt64) async -> TracePatchInstruction? {
+        await beginRequest()
+        let raw = await r2.cmd("pdj 1 @ 0x\(String(address, radix: 16))").output ?? ""
+        guard let op = (try? JSONDecoder().decode([R2InstructionOp].self, from: Data(raw.utf8)))?.first else { return nil }
+        return TracePatchInstruction(text: StyledText.parseAnsi(op.disasm).plainText, flowType: op.type, arch: processInfo.arch)
+    }
+
     public func runCommand(_ command: String) async -> R2CommandResult {
         await beginRequest()
         return await r2.cmd(command)
@@ -845,6 +852,11 @@ private struct R2BasicBlockEntry: Decodable {
 struct DisassemblyFlow {
     let branch: UInt64?
     let call: UInt64?
+}
+
+private struct R2InstructionOp: Decodable {
+    let disasm: String
+    let type: String
 }
 
 private struct R2FlowOp: Decodable {

@@ -66,6 +66,7 @@ public struct ITraceMetadata: Codable, Sendable {
     public let prologueBytes: String?
     public let scope: Scope?
     public let samples: [TraceSampleDefinition]?
+    public let patches: [TracePatchDefinition]?
     public let syscallTable: SyscallTable?
     public let regSpecs: [RegisterSpec]
     public let startContext: String?
@@ -95,6 +96,7 @@ public struct ITraceMetadata: Codable, Sendable {
         public let bytes: String?
         public let module: ModuleRef?
         public let writes: [[Int]]
+        public var key: String?
         public var startsFunction: Bool?
 
         public struct ModuleRef: Codable, Sendable {
@@ -116,18 +118,38 @@ public struct ITraceMetadata: Codable, Sendable {
     }
 }
 
+struct TraceProbeIdentities: Sendable {
+    var samples: [UInt32: TraceSampleIdentity] = [:]
+    var patches: [UInt32: TracePatchIdentity] = [:]
+}
+
 struct TraceSampleIdentity: Sendable {
     let origin: TraceSampleOrigin
     let label: String?
 }
 
-enum TraceRecordKind: UInt64 {
+struct TracePatchIdentity: Sendable {
+    let patch: UUID
+    let label: String?
+}
+
+enum TraceRecordKind {
     case block
-    case sample
+    case probe(TraceProbeKind)
 
     init?(header: UInt64) {
-        self.init(rawValue: (header >> 48) & 7)
+        switch (header >> 48) & 7 {
+        case 0: self = .block
+        case 1: self = .probe(.sample)
+        case 2: self = .probe(.patch)
+        default: return nil
+        }
     }
+}
+
+enum TraceProbeKind {
+    case sample
+    case patch
 }
 
 public enum ITraceDecoder {
@@ -139,11 +161,13 @@ public enum ITraceDecoder {
         private(set) var undescribedRecords = 0
         private var scope: [String: Any]?
         private var sampleEvents: [SampleEvent] = []
-        private var sampleIdentities: [UInt32: TraceSampleIdentity] = [:]
+        private var patchEvents: [PatchEvent] = []
+        private var identities = TraceProbeIdentities()
         private var regSpecs: [[String: Any]] = []
         private var startContext: String?
         private var serializedBlocks = Data()
-        private var describedBlocks: Set<UInt64> = []
+        private var recordKeys: [UInt64: UInt64] = [:]
+        private var layoutKeys: [BlockLayout: UInt64] = [:]
         private var unparsedTail: [UInt8] = []
         private var records = Data()
 
@@ -154,8 +178,9 @@ public enum ITraceDecoder {
             return parsed
         }
 
-        mutating func identify(_ identities: [UInt32: TraceSampleIdentity]) {
-            sampleIdentities.merge(identities) { _, latest in latest }
+        mutating func identify(_ newIdentities: TraceProbeIdentities) {
+            identities.samples.merge(newIdentities.samples) { _, latest in latest }
+            identities.patches.merge(newIdentities.patches) { _, latest in latest }
         }
 
         func metadataJSON(hookTarget: String?, prologueBytes: String?, syscallTable: SyscallTable?) -> Data {
@@ -171,6 +196,9 @@ public enum ITraceDecoder {
             if let startContext { metadata["startContext"] = startContext }
             if !sampleEvents.isEmpty, !regSpecs.isEmpty {
                 metadata["samples"] = sampleDefinitionsJSON()
+            }
+            if !patchEvents.isEmpty, !regSpecs.isEmpty {
+                metadata["patches"] = patchDefinitionsJSON()
             }
 
             var json = try! JSONSerialization.data(withJSONObject: metadata)
@@ -203,7 +231,7 @@ public enum ITraceDecoder {
                     switch TraceRecordKind(header: header) {
                     case .block:
                         appendBlockRecord(record, header: header)
-                    case .sample:
+                    case .probe:
                         records.append(record.baseAddress!.assumingMemoryBound(to: UInt8.self), count: record.count)
                     case nil:
                         break
@@ -225,24 +253,18 @@ public enum ITraceDecoder {
         }
 
         private mutating func appendBlockRecord(_ record: UnsafeRawBufferPointer, header: UInt64) {
-            let blockAddress = blockAddress(fromRecordHeader: header)
-            guard describedBlocks.contains(blockAddress) else {
+            guard let key = recordKeys[blockAddress(fromRecordHeader: header)] else {
                 undescribedRecords += 1
                 return
             }
-            withUnsafeBytes(of: blockAddress.littleEndian) { records.append($0.bindMemory(to: UInt8.self)) }
+            withUnsafeBytes(of: key.littleEndian) { records.append($0.bindMemory(to: UInt8.self)) }
             records.append(record.baseAddress!.assumingMemoryBound(to: UInt8.self) + 8, count: record.count - 8)
         }
 
         private mutating func handleEvent(type: UInt32, payload: [UInt8]) {
             switch type {
             case 1:
-                let block = parseCompileEvent(payload, at: 0, size: payload.count)
-                describedBlocks.insert(block["address"] as! UInt64)
-                if !serializedBlocks.isEmpty {
-                    serializedBlocks.append(UInt8(ascii: ","))
-                }
-                serializedBlocks.append(try! JSONSerialization.data(withJSONObject: serializeBlockForJSON(block)))
+                describe(parseCompileEvent(payload, at: 0, size: payload.count))
 
             case 2:
                 regSpecs = parseStartEvent(payload, at: 0, size: payload.count)
@@ -254,6 +276,9 @@ public enum ITraceDecoder {
             case 5:
                 sampleEvents.append(SampleEvent(payload))
 
+            case 6:
+                patchEvents.append(PatchEvent(payload))
+
             case 7:
                 scope = parseScopeEvent(payload)
 
@@ -262,10 +287,40 @@ public enum ITraceDecoder {
             }
         }
 
+        private mutating func describe(_ block: [String: Any]) {
+            let address = block["address"] as! UInt64
+            let layout = BlockLayout(block)
+            if let key = layoutKeys[layout] {
+                recordKeys[address] = key
+                return
+            }
+
+            let key = recordKeys[address] == nil ? address : ITraceDecoder.relaidBlockKeys | UInt64(layoutKeys.count)
+            layoutKeys[layout] = key
+            recordKeys[address] = key
+
+            var described = block
+            if key != address {
+                described["key"] = key
+            }
+            if !serializedBlocks.isEmpty {
+                serializedBlocks.append(UInt8(ascii: ","))
+            }
+            serializedBlocks.append(try! JSONSerialization.data(withJSONObject: serializeBlockForJSON(described)))
+        }
+
         private func sampleDefinitionsJSON() -> Any {
             let registerNames = regSpecs.map { $0["name"] as! String }
             let definitions = sampleEvents.map { event in
-                event.definition(identity: sampleIdentities[event.id], registerNames: registerNames)
+                event.definition(identity: identities.samples[event.id], registerNames: registerNames)
+            }
+            return try! JSONSerialization.jsonObject(with: JSONEncoder().encode(definitions))
+        }
+
+        private func patchDefinitionsJSON() -> Any {
+            let registerNames = regSpecs.map { $0["name"] as! String }
+            let definitions = patchEvents.compactMap { event in
+                event.definition(identity: identities.patches[event.id], registerNames: registerNames)
             }
             return try! JSONSerialization.jsonObject(with: JSONEncoder().encode(definitions))
         }
@@ -315,13 +370,60 @@ public enum ITraceDecoder {
         }
     }
 
+    private struct BlockLayout: Hashable {
+        let address: UInt64
+        let size: Int
+        let recordSize: Int
+        let terminator: Int
+        let writes: [[Int]]
+
+        init(_ block: [String: Any]) {
+            address = block["address"] as! UInt64
+            size = block["size"] as! Int
+            recordSize = block["record_size"] as! Int
+            terminator = block["terminator"] as! Int
+            writes = block["writes"] as! [[Int]]
+        }
+    }
+
+    private static let relaidBlockKeys: UInt64 = 0x7fff_0000_0000_0000
+
+    private struct PatchEvent {
+        let id: UInt32
+        let address: UInt64
+        let kind: UInt32
+        let value: UInt64
+        let register: Int
+        let outcome: UInt32
+
+        init(_ payload: [UInt8]) {
+            address = readUInt64(payload, at: 0)
+            id = readUInt32(payload, at: 8)
+            kind = readUInt32(payload, at: 12)
+            value = readUInt64(payload, at: 16)
+            register = Int(readUInt32(payload, at: 24))
+            outcome = readUInt32(payload, at: 28)
+        }
+
+        func definition(identity: TracePatchIdentity?, registerNames: [String]) -> TracePatchDefinition? {
+            let patchKind: TracePatchKind
+            switch kind {
+            case 1: patchKind = .setRegister(registerNames[register], value: value)
+            case 2: patchKind = .skip
+            case 3: patchKind = .branch(outcome == 1 ? .taken : .notTaken)
+            default: return nil
+            }
+            return TracePatchDefinition(id: id, patch: identity?.patch, label: identity?.label, instruction: address, kind: patchKind)
+        }
+    }
+
     private static let recordSizeShift: UInt64 = 48
 
     static func recordSize(ofHeader header: UInt64) -> Int {
         Int((header >> recordSizeShift) & 0xfff8)
     }
 
-    static func sampleID(ofHeader header: UInt64) -> UInt32 {
+    static func probeID(ofHeader header: UInt64) -> UInt32 {
         UInt32(truncatingIfNeeded: header & 0xffff_ffff_ffff)
     }
 
@@ -400,6 +502,9 @@ public enum ITraceDecoder {
         if let addr = json["address"] as? UInt64 {
             json["address"] = String(format: "0x%llx", addr)
         }
+        if let key = json["key"] as? UInt64 {
+            json["key"] = String(format: "0x%llx", key)
+        }
         json.removeValue(forKey: "record_size")
         return json
     }
@@ -467,7 +572,7 @@ public enum ITraceDecoder {
 
         guard !meaningfulAddresses.isEmpty else { return }
 
-        let (entries, sampleRecords) = decodeEntries(traceData, metadata: metadata)
+        let (entries, recordKeys, probeRecords) = decodeEntries(traceData, metadata: metadata)
         guard !entries.isEmpty else { return }
 
         let firstMeaningfulIdx = entries.firstIndex { $0.blockName.contains("!") }
@@ -475,7 +580,8 @@ public enum ITraceDecoder {
         guard let firstMeaningfulIdx, let lastMeaningfulIdx else { return }
 
         var cleanEntries = Array(entries[firstMeaningfulIdx...lastMeaningfulIdx])
-        let cleanSampleRecords = Array(sampleRecords[firstMeaningfulIdx...lastMeaningfulIdx])
+        var cleanRecordKeys = Array(recordKeys[firstMeaningfulIdx...lastMeaningfulIdx])
+        let cleanProbeRecords = Array(probeRecords[firstMeaningfulIdx...lastMeaningfulIdx])
 
         var mergedBlockSpec: ITraceMetadata.BlockSpec?
 
@@ -533,6 +639,7 @@ public enum ITraceDecoder {
                     writes: mergedWrites.map { [$0.blockOffset, $0.registerIndex] }
                 )
 
+                cleanRecordKeys[0] = hookTarget
                 cleanEntries[0] = TraceEntry(
                     blockAddress: hookTarget,
                     blockSize: mergedBytesData.count,
@@ -551,36 +658,40 @@ public enum ITraceDecoder {
         }
         metadata.blocks = cleanBlocks
 
-        traceData = rebuildTraceData(entries: cleanEntries, sampleRecords: cleanSampleRecords, metadata: metadata)
+        traceData = rebuildTraceData(
+            entries: cleanEntries, recordKeys: cleanRecordKeys, probeRecords: cleanProbeRecords, metadata: metadata)
 
         if let data = try? JSONEncoder().encode(metadata) {
             metadataJSON = data
         }
     }
 
-    private static func decodeEntries(_ traceData: Data, metadata: ITraceMetadata) -> (entries: [TraceEntry], sampleRecords: [Data]) {
-        let blocksByAddress = Dictionary(
+    private static func decodeEntries(
+        _ traceData: Data, metadata: ITraceMetadata
+    ) -> (entries: [TraceEntry], recordKeys: [UInt64], probeRecords: [Data]) {
+        let blocksByKey = Dictionary(
             metadata.blocks.compactMap { block -> (UInt64, ITraceMetadata.BlockSpec)? in
-                guard let addr = parseHexAddress(block.address) else { return nil }
-                return (addr, block)
+                guard let key = parseHexAddress(block.key ?? block.address) else { return nil }
+                return (key, block)
             },
             uniquingKeysWith: { first, _ in first }
         )
 
         var entries: [TraceEntry] = []
-        var sampleRecords: [Data] = []
-        var pendingSampleRecords = Data()
+        var recordKeys: [UInt64] = []
+        var probeRecords: [Data] = []
+        var pendingProbeRecords = Data()
 
         var offset = 0
         let bytes = [UInt8](traceData)
 
         while offset + 8 <= bytes.count {
-            let blockAddress = readUInt64(bytes, at: offset)
+            let recordKey = readUInt64(bytes, at: offset)
 
-            guard let block = blocksByAddress[blockAddress] else {
-                guard TraceRecordKind(header: blockAddress) == .sample else { break }
-                let recordEnd = offset + recordSize(ofHeader: blockAddress)
-                pendingSampleRecords.append(contentsOf: bytes[offset..<recordEnd])
+            guard let block = blocksByKey[recordKey] else {
+                guard case .probe = TraceRecordKind(header: recordKey) else { break }
+                let recordEnd = offset + recordSize(ofHeader: recordKey)
+                pendingProbeRecords.append(contentsOf: bytes[offset..<recordEnd])
                 offset = recordEnd
                 continue
             }
@@ -620,25 +731,26 @@ public enum ITraceDecoder {
             }
 
             entries.append(TraceEntry(
-                blockAddress: blockAddress,
+                blockAddress: parseHexAddress(block.address)!,
                 blockSize: block.size,
                 blockName: block.name,
                 registerWrites: writes
             ))
-            sampleRecords.append(pendingSampleRecords)
-            pendingSampleRecords = Data()
+            recordKeys.append(recordKey)
+            probeRecords.append(pendingProbeRecords)
+            pendingProbeRecords = Data()
         }
 
-        return (entries, sampleRecords)
+        return (entries, recordKeys, probeRecords)
     }
 
-    private static func rebuildTraceData(entries: [TraceEntry], sampleRecords: [Data], metadata: ITraceMetadata) -> Data {
+    private static func rebuildTraceData(entries: [TraceEntry], recordKeys: [UInt64], probeRecords: [Data], metadata: ITraceMetadata) -> Data {
         var out = Data()
 
-        for (entry, records) in zip(entries, sampleRecords) {
+        for ((entry, recordKey), records) in zip(zip(entries, recordKeys), probeRecords) {
             out.append(records)
-            var addr = entry.blockAddress
-            out.append(Data(bytes: &addr, count: 8))
+            var key = recordKey
+            out.append(Data(bytes: &key, count: 8))
 
             for write in entry.registerWrites {
                 guard write.registerIndex < metadata.regSpecs.count else { continue }

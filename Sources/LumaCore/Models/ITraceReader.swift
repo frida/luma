@@ -10,6 +10,20 @@ public struct ITraceReader: Sendable {
     public var scope: ITraceMetadata.Scope? { layout.scope }
     public var sampleDefinitions: [TraceSampleDefinition] { layout.sampleDefinitions }
     public var sampleHitCount: Int { index.samples.count }
+    public var patchDefinitions: [TracePatchDefinition] { layout.patchDefinitions }
+    public var patchHitCount: Int { index.patches.count }
+
+    public var patchHitSummary: String? {
+        switch patchHitCount {
+        case 0: nil
+        case 1: "1 patch hit"
+        default: "\(patchHitCount) patch hits"
+        }
+    }
+
+    public var patchListing: String {
+        patchDefinitions.map { "\(HexAddress.string($0.instruction)) \u{00B7} \($0.title)" }.joined(separator: "\n")
+    }
     public var syscallCount: Int { index.syscalls.count }
     public var entryCount: Int { index.entryCount }
 
@@ -102,6 +116,23 @@ public struct ITraceReader: Sendable {
         return (positions.map(sampleHit(at:)), total)
     }
 
+    public func patchHits(in entries: Range<Int>) -> [TracePatchHit] {
+        index.patches.positions(in: entries).map(patchHit(at:))
+    }
+
+    public func patchHits(of patch: UUID?, offset: Int, limit: Int) -> (hits: [TracePatchHit], total: Int) {
+        let ids = Set(layout.patchDefinitions.filter { patch == nil || $0.patch == patch }.map(\.id))
+        var positions: [Int] = []
+        var total = 0
+        for position in 0..<index.patches.count where ids.contains(index.patches.ids[position]) {
+            if total >= offset, positions.count < limit {
+                positions.append(position)
+            }
+            total += 1
+        }
+        return (positions.map(patchHit(at:)), total)
+    }
+
     public func syscalls(in entries: Range<Int>) -> [TraceSyscall] {
         syscalls(at: index.syscalls.positions(in: entries))
     }
@@ -111,9 +142,11 @@ public struct ITraceReader: Sendable {
     }
 
     public func marks(ofCallAt position: Int) -> TraceMarks {
-        guard index.samples.count > 0 || index.syscalls.count > 0 else { return .empty }
+        guard index.samples.count > 0 || index.patches.count > 0 || index.syscalls.count > 0 else { return .empty }
         let ranges = functionCalls.ownEntryRanges(ofCallAt: position)
-        return TraceMarks(hits: ranges.flatMap(sampleHits(in:)), syscalls: ranges.flatMap(syscalls(in:)), scope: .call)
+        return TraceMarks(
+            sampleHits: ranges.flatMap(sampleHits(in:)), patchHits: ranges.flatMap(patchHits(in:)), syscalls: ranges.flatMap(syscalls(in:)),
+            scope: .call)
     }
 
     public func blockBytes(at address: UInt64) -> Data? {
@@ -145,7 +178,7 @@ public struct ITraceReader: Sendable {
         var entryIndex = checkpoint * TraceIndex.checkpointInterval
         while entryIndex <= lastIndex {
             let header = cursor.bytes(count: 8)!.loadUnaligned(as: UInt64.self)
-            guard let block = layout.blockIndicesByAddress[header] else {
+            guard let block = layout.blockIndicesByKey[header] else {
                 cursor.advance(by: ITraceDecoder.recordSize(ofHeader: header))
                 continue
             }
@@ -240,6 +273,10 @@ public struct ITraceReader: Sendable {
             status: TraceSampleStatus(rawValue: status)!,
             data: file.read(dataStart..<(dataStart + length))
         )
+    }
+
+    private func patchHit(at position: Int) -> TracePatchHit {
+        TracePatchHit(entryIndex: Int(index.patches.entries[position]), definition: layout.patchesByID[index.patches.ids[position]]!)
     }
 
     private func entry(of block: Int, record: UnsafeRawPointer) -> TraceEntry {
@@ -435,6 +472,8 @@ private struct TraceLayout: Sendable {
     let scope: ITraceMetadata.Scope?
     let sampleDefinitions: [TraceSampleDefinition]
     let samplesByID: [UInt32: TraceSampleDefinition]
+    let patchDefinitions: [TracePatchDefinition]
+    let patchesByID: [UInt32: TracePatchDefinition]
     let syscallTable: SyscallTable?
     let syscallRegisters: SyscallRegisters?
     let registerNames: [String]
@@ -453,7 +492,7 @@ private struct TraceLayout: Sendable {
     let stepRegisters: [Int]
     let stepValueOffsets: [Int]
     let stepValueSizes: [Int]
-    let blockIndicesByAddress: [UInt64: Int]
+    let blockIndicesByKey: [UInt64: Int]
     let codeBlockIndicesByAddress: [UInt64: Int]
     let codeAddresses: [UInt64]
     let callNames: [String]
@@ -464,6 +503,8 @@ private struct TraceLayout: Sendable {
         scope = metadata.scope
         sampleDefinitions = metadata.samples ?? []
         samplesByID = Dictionary(sampleDefinitions.map { ($0.id, $0) }) { _, latest in latest }
+        patchDefinitions = metadata.patches ?? []
+        patchesByID = Dictionary(patchDefinitions.map { ($0.id, $0) }) { _, latest in latest }
         registerNames = metadata.regSpecs.map(\.name)
         syscallTable = metadata.syscallTable
         let syscallRegisters = metadata.syscallTable.flatMap { [registerNames] in
@@ -490,7 +531,7 @@ private struct TraceLayout: Sendable {
         var stepRegisters: [Int] = []
         var stepValueOffsets: [Int] = []
         var stepValueSizes: [Int] = []
-        var blockIndicesByAddress: [UInt64: Int] = [:]
+        var blockIndicesByKey: [UInt64: Int] = [:]
         var codeBlockIndicesByAddress: [UInt64: Int] = [:]
 
         for spec in metadata.blocks {
@@ -503,8 +544,9 @@ private struct TraceLayout: Sendable {
             blockRoles.append(BlockRole(of: spec, at: address))
             blockSyscalls.append(syscallRegisters.map { SyscallSite.sites(in: spec, registers: $0) } ?? [])
             blockExits.append(BlockExit(terminator: spec.terminator, returnAddress: address + UInt64(spec.size)))
-            if blockIndicesByAddress[address] == nil {
-                blockIndicesByAddress[address] = block
+            let key = spec.key.flatMap(ITraceDecoder.parseHexAddress) ?? address
+            if blockIndicesByKey[key] == nil {
+                blockIndicesByKey[key] = block
             }
             if let bytes = spec.bytes, !bytes.isEmpty {
                 codeBlockIndicesByAddress[address] = block
@@ -549,7 +591,7 @@ private struct TraceLayout: Sendable {
         self.stepRegisters = stepRegisters
         self.stepValueOffsets = stepValueOffsets
         self.stepValueSizes = stepValueSizes
-        self.blockIndicesByAddress = blockIndicesByAddress
+        self.blockIndicesByKey = blockIndicesByKey
         self.codeBlockIndicesByAddress = codeBlockIndicesByAddress
         self.codeAddresses = codeBlockIndicesByAddress.keys.sorted()
         self.callNames = callNames
@@ -612,6 +654,7 @@ private struct TraceIndex: Sendable {
     private(set) var checkpointWritten: [Bool] = []
     private(set) var calls = CallTreeBuilder()
     private(set) var samples = SampleRecordIndex()
+    private(set) var patches = PatchRecordIndex()
     private(set) var syscalls = SyscallSiteIndex()
     private var values: [UInt64] = []
     private var written: [Bool] = []
@@ -626,12 +669,12 @@ private struct TraceIndex: Sendable {
         }
         let cursor = TraceCursor(file: file, at: scannedSize, end: dataSize, capacity: TraceCursor.scanCapacity)
         var nextProgress = scannedSize + Self.progressInterval
-        var pendingSamples: [SampleRecordIndex.Pending] = []
+        var pendingProbes: [ProbeRecord] = []
         while let header = cursor.bytes(count: 8)?.loadUnaligned(as: UInt64.self) {
-            guard let block = layout.blockIndicesByAddress[header] else {
+            guard let block = layout.blockIndicesByKey[header] else {
                 let size = ITraceDecoder.recordSize(ofHeader: header)
-                guard TraceRecordKind(header: header) == .sample, cursor.bytes(count: size) != nil else { break }
-                pendingSamples.append(SampleRecordIndex.Pending(offset: cursor.offset, id: ITraceDecoder.sampleID(ofHeader: header)))
+                guard case .probe(let kind) = TraceRecordKind(header: header), cursor.bytes(count: size) != nil else { break }
+                pendingProbes.append(ProbeRecord(kind: kind, offset: cursor.offset, id: ITraceDecoder.probeID(ofHeader: header)))
                 cursor.advance(by: size)
                 continue
             }
@@ -647,9 +690,9 @@ private struct TraceIndex: Sendable {
                 values[register] = layout.value(of: step, in: record)
                 written[register] = true
             }
-            if !pendingSamples.isEmpty {
-                samples.attach(pendingSamples, to: entryCount, block: block, layout: layout)
-                pendingSamples.removeAll(keepingCapacity: true)
+            if !pendingProbes.isEmpty {
+                attach(pendingProbes, to: entryCount, block: block, layout: layout)
+                pendingProbes.removeAll(keepingCapacity: true)
             }
             syscalls.record(layout.blockSyscalls[block].count, at: entryCount)
             cursor.advance(by: layout.recordLengths[block])
@@ -659,14 +702,31 @@ private struct TraceIndex: Sendable {
                 nextProgress = cursor.offset + Self.progressInterval
             }
         }
-        scannedSize = pendingSamples.first?.offset ?? cursor.offset
+        scannedSize = pendingProbes.first?.offset ?? cursor.offset
         onProgress(scannedSize)
+    }
+
+    private mutating func attach(_ probes: [ProbeRecord], to entry: Int, block: Int, layout: TraceLayout) {
+        let blockStart = layout.blockAddresses[block]
+        let blockRange = blockStart..<(blockStart + UInt64(layout.blockSizes[block]))
+        for probe in probes {
+            switch probe.kind {
+            case .sample: samples.attach(probe, to: entry, in: blockRange, layout: layout)
+            case .patch: patches.attach(probe, to: entry, in: blockRange, layout: layout)
+            }
+        }
     }
 
     private func stackPointer(in layout: TraceLayout) -> StackPointerReading? {
         guard let register = layout.stackPointer, written[register.index] else { return nil }
         return StackPointerReading(value: values[register.index], convention: register.convention)
     }
+}
+
+private struct ProbeRecord {
+    let kind: TraceProbeKind
+    let offset: Int
+    let id: UInt32
 }
 
 private struct SampleRecordIndex: Sendable {
@@ -676,25 +736,33 @@ private struct SampleRecordIndex: Sendable {
 
     static let fixedSize = 24
 
-    struct Pending {
-        let offset: Int
-        let id: UInt32
+    var count: Int { entries.count }
+
+    mutating func attach(_ record: ProbeRecord, to entry: Int, in blockRange: Range<UInt64>, layout: TraceLayout) {
+        guard let definition = layout.samplesByID[record.id] else { return }
+        if case .instruction(let address) = definition.site, !blockRange.contains(address) {
+            return
+        }
+        entries.append(UInt32(entry))
+        offsets.append(record.offset)
+        ids.append(record.id)
     }
+
+    func positions(in range: Range<Int>) -> Range<Int> {
+        positionsOfEntries(in: range, among: entries)
+    }
+}
+
+private struct PatchRecordIndex: Sendable {
+    private(set) var entries: [UInt32] = []
+    private(set) var ids: [UInt32] = []
 
     var count: Int { entries.count }
 
-    mutating func attach(_ pending: [Pending], to entry: Int, block: Int, layout: TraceLayout) {
-        let blockStart = layout.blockAddresses[block]
-        let blockRange = blockStart..<(blockStart + UInt64(layout.blockSizes[block]))
-        for record in pending {
-            guard let definition = layout.samplesByID[record.id] else { continue }
-            if case .instruction(let address) = definition.site, !blockRange.contains(address) {
-                continue
-            }
-            entries.append(UInt32(entry))
-            offsets.append(record.offset)
-            ids.append(record.id)
-        }
+    mutating func attach(_ record: ProbeRecord, to entry: Int, in blockRange: Range<UInt64>, layout: TraceLayout) {
+        guard let definition = layout.patchesByID[record.id], blockRange.contains(definition.instruction) else { return }
+        entries.append(UInt32(entry))
+        ids.append(record.id)
     }
 
     func positions(in range: Range<Int>) -> Range<Int> {

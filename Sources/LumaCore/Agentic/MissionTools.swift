@@ -78,6 +78,9 @@ public enum MissionTools {
         registerAddTraceSample(in: catalog, engine: engine)
         registerUpdateTraceSample(in: catalog, engine: engine)
         registerRemoveTraceSample(in: catalog, engine: engine)
+        registerAddTracePatch(in: catalog, engine: engine)
+        registerUpdateTracePatch(in: catalog, engine: engine)
+        registerRemoveTracePatch(in: catalog, engine: engine)
         registerStartThreadTrace(in: catalog, engine: engine)
         registerStopTrace(in: catalog, engine: engine)
         registerListTraces(in: catalog, engine: engine)
@@ -85,6 +88,7 @@ public enum MissionTools {
         registerListTraceFunctionCalls(in: catalog, engine: engine)
         registerReadTraceFunctionCall(in: catalog, engine: engine)
         registerListTraceSampleHits(in: catalog, engine: engine)
+        registerListTracePatchHits(in: catalog, engine: engine)
         registerListTraceSyscalls(in: catalog, engine: engine)
         registerReadTraceRegisterState(in: catalog, engine: engine)
         registerPinAsInsight(in: catalog, engine: engine)
@@ -2612,7 +2616,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2629,10 +2633,11 @@ public enum MissionTools {
                     "scope": scopeToolJSON(setup.scope),
                     "syscall_arguments": setup.syscallArguments.rawValue,
                     "samples": setup.samples.map(sampleToolJSON),
+                    "patches": setup.patches.map(patchToolJSON),
                 ],
                 summary:
                     "Scope: \(setup.scope.summary ?? "everything"), syscall arguments \(setup.syscallArguments.rawValue), "
-                    + "\(setup.samples.count) samples")
+                    + "\(setup.samples.count) samples, \(setup.patches.count) patches")
         }
     }
 
@@ -2898,6 +2903,166 @@ public enum MissionTools {
         return object
     }
 
+    private static let patchFieldsSchemaJSON = """
+        "address":{"type":"string","description":"The instruction to patch: a hex address (0x...), anchored to the module it falls in, or module+0xoffset"},"type":{"type":"string","enum":["set_register","skip","branch"]},"register":{"type":"string","description":"For set_register: the register to set, not PC or SP"},"value":{"type":"string","description":"For set_register: the value, hex (0x...) or decimal"},"outcome":{"type":"string","enum":["taken","not_taken"],"description":"For branch: which way the conditional branch goes"},"label":{"type":"string"}
+        """
+
+    private static func registerAddTracePatch(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "add_trace_patch",
+            description: "Add an instruction patch to the tracer's trace setup: each time the instruction at 'address' is about to execute in a trace, it is changed without touching the code. 'type' set_register sets 'register' to 'value' first (not PC or SP); skip leaves the instruction out (not an unconditional branch or a return, which have nowhere to go on to, nor an arm64 BL or BLR); branch forces a conditional branch's 'outcome', taken or not_taken, and the branch itself does not execute. Patches apply before samples at the same instruction, in the order they were added. Running traces apply the patch at once; traces started later include it too. A patch whose module is not loaded when a trace starts, or when it is added, is left out of that trace, and the event log says so. The trace records each time a patch applied, and a set_register patch's register as written before the instruction. Returns the patch with its patch_id. Read where it applied with list_trace_patch_hits or read_trace_function_call.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},\(patchFieldsSchemaJSON)},"required":["session_id","address","type"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard engine.session(id: sessionID)?.processInfo.map({ !TracePatch.registers(forArchitecture: $0.arch).isEmpty }) == true else {
+                return errorResult("patches need an arm64 or x86_64 process", code: .invalidInput)
+            }
+            var patch = TracePatch(address: .absolute(0), kind: .skip)
+            if let problem = await applyPatchFields(invocation.args, to: &patch, sessionID: sessionID, engine: engine) {
+                return errorResult(problem, code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.patches.append(patch)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: patchToolJSON(patch), summary: "Added patch \(patch.title)")
+        }
+    }
+
+    private static func registerUpdateTracePatch(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "update_trace_patch",
+            description: "Change an instruction patch in the tracer's trace setup, by patch_id from read_trace_setup. Fields left out keep their values; a new 'type' needs the fields that go with it. Running traces take the change at once, applying it as a new patch from then on, after the patches already there.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"patch_id":{"type":"string"},\(patchFieldsSchemaJSON)},"required":["session_id","patch_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            guard let patchID = (invocation.args["patch_id"] as? String).flatMap(UUID.init(uuidString:)),
+                let position = setup.patches.firstIndex(where: { $0.id == patchID })
+            else {
+                return errorResult("missing or unknown patch_id", code: .invalidInput)
+            }
+            if let problem = await applyPatchFields(invocation.args, to: &setup.patches[position], sessionID: sessionID, engine: engine) {
+                return errorResult(problem, code: .invalidInput)
+            }
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            let updated = setup.patches[position]
+            return makeResult(jsonObject: patchToolJSON(updated), summary: "Updated patch \(updated.title)")
+        }
+    }
+
+    private static func registerRemoveTracePatch(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "remove_trace_patch",
+            description: "Remove an instruction patch from the tracer's trace setup, by patch_id. Running traces stop applying it at once; what they recorded so far stays.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"patch_id":{"type":"string"}},"required":["session_id","patch_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            guard let patchID = (invocation.args["patch_id"] as? String).flatMap(UUID.init(uuidString:)),
+                let position = setup.patches.firstIndex(where: { $0.id == patchID })
+            else {
+                return errorResult("missing or unknown patch_id", code: .invalidInput)
+            }
+            let removed = setup.patches.remove(at: position)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["patch_id": removed.id.uuidString, "removed": true], summary: "Removed patch \(removed.title)")
+        }
+    }
+
+    private static func applyPatchFields(_ args: JSONObject, to patch: inout TracePatch, sessionID: UUID, engine: Engine) async -> String? {
+        if let text = args["address"] as? String {
+            guard let address = AddressAnchor(parsing: text, modules: engine.modulesSnapshot(forSessionID: sessionID)) else {
+                return "address is a hex address (0x...) or module+0xoffset"
+            }
+            patch.address = address
+        }
+        let choice: TracePatchKind.Choice
+        if let text = args["type"] as? String {
+            guard let parsed = TracePatchKind.Choice(rawValue: text) else { return "type is set_register, skip or branch" }
+            choice = parsed
+        } else {
+            choice = patch.kind.choice
+        }
+        switch choice {
+        case .setRegister:
+            var register: String?
+            var value: UInt64?
+            if case .setRegister(let current, let currentValue) = patch.kind {
+                register = current
+                value = currentValue
+            }
+            register = args["register"] as? String ?? register
+            if let text = args["value"] as? String {
+                guard let parsed = parseTraceNumber(text) else { return "value is a hex (0x...) or decimal number" }
+                value = parsed
+            }
+            guard let register, let value else { return "set_register needs a register and a value" }
+            patch.kind = .setRegister(register, value: value)
+        case .skip:
+            patch.kind = .skip
+        case .branch:
+            var outcome: TraceBranchOutcome?
+            if case .branch(let current) = patch.kind {
+                outcome = current
+            }
+            if let text = args["outcome"] as? String {
+                guard let parsed = TraceBranchOutcome(rawValue: text) else { return "outcome is taken or not_taken" }
+                outcome = parsed
+            }
+            guard let outcome else { return "branch needs an outcome, taken or not_taken" }
+            patch.kind = .branch(outcome)
+        }
+        if let label = args["label"] as? String {
+            patch.label = label.isEmpty ? nil : label
+        }
+        return await engine.tracePatchSite(sessionID: sessionID, anchor: patch.address).refusal(of: patch.kind)
+    }
+
+    private static func patchToolJSON(_ patch: TracePatch) -> JSONObject {
+        var object = patchKindToolJSON(patch.kind)
+        object["patch_id"] = patch.id.uuidString
+        object["address"] = patch.address.displayString
+        if let label = patch.label {
+            object["label"] = label
+        }
+        return object
+    }
+
+    private static func patchKindToolJSON(_ kind: TracePatchKind) -> JSONObject {
+        var object: JSONObject = ["type": kind.choice.rawValue, "effect": kind.effect]
+        switch kind {
+        case .setRegister(let register, let value):
+            object["register"] = register
+            object["value"] = HexAddress.string(value)
+        case .skip:
+            break
+        case .branch(let outcome):
+            object["outcome"] = outcome.rawValue
+        }
+        return object
+    }
+
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
@@ -2981,7 +3146,7 @@ public enum MissionTools {
     private static func registerSummarizeTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "summarize_trace",
-            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls, and how many syscalls it made (list_trace_syscalls). A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call), and the scope the trace was recorded under, with the address ranges it covered (scoped_ranges). Under a scope with followed execution, each callback that code out of scope makes into code in scope is a call of its own, nested under the call that went out of scope. Cheap; doesn't return raw entries.",
+            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls, how many syscalls it made (list_trace_syscalls), and how many times its patches applied (list_trace_patch_hits). A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call), and the scope the trace was recorded under, with the address ranges it covered (scoped_ranges). Under a scope with followed execution, each callback that code out of scope makes into code in scope is a call of its own, nested under the call that went out of scope. Cheap; doesn't return raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"top_n":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -3023,6 +3188,7 @@ public enum MissionTools {
                 "max_depth": calls.maximumDepth,
                 "register_count": reader.registerNames.count,
                 "syscall_count": reader.syscallCount,
+                "patch_hit_count": reader.patchHitCount,
                 "top_functions": Array(topFunctions),
                 "longest_function_calls": longest,
                 "scope": scopeToolJSON(trace.scope),
@@ -3094,7 +3260,7 @@ public enum MissionTools {
     private static func registerReadTraceFunctionCall(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_function_call",
-            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. A block where memory samples were taken lists them under 'samples', as list_trace_sample_hits returns them, and one that made syscalls lists them under 'syscalls', as list_trace_syscalls returns them. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
+            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. A block where memory samples were taken lists them under 'samples', as list_trace_sample_hits returns them, one where patches applied lists them under 'patches', as list_trace_patch_hits returns them, and one that made syscalls lists them under 'syscalls', as list_trace_syscalls returns them. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"call_index":{"type":"integer","minimum":0},"max_blocks":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"required":["session_id","trace_id","call_index"],"additionalProperties":false}
                 """,
@@ -3136,6 +3302,10 @@ public enum MissionTools {
                     let hits = reader.sampleHits(in: entries).filter { $0.definition.instructionAddress != nil }
                     if !hits.isEmpty {
                         block["samples"] = hits.map { sampleHitToolJSON($0, block: entry.blockAddress, syscalls: []) }
+                    }
+                    let patchHits = reader.patchHits(in: entries)
+                    if !patchHits.isEmpty {
+                        block["patches"] = patchHits.map { patchHitToolJSON($0, block: entry.blockAddress) }
                     }
                     let syscalls = reader.syscalls(in: entries)
                     if !syscalls.isEmpty {
@@ -3210,6 +3380,48 @@ public enum MissionTools {
                 "hits": hits,
             ]
             return makeResult(jsonObject: payload, summary: "\(hits.count) of \(page.total) sample hits")
+        }
+    }
+
+    private static func registerListTracePatchHits(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "list_trace_patch_hits",
+            description: "Page through the times a trace's instruction patches applied, in order, optionally only those of one patch_id (from read_trace_setup). Each hit has the entry_index of the block it applied in, that block's address, the patched instruction, the patch_id and label, its type and the effect it had, e.g. x0 ← 0, skipped, or branch taken (forced). A set_register patch's register shows as written before the instruction in read_trace_register_state. 'patches' lists how the trace applied each patch.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"patch_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
+                """,
+            isObserve: true,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return errorResult("missing or invalid trace_id", code: .invalidInput)
+            }
+            let patchID: UUID?
+            if let text = invocation.args["patch_id"] as? String {
+                guard let parsed = UUID(uuidString: text) else { return errorResult("invalid patch_id", code: .invalidInput) }
+                patchID = parsed
+            } else {
+                patchID = nil
+            }
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
+                return errorResult("could not decode trace \(traceID)")
+            }
+            let offset = (invocation.args["offset"] as? Int) ?? 0
+            let limit = (invocation.args["limit"] as? Int) ?? 50
+            let page = reader.patchHits(of: patchID, offset: offset, limit: limit)
+            let hits = page.hits.map { patchHitToolJSON($0, block: reader.entry(at: $0.entryIndex).blockAddress) }
+            let payload: [String: Any] = [
+                "trace_id": traceID.uuidString,
+                "total": page.total,
+                "offset": offset,
+                "patches": reader.patchDefinitions.map(patchDefinitionToolJSON),
+                "hits": hits,
+            ]
+            return makeResult(jsonObject: payload, summary: "\(hits.count) of \(page.total) patch hits")
         }
     }
 
@@ -3322,6 +3534,25 @@ public enum MissionTools {
         }
         if case .syscallArgument(let index) = definition.origin {
             object["syscall_argument"] = index
+        }
+        if let label = definition.label {
+            object["label"] = label
+        }
+        return object
+    }
+
+    private static func patchHitToolJSON(_ hit: TracePatchHit, block: UInt64) -> JSONObject {
+        var object = patchDefinitionToolJSON(hit.definition)
+        object["entry_index"] = hit.entryIndex
+        object["block"] = HexAddress.string(block)
+        return object
+    }
+
+    private static func patchDefinitionToolJSON(_ definition: TracePatchDefinition) -> JSONObject {
+        var object = patchKindToolJSON(definition.kind)
+        object["instruction"] = HexAddress.string(definition.instruction)
+        if let patch = definition.patch {
+            object["patch_id"] = patch.uuidString
         }
         if let label = definition.label {
             object["label"] = label

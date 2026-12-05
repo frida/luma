@@ -99,6 +99,12 @@ struct ITraceDetailView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        if let patchHitSummary = reader.patchHitSummary {
+                            Text(patchHitSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .help(reader.patchListing)
+                        }
                     }
                     switch live.status {
                     case .recording:
