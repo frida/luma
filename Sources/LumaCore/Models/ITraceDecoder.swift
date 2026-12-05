@@ -609,10 +609,11 @@ public enum ITraceDecoder {
     }
 
     public static func baseSymbol(of name: String) -> String {
-        if let plus = name.firstIndex(of: "+") {
-            return String(name[..<plus])
+        let target = name.hasPrefix(ResolvedStub.forwardingPrefix) ? name.dropFirst(ResolvedStub.forwardingPrefix.count) : Substring(name)
+        if let plus = target.firstIndex(of: "+") {
+            return String(target[..<plus])
         }
-        return name
+        return String(target)
     }
 
     private static func readUInt64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
@@ -636,7 +637,7 @@ public enum ITraceDecoder {
         return UInt64(str, radix: 16)
     }
 
-    private static func hexToData(_ hex: String) -> Data? {
+    static func hexToData(_ hex: String) -> Data? {
         var data = Data()
         data.reserveCapacity(hex.count / 2)
         var chars = hex.makeIterator()

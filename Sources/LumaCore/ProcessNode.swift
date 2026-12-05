@@ -2175,24 +2175,85 @@ public final class ProcessNode: Identifiable {
             !blocks.addresses.isEmpty
         else { return metadataJSON }
 
-        let names = await onResolveBlockNames(blocks.addresses)
+        let stubs = await resolve(blocks.stubs)
+        let names = await onResolveBlockNames(blocks.addresses + stubs.compactMap(\.forwardingTarget))
 
-        let named = await Task.detached { Self.encode(blocks.metadata, naming: names) }.value
+        let named = await Task.detached { Self.encode(blocks.metadata, naming: names, stubs: stubs) }.value
         return named ?? metadataJSON
     }
 
-    private nonisolated static func decodeBlocks(of metadataJSON: Data) -> (metadata: ITraceMetadata, addresses: [UInt64])? {
+    private nonisolated static func decodeBlocks(
+        of metadataJSON: Data
+    ) -> (metadata: ITraceMetadata, addresses: [UInt64], stubs: [(blockIndex: Int, stub: CodeStub)])? {
         guard let metadata = try? JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON) else { return nil }
-        return (metadata, metadata.blocks.compactMap { ITraceDecoder.parseHexAddress($0.address) })
+        let addresses = metadata.blocks.compactMap { ITraceDecoder.parseHexAddress($0.address) }
+        let stubs = metadata.blocks.enumerated().compactMap { index, block -> (blockIndex: Int, stub: CodeStub)? in
+            guard block.module == nil,
+                let address = ITraceDecoder.parseHexAddress(block.address),
+                let code = block.bytes.flatMap(ITraceDecoder.hexToData),
+                let stub = CodeStub(address: address, code: code)
+            else { return nil }
+            return (index, stub)
+        }
+        return (metadata, addresses, stubs)
     }
 
-    private nonisolated static func encode(_ metadata: ITraceMetadata, naming names: [String]) -> Data? {
+    private func resolve(_ stubs: [(blockIndex: Int, stub: CodeStub)]) async -> [ResolvedStub] {
+        var memory = StubMemory(read: await stubMemoryRead())
+        var resolved: [ResolvedStub] = []
+        for (blockIndex, stub) in stubs {
+            switch stub {
+            case .branch(let target):
+                resolved.append(ResolvedStub(blockIndex: blockIndex, meaning: .forwarding(to: target)))
+            case .pointer(let slot):
+                guard let target = await memory.pointer(at: slot) else { continue }
+                resolved.append(ResolvedStub(blockIndex: blockIndex, meaning: .forwarding(to: target)))
+            case .selector(let name):
+                guard let selector = await memory.string(at: name) else { continue }
+                resolved.append(ResolvedStub(blockIndex: blockIndex, meaning: .sendingMessage(selector)))
+            }
+        }
+        return resolved
+    }
+
+    private nonisolated static func encode(_ metadata: ITraceMetadata, naming names: [String], stubs: [ResolvedStub]) -> Data? {
         var named = metadata
         for (i, name) in names.prefix(named.blocks.count).enumerated() {
             named.blocks[i].name = name
         }
+        var targetNames = names.dropFirst(named.blocks.count).makeIterator()
+        for stub in stubs {
+            switch stub.meaning {
+            case .forwarding:
+                guard let targetName = targetNames.next() else { continue }
+                named.blocks[stub.blockIndex].name = ResolvedStub.forwardingPrefix + targetName
+            case .sendingMessage(let selector):
+                named.blocks[stub.blockIndex].name = "objc_msgSend$\(selector)"
+            }
+        }
         return try? JSONEncoder().encode(named)
     }
+
+    private func stubMemoryRead() async -> StubMemory.Read {
+        switch symbolSource {
+        case .agentTrackedBySystem(let drainService), .system(let drainService):
+            guard await sharesSharedCache(with: drainService) else { return agentMemoryRead }
+            return { address, count in await drainService.readSharedCache(at: address, count: count) }
+        case .agent, .unavailable:
+            return agentMemoryRead
+        }
+    }
+
+    private var agentMemoryRead: StubMemory.Read {
+        { [weak self] address, count in try? await self?.readRemoteMemory(at: address, count: count) }
+    }
+
+    private func sharesSharedCache(with drainService: SystemDrainService) async -> Bool {
+        guard let anchor = modules.first(where: { $0.name == Self.sharedCacheAnchor }) else { return false }
+        return await drainService.moduleBase(named: anchor.name) == anchor.base
+    }
+
+    private static let sharedCacheAnchor = "libsystem_kernel.dylib"
 
     private func parseTraceOrigin(_ dict: [String: Any]) -> ITrace.Origin? {
         guard let kind = dict["kind"] as? String else { return nil }

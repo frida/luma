@@ -3,6 +3,7 @@ import { ProcessSymbolicator } from "../core/process-symbolicator.js";
 
 const readers = new Map<string, TraceBufferReader>();
 const symbolicators = new Map<number, ProcessSymbolicator>();
+let cachedSharedCache: SharedCache | null = null;
 
 rpc.exports = {
     openBuffer(sessionId: string, location: string) {
@@ -49,6 +50,22 @@ rpc.exports = {
         symbolicators.delete(pid);
     },
 
+    moduleBase(name: string): string | null {
+        return Process.findModuleByName(name)?.base.toString() ?? null;
+    },
+
+    readSharedCache(address: string, size: number): ArrayBuffer | null {
+        const start = ptr(address);
+        if (!sharedCache().contains(start, size)) {
+            return null;
+        }
+        try {
+            return start.readByteArray(size);
+        } catch {
+            return null;
+        }
+    },
+
     dispose() {
         for (const symbolicator of symbolicators.values()) {
             symbolicator.dispose();
@@ -56,3 +73,24 @@ rpc.exports = {
         symbolicators.clear();
     },
 };
+
+function sharedCache(): SharedCache {
+    cachedSharedCache ??= locateSharedCache();
+    return cachedSharedCache;
+}
+
+function locateSharedCache(): SharedCache {
+    const getRange = new NativeFunction(Module.getGlobalExportByName("_dyld_get_shared_cache_range"), "pointer", ["pointer"]);
+    const sizeBuf = Memory.alloc(Process.pointerSize);
+    const base = getRange(sizeBuf);
+    const end = base.add(sizeBuf.readPointer());
+    return {
+        contains(start: NativePointer, size: number) {
+            return start.compare(base) >= 0 && start.add(size).compare(end) <= 0;
+        },
+    };
+}
+
+interface SharedCache {
+    contains(start: NativePointer, size: number): boolean;
+}

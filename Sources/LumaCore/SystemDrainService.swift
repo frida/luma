@@ -53,6 +53,15 @@ public final class SystemDrainService {
         try await script?.exports.symbolicate(Int(pid), addresses)
     }
 
+    func moduleBase(named name: String) async -> UInt64? {
+        let base = (try? await script?.exports.moduleBase(name)) as? String
+        return base.flatMap(ITraceDecoder.parseHexAddress)
+    }
+
+    func readSharedCache(at address: UInt64, count: Int) async -> [UInt8]? {
+        (try? await script?.exports.readSharedCache(String(format: "0x%llx", address), count)) as? [UInt8]
+    }
+
     func untrackSymbols(pid: UInt) async {
         _ = try? await script?.exports.untrackSymbols(Int(pid))
     }
