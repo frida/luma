@@ -1605,9 +1605,9 @@ public final class ProcessNode: Identifiable {
         let hexAddresses = await Task.detached { addresses.map { String(format: "0x%llx", $0) } }.value
         let raw: Any?
         switch symbolSource {
-        case .agent, .agentTrackedBySystem:
+        case .agent:
             raw = try await script.exports.symbolicate(hexAddresses)
-        case .system(let drainService):
+        case .agentTrackedBySystem(let drainService), .system(let drainService):
             raw = try await drainService.symbolicate(pid: pid, addresses: hexAddresses)
         case .unavailable:
             throw LumaCoreError.invalidOperation("The process is gone")
