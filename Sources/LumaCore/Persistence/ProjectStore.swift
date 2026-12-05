@@ -511,48 +511,23 @@ public final class ProjectStore: Sendable {
         }
     }
 
-    public func upsertModuleSymbol(sessionID: UUID, modulePath: String, offset: UInt64, name: String) throws {
-        let record = ModuleSymbolRow(
-            sessionID: sessionID,
-            modulePath: modulePath,
-            offset: Int64(bitPattern: offset),
-            name: name
-        )
-        try db.write { db in try record.upsert(db) }
-    }
-
-    public func enclosingModuleSymbol(sessionID: UUID, modulePath: String, offset: UInt64) throws -> (offset: UInt64, name: String)? {
-        let key = Int64(bitPattern: offset)
-        return try db.read { db in
-            guard let row = try ModuleSymbolRow
-                .filter(Column("session_id") == sessionID)
-                .filter(Column("module_path") == modulePath)
-                .filter(Column("offset") <= key)
-                .order(Column("offset").desc)
-                .fetchOne(db)
-            else { return nil }
-            return (UInt64(bitPattern: row.offset), row.name)
+    public func upsertModuleSymbols(sessionID: UUID, entries: [SessionOp.UpdateModuleSymbols.Entry]) throws {
+        try db.write { db in
+            let statement = try db.cachedStatement(
+                sql: """
+                    INSERT INTO module_symbol (session_id, module_path, offset, name) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (session_id, module_path, offset) DO UPDATE SET name = excluded.name
+                    """
+            )
+            for entry in entries {
+                try statement.execute(arguments: [sessionID, entry.modulePath, Int64(bitPattern: entry.offset), entry.name])
+            }
         }
     }
 
-    public func enclosingFunction(sessionID: UUID, modulePath: String, offset: UInt64) throws -> (functionOffset: UInt64, name: String?)? {
-        let key = Int64(bitPattern: offset)
-        return try db.read { db in
-            guard let block = try ModuleAnalysisBlockRow
-                .filter(Column("session_id") == sessionID)
-                .filter(Column("module_path") == modulePath)
-                .filter(Column("offset") <= key)
-                .filter(Column("offset") + Column("size") > key)
-                .fetchOne(db)
-            else { return nil }
-
-            let function = try ModuleAnalysisFunctionRow
-                .filter(Column("session_id") == sessionID)
-                .filter(Column("module_path") == modulePath)
-                .filter(Column("offset") == block.functionOffset)
-                .fetchOne(db)
-
-            return (UInt64(bitPattern: block.functionOffset), function?.name)
+    func readModuleSymbols<T>(sessionID: UUID, _ body: (ModuleSymbolIndex) -> T) throws -> T {
+        try db.read { db in
+            body(ModuleSymbolIndex(db: db, sessionID: sessionID))
         }
     }
 

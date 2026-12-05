@@ -1602,7 +1602,7 @@ public final class ProcessNode: Identifiable {
     }
 
     public func symbolicate(addresses: [UInt64]) async throws -> [SymbolicateResult?] {
-        let hexAddresses = addresses.map { String(format: "0x%llx", $0) }
+        let hexAddresses = await Task.detached { addresses.map { String(format: "0x%llx", $0) } }.value
         let raw: Any?
         switch symbolSource {
         case .agent, .agentTrackedBySystem:
