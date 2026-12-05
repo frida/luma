@@ -121,6 +121,7 @@ final class MainWindow: InstrumentUIHost {
     private var instrumentRowWarningHosts: [UUID: Box] = [:]
     private var instrumentUpdateMarks: [UUID: StoreUpdateMark] = [:]
     private var traceRowIcons: [UUID: Gtk.Image] = [:]
+    private var traceRowSummaries: [UUID: TraceRecordingSummaryLabel] = [:]
     private var insightRowLabels: [UUID: Label] = [:]
     private var selection: SidebarSelection = .notebook
     private var addInstrumentButton: Button!
@@ -3202,6 +3203,7 @@ final class MainWindow: InstrumentUIHost {
             insightsBySession.removeValue(forKey: id)
             for trace in tracesBySession[id] ?? [] {
                 traceRowIcons.removeValue(forKey: trace.id)
+                traceRowSummaries.removeValue(forKey: trace.id)
             }
             tracesBySession.removeValue(forKey: id)
             sessionDetailViews.removeValue(forKey: id)
@@ -3289,6 +3291,7 @@ final class MainWindow: InstrumentUIHost {
         case .traceRemoved(let id, let sessionID):
             tracesBySession[sessionID]?.removeAll { $0.id == id }
             traceRowIcons.removeValue(forKey: id)
+            traceRowSummaries.removeValue(forKey: id)
             removeChildRow(kind: .itrace(sessionID: sessionID, traceID: id))
             if case .itrace(_, let tid) = selection, tid == id {
                 select(.session(sessionID))
@@ -4342,6 +4345,12 @@ final class MainWindow: InstrumentUIHost {
         let lbl = Label(str: trace.displayName)
         lbl.halign = .start
         rowBox.append(child: lbl)
+        let summary = TraceRecordingSummaryLabel(trace: trace)
+        summary.widget.add(cssClass: "dim-label")
+        summary.widget.add(cssClass: "caption")
+        summary.widget.visible = trace.isRunning
+        traceRowSummaries[trace.id] = summary
+        rowBox.append(child: summary.widget)
         row.set(child: rowBox)
         attachTraceContextMenu(row: row, anchor: rowBox, trace: trace)
         return row
@@ -4357,6 +4366,10 @@ final class MainWindow: InstrumentUIHost {
             traces[idx] = trace
             tracesBySession[trace.sessionID] = traces
             traceRowIcons[trace.id]?.set(name: traceIconName(for: trace))
+            if let summary = traceRowSummaries[trace.id] {
+                summary.show(trace)
+                summary.widget.visible = trace.isRunning
+            }
             if let detail = currentITraceDetail, currentITraceID == trace.id {
                 detail.update(with: trace)
             }

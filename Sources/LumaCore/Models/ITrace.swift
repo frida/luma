@@ -98,6 +98,21 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
 
     public var isRunning: Bool { stoppedAt == nil }
 
+    public func recordingSummary(at now: Date) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(dataSize), countStyle: .file)
+        return "\(Self.formatElapsed(duration(at: now))) \u{00B7} \(size)"
+    }
+
+    public func duration(at now: Date) -> TimeInterval {
+        (stoppedAt ?? now).timeIntervalSince(startedAt)
+    }
+
+    private static func formatElapsed(_ interval: TimeInterval) -> String {
+        let total = Int(interval)
+        let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60)
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds) : String(format: "%d:%02d", minutes, seconds)
+    }
+
     public var revision: Revision { Revision(dataSize: dataSize, isRunning: isRunning) }
 
     public struct Revision: Equatable, Sendable {

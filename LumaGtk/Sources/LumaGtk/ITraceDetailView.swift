@@ -17,6 +17,7 @@ final class ITraceDetailView {
     private let captionLabel: Label
     private let baseCaption: String
     private let startFormatter: DateFormatter
+    private let recordingSummary: TraceRecordingSummaryLabel
     private let stopButton: Button
     private let compareButton: Button
     private var reader: ITraceReader?
@@ -125,6 +126,14 @@ final class ITraceDetailView {
 
         headerRow.append(child: headerLeft)
 
+        let statusRow = Box(orientation: .horizontal, spacing: 4)
+        statusRow.valign = .center
+        recordingSummary = TraceRecordingSummaryLabel(trace: trace)
+        recordingSummary.widget.add(cssClass: "dim-label")
+        recordingSummary.widget.add(cssClass: "caption")
+        statusRow.append(child: recordingSummary.widget)
+        headerRow.append(child: statusRow)
+
         stopButton = Button(label: "Stop")
         stopButton.valign = .center
         stopButton.add(cssClass: "destructive-action")
@@ -193,6 +202,7 @@ final class ITraceDetailView {
 
     func update(with trace: ITrace) {
         self.trace = trace
+        recordingSummary.show(trace)
         stopButton.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
         refreshReader()
     }

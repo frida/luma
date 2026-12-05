@@ -113,6 +113,8 @@ struct ITraceDetailView: View {
 
             Spacer()
 
+            recordingStatus(live)
+
             if live.isRunning, isThreadOrigin(live.origin) {
                 Button {
                     Task { @MainActor in
@@ -142,6 +144,12 @@ struct ITraceDetailView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private func recordingStatus(_ live: LumaCore.ITrace) -> some View {
+        TraceRecordingSummary(trace: live)
+            .foregroundStyle(.secondary)
+            .font(.caption)
     }
 
     private func emptyCFGState(isRecording: Bool) -> some View {

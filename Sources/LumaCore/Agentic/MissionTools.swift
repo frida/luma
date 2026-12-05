@@ -2649,7 +2649,7 @@ public enum MissionTools {
     private static func registerListTraces(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_traces",
-            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status, byte size. Use summarize_trace before reading raw entries.",
+            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status, byte size, seconds recorded. Use summarize_trace before reading raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2989,6 +2989,7 @@ public enum MissionTools {
             "status": trace.isRunning ? "running" : "stopped",
             "data_size": trace.dataSize,
             "started_at": ISO8601DateFormatter().string(from: trace.startedAt),
+            "elapsed_seconds": Int(trace.duration(at: Date())),
         ]
         if let stoppedAt = trace.stoppedAt {
             entry["stopped_at"] = ISO8601DateFormatter().string(from: stoppedAt)

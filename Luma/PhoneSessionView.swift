@@ -574,6 +574,11 @@ private struct TraceRow: View {
                 .frame(width: 28, height: 28)
                 .foregroundStyle(trace.isRunning ? .red : .primary)
             Text(trace.displayName).font(.body)
+            if trace.isRunning {
+                TraceRecordingSummary(trace: trace)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.caption)

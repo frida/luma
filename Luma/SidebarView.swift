@@ -1226,6 +1226,11 @@ private struct SidebarITraceRow: View {
                 .font(.system(size: 12))
                 .foregroundStyle(trace.isRunning ? .red : .primary)
             Text(trace.displayName)
+            if trace.isRunning {
+                TraceRecordingSummary(trace: trace)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
         }
         .font(.callout)
