@@ -6,7 +6,7 @@
     "@types/frida-gum": "^19.13.0",
     "@types/node": "^18",
     "frida-fs": "^8.1.2",
-    "frida-itrace": "^7.0.0",
+    "frida-itrace": "^8.0.0",
     "frida-java-bridge": "^7.1.0",
     "frida-remote-stream": "^6.0.3",
     "frida-swift-bridge": "^4.0.0-preview.1"
