@@ -441,7 +441,7 @@ final class ITraceDetailView {
 
     private func scrollToEntry(matchingNodeKey key: CFGGraph.NodeKey) {
         guard let decoded else { return }
-        let addr = CFGGraph.nodeAddress(key)
+        let addr = key.address
         for (i, entry) in decoded.entries.enumerated() where entry.blockAddress == addr {
             jumpToEntry(index: i)
             return

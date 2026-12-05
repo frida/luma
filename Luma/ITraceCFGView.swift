@@ -395,7 +395,7 @@ class CFGTextOverlayView: NSView {
 extension ITraceCFGView {
 
     class Coordinator: NSObject, MTKViewDelegate {
-        var graph: CFGGraph = CFGGraph(nodes: [:], edges: [], entryKey: 0)
+        var graph: CFGGraph = .empty
         var selectedKey: CFGGraph.NodeKey?
         var selectedInstructionLine: Int = 0  // line index within selected node's disasm
         var disasmProvider: ((UInt64, Int) async -> StyledText)?

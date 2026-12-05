@@ -1,7 +1,10 @@
 import Foundation
 
 public struct CFGGraph {
-    public typealias NodeKey = UInt64
+    public struct NodeKey: Hashable, Sendable {
+        public let address: UInt64
+        public let section: Int
+    }
 
     public struct Point2D: Sendable, Hashable {
         public var x: Double
@@ -16,11 +19,7 @@ public struct CFGGraph {
     }
 
     public static func nodeKey(address: UInt64, section: Int) -> NodeKey {
-        address | (UInt64(section) << 62)
-    }
-
-    public static func nodeAddress(_ key: NodeKey) -> UInt64 {
-        key & 0x3FFF_FFFF_FFFF_FFFF
+        NodeKey(address: address, section: section)
     }
 
     public struct Node {
@@ -68,6 +67,10 @@ public struct CFGGraph {
         self.entryKey = entryKey
     }
 
+    public static var empty: CFGGraph {
+        CFGGraph(nodes: [:], edges: [], entryKey: nodeKey(address: 0, section: 0))
+    }
+
     public static func build<S: Collection>(from entries: S, section: Int = 0) -> CFGGraph where S.Element == TraceEntry {
         var nodeCounts: [NodeKey: Int] = [:]
         var nodeInfo: [NodeKey: (address: UInt64, name: String, size: Int)] = [:]
@@ -108,7 +111,7 @@ public struct CFGGraph {
             }
         }
 
-        let entryKey = entriesArray.first.map { nodeKey(address: $0.blockAddress, section: section) } ?? 0
+        let entryKey = nodeKey(address: entriesArray.first?.blockAddress ?? 0, section: section)
 
         var graph = CFGGraph(nodes: nodes, edges: edges, entryKey: entryKey)
         graph.layout()
@@ -120,7 +123,7 @@ public struct CFGGraph {
         currentSection: Int
     ) -> CFGGraph {
         let currentEntries = sections.first { $0.section == currentSection }?.entries
-        let entryKey = currentEntries?.first.map { nodeKey(address: $0.blockAddress, section: currentSection) } ?? 0
+        let entryKey = nodeKey(address: currentEntries?.first?.blockAddress ?? 0, section: currentSection)
         var combined = CFGGraph(nodes: [:], edges: [], entryKey: entryKey)
 
         for (entries, section) in sections where !entries.isEmpty {
@@ -223,14 +226,14 @@ public struct CFGGraph {
         }
     }
 
-    public mutating func assignPositions(nodeWidth: Double = defaultNodeWidth, nodeHeights: ((UInt64) -> Double)? = nil) {
+    public mutating func assignPositions(nodeWidth: Double = defaultNodeWidth, nodeHeights: ((NodeKey) -> Double)? = nil) {
         let hSpacing: Double = 40
         let vSpacing: Double = 20
         let sectionGap: Double = 80
 
-        var sectionNodes: [Int: [Int: [UInt64]]] = [:]
-        for (addr, node) in nodes {
-            sectionNodes[node.section, default: [:]][node.layer, default: []].append(addr)
+        var sectionNodes: [Int: [Int: [NodeKey]]] = [:]
+        for (key, node) in nodes {
+            sectionNodes[node.section, default: [:]][node.layer, default: []].append(key)
         }
 
         var sectionWidths: [Int: Double] = [:]
@@ -260,7 +263,7 @@ public struct CFGGraph {
 
             var y: Double = 0
             for layer in layers.keys.sorted() {
-                let addrs = layers[layer]!.sorted()
+                let addrs = layers[layer]!.sorted { $0.address < $1.address }
                 let layerWidth = Double(addrs.count) * (nodeWidth + hSpacing) - hSpacing
                 let startX = sectionCenterX - layerWidth / 2
 

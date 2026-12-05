@@ -31,7 +31,7 @@ final class ITraceCFGView {
     private let instructionAddressesProvider: ((UInt64, Int) async -> [UInt64])?
     private var disasmAddresses: [UInt64: [UInt64]] = [:]
 
-    private var graph: CFGGraph = CFGGraph(nodes: [:], edges: [], entryKey: 0)
+    private var graph: CFGGraph = .empty
     private var nodeRegisterInfo: [CFGGraph.NodeKey: NodeRegisterInfo] = [:]
     private var windowStart: Int = 0
     private var selectedCallIndex: Int
@@ -197,7 +197,7 @@ final class ITraceCFGView {
         let calls = decoded.functionCalls
         guard !calls.isEmpty else {
             clearNodes()
-            graph = CFGGraph(nodes: [:], edges: [], entryKey: 0)
+            graph = .empty
             drawingArea.queueDraw()
             return
         }
