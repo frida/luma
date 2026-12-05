@@ -80,6 +80,7 @@ public final class Engine {
     public internal(set) var instrumentChildren: [UUID: [InstrumentChild]] = [:]
     public internal(set) var childSelectionRequest: ChildSelectionRequest?
     public private(set) var threadTraceProposal: ThreadTraceProposal?
+    public private(set) var traceSampleProposal: TraceSampleProposal?
     private var remoteInstrumentAgents: [UUID: InstrumentAgentState] = [:]
 
     public let eventLog = EventLog()
@@ -179,6 +180,7 @@ public final class Engine {
     @ObservationIgnored private var runningTraces: [UUID: ITrace] = [:]
     @ObservationIgnored private var finalTraceWaiters: [UUID: [AsyncStream<Void>.Continuation]] = [:]
     @ObservationIgnored private var threadTraceProposalAnswer: CheckedContinuation<TraceBuffer?, Never>?
+    @ObservationIgnored private var traceSampleProposalAnswer: CheckedContinuation<TraceSample?, Never>?
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
     public var traceCacheInvalidations: AsyncStream<TraceCacheInvalidation> { _traceCacheInvalidations.makeStream() }
@@ -3989,29 +3991,35 @@ public final class Engine {
         context: AddressContext,
         facts: AddressFacts
     ) -> [AddressAction] {
+        var actions: [AddressAction] = []
         if let tracerID = tracerInstanceIDBySession[sessionID],
             let hookID = addressAnnotations[sessionID]?[address]?.tracerHookID
         {
-            return [
+            actions.append(
                 AddressAction(
                     title: "Go to Hook",
                     systemImage: "arrow.turn.down.right",
                     perform: {
                         .instrumentComponent(sessionID: sessionID, instrumentID: tracerID, componentID: hookID)
                     }
-                )
-            ]
+                ))
+        } else if facts.mapping == .executable {
+            actions += tracerHookActions(sessionID: sessionID, address: address, facts: facts, anchor: context.anchorHint)
         }
-
-        guard facts.mapping == .executable else {
-            return []
+        if facts.mapping == .executable, !traceSampleRegisters(sessionID: sessionID).isEmpty {
+            actions.append(traceSampleAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
         }
+        return actions
+    }
 
+    private func tracerHookActions(sessionID: UUID, address: UInt64, facts: AddressFacts, anchor: AddressAnchor?) -> [AddressAction] {
         var actions: [AddressAction] = []
         if facts.isFunctionStart {
-            actions.append(tracerHookAction(sessionID: sessionID, address: address, kind: .function, title: "Add Function Hook\u{2026}", anchor: context.anchorHint))
+            actions.append(
+                tracerHookAction(sessionID: sessionID, address: address, kind: .function, title: "Add Function Hook\u{2026}", anchor: anchor))
         }
-        actions.append(tracerHookAction(sessionID: sessionID, address: address, kind: .instruction, title: "Add Instruction Hook\u{2026}", anchor: context.anchorHint))
+        actions.append(
+            tracerHookAction(sessionID: sessionID, address: address, kind: .instruction, title: "Add Instruction Hook\u{2026}", anchor: anchor))
         return actions
     }
 
@@ -4041,6 +4049,44 @@ public final class Engine {
                 )
             }
         )
+    }
+
+    private func traceSampleAction(sessionID: UUID, address: UInt64, anchor: AddressAnchor?) -> AddressAction {
+        AddressAction(
+            title: "Sample Memory Here\u{2026}",
+            systemImage: "eyedropper",
+            perform: { [weak self] in
+                guard let self else { return nil }
+                let registers = self.traceSampleRegisters(sessionID: sessionID)
+                let proposed = TraceSample(
+                    address: anchor ?? self.node(forSessionID: sessionID)?.anchor(for: address) ?? .absolute(address),
+                    source: TraceSampleSource(register: registers[0]))
+                guard let sample = await self.proposeTraceSample(proposed, registers: registers) else { return nil }
+                var setup = self.traceSetup(sessionID: sessionID)
+                setup.samples.append(sample)
+                await self.setTraceSetup(setup, sessionID: sessionID)
+                return nil
+            }
+        )
+    }
+
+    private func proposeTraceSample(_ sample: TraceSample, registers: [String]) async -> TraceSample? {
+        answerTraceSampleProposal(with: nil)
+        return await withCheckedContinuation { answer in
+            traceSampleProposalAnswer = answer
+            traceSampleProposal = TraceSampleProposal(sample: sample, registers: registers)
+        }
+    }
+
+    public func answerTraceSampleProposal(with sample: TraceSample?) {
+        traceSampleProposal = nil
+        let answer = traceSampleProposalAnswer
+        traceSampleProposalAnswer = nil
+        answer?.resume(returning: sample)
+    }
+
+    public func traceSampleRegisters(sessionID: UUID) -> [String] {
+        session(id: sessionID)?.processInfo.map { TraceSample.registers(forArchitecture: $0.arch) } ?? []
     }
 
     private struct ProtectionRegion {

@@ -83,6 +83,11 @@ actor TraceRecorder {
         agentChunksContinuation.yield(AgentChunk(data: data, lost: lost))
     }
 
+    func identify(_ identities: [UInt32: TraceSampleIdentity]) {
+        stream.identify(identities)
+        progressChanged()
+    }
+
     func finish(drainedBy drainService: SystemDrainService?, agentLost: Int, finalAgentChunk: [UInt8]?) async -> Recording {
         await stopDraining()
         if let drainService {

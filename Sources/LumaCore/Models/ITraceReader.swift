@@ -8,6 +8,8 @@ public struct ITraceReader: Sendable {
 
     public var registerNames: [String] { layout.registerNames }
     public var scope: ITraceMetadata.Scope? { layout.scope }
+    public var sampleDefinitions: [TraceSampleDefinition] { layout.sampleDefinitions }
+    public var sampleHitCount: Int { index.samples.count }
     public var entryCount: Int { index.entryCount }
 
     @concurrent
@@ -84,6 +86,28 @@ public struct ITraceReader: Sendable {
         functionCalls.index(containing: entryIndex)
     }
 
+    public func sampleHits(in entries: Range<Int>) -> [TraceSampleHit] {
+        index.samples.positions(in: entries).map(sampleHit(at:))
+    }
+
+    public func sampleHits(of sample: UUID?, offset: Int, limit: Int) -> (hits: [TraceSampleHit], total: Int) {
+        let ids = Set(layout.sampleDefinitions.filter { sample == nil || $0.sample == sample }.map(\.id))
+        var positions: [Int] = []
+        var total = 0
+        for position in 0..<index.samples.count where ids.contains(index.samples.ids[position]) {
+            if total >= offset, positions.count < limit {
+                positions.append(position)
+            }
+            total += 1
+        }
+        return (positions.map(sampleHit(at:)), total)
+    }
+
+    public func sampleMarks(ofCallAt position: Int) -> TraceSampleMarks {
+        guard index.samples.count > 0 else { return .empty }
+        return TraceSampleMarks(hits: functionCalls.ownEntryRanges(ofCallAt: position).flatMap(sampleHits(in:)), scope: .call)
+    }
+
     public func blockBytes(at address: UInt64) -> Data? {
         layout.codeBlockIndicesByAddress[address].flatMap { layout.code(of: $0) }
     }
@@ -110,13 +134,38 @@ public struct ITraceReader: Sendable {
         let checkpoint = firstIndex / TraceIndex.checkpointInterval
         let cursor = TraceCursor(
             file: file, at: index.checkpointOffsets[checkpoint], end: index.scannedSize, capacity: TraceCursor.readCapacity)
-        for entryIndex in (checkpoint * TraceIndex.checkpointInterval)...lastIndex {
-            let header = cursor.bytes(count: 8)!
-            let block = layout.blockIndicesByAddress[header.loadUnaligned(as: UInt64.self)]!
+        var entryIndex = checkpoint * TraceIndex.checkpointInterval
+        while entryIndex <= lastIndex {
+            let header = cursor.bytes(count: 8)!.loadUnaligned(as: UInt64.self)
+            guard let block = layout.blockIndicesByAddress[header] else {
+                cursor.advance(by: ITraceDecoder.recordSize(ofHeader: header))
+                continue
+            }
             let length = layout.recordLengths[block]
             visit(entryIndex, block, cursor.bytes(count: length)!)
             cursor.advance(by: length)
+            entryIndex += 1
         }
+    }
+
+    private func sampleHit(at position: Int) -> TraceSampleHit {
+        let offset = index.samples.offsets[position]
+        let fixed = file.read(offset..<(offset + SampleRecordIndex.fixedSize))
+        let (address, status, length) = fixed.withUnsafeBytes { bytes in
+            (
+                UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self)),
+                UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 16, as: UInt32.self)),
+                Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 20, as: UInt32.self)))
+            )
+        }
+        let dataStart = offset + SampleRecordIndex.fixedSize
+        return TraceSampleHit(
+            entryIndex: Int(index.samples.entries[position]),
+            definition: layout.samplesByID[index.samples.ids[position]]!,
+            address: address,
+            status: TraceSampleStatus(rawValue: status)!,
+            data: file.read(dataStart..<(dataStart + length))
+        )
     }
 
     private func entry(of block: Int, record: UnsafeRawPointer) -> TraceEntry {
@@ -310,6 +359,8 @@ public enum BlockTerminator: Int, Codable, Sendable {
 
 private struct TraceLayout: Sendable {
     let scope: ITraceMetadata.Scope?
+    let sampleDefinitions: [TraceSampleDefinition]
+    let samplesByID: [UInt32: TraceSampleDefinition]
     let registerNames: [String]
     let startValues: [UInt64]?
     let blockAddresses: [UInt64]
@@ -334,6 +385,8 @@ private struct TraceLayout: Sendable {
     init(metadataJSON: Data, knownCallNames: [String]) throws {
         let metadata = try JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON)
         scope = metadata.scope
+        sampleDefinitions = metadata.samples ?? []
+        samplesByID = Dictionary(sampleDefinitions.map { ($0.id, $0) }) { _, latest in latest }
         registerNames = metadata.regSpecs.map(\.name)
         stackPointer = StackPointerRegister(registerNames: registerNames)
         let registerSizes = metadata.regSpecs.map(\.size)
@@ -473,6 +526,7 @@ private struct TraceIndex: Sendable {
     private(set) var checkpointValues: [UInt64] = []
     private(set) var checkpointWritten: [Bool] = []
     private(set) var calls = CallTreeBuilder()
+    private(set) var samples = SampleRecordIndex()
     private var values: [UInt64] = []
     private var written: [Bool] = []
 
@@ -486,10 +540,16 @@ private struct TraceIndex: Sendable {
         }
         let cursor = TraceCursor(file: file, at: scannedSize, end: dataSize, capacity: TraceCursor.scanCapacity)
         var nextProgress = scannedSize + Self.progressInterval
-        while let header = cursor.bytes(count: 8),
-            let block = layout.blockIndicesByAddress[header.loadUnaligned(as: UInt64.self)],
-            let record = cursor.bytes(count: layout.recordLengths[block])
-        {
+        var pendingSamples: [SampleRecordIndex.Pending] = []
+        while let header = cursor.bytes(count: 8)?.loadUnaligned(as: UInt64.self) {
+            guard let block = layout.blockIndicesByAddress[header] else {
+                let size = ITraceDecoder.recordSize(ofHeader: header)
+                guard TraceRecordKind(header: header) == .sample, cursor.bytes(count: size) != nil else { break }
+                pendingSamples.append(SampleRecordIndex.Pending(offset: cursor.offset, id: ITraceDecoder.sampleID(ofHeader: header)))
+                cursor.advance(by: size)
+                continue
+            }
+            guard let record = cursor.bytes(count: layout.recordLengths[block]) else { break }
             if entryCount % Self.checkpointInterval == 0 {
                 checkpointOffsets.append(cursor.offset)
                 checkpointValues.append(contentsOf: values)
@@ -501,6 +561,10 @@ private struct TraceIndex: Sendable {
                 values[register] = layout.value(of: step, in: record)
                 written[register] = true
             }
+            if !pendingSamples.isEmpty {
+                samples.attach(pendingSamples, to: entryCount, block: block, layout: layout)
+                pendingSamples.removeAll(keepingCapacity: true)
+            }
             cursor.advance(by: layout.recordLengths[block])
             entryCount += 1
             if cursor.offset >= nextProgress {
@@ -508,13 +572,60 @@ private struct TraceIndex: Sendable {
                 nextProgress = cursor.offset + Self.progressInterval
             }
         }
-        scannedSize = cursor.offset
+        scannedSize = pendingSamples.first?.offset ?? cursor.offset
         onProgress(scannedSize)
     }
 
     private func stackPointer(in layout: TraceLayout) -> StackPointerReading? {
         guard let register = layout.stackPointer, written[register.index] else { return nil }
         return StackPointerReading(value: values[register.index], convention: register.convention)
+    }
+}
+
+private struct SampleRecordIndex: Sendable {
+    private(set) var entries: [UInt32] = []
+    private(set) var offsets: [Int] = []
+    private(set) var ids: [UInt32] = []
+
+    static let fixedSize = 24
+
+    struct Pending {
+        let offset: Int
+        let id: UInt32
+    }
+
+    var count: Int { entries.count }
+
+    mutating func attach(_ pending: [Pending], to entry: Int, block: Int, layout: TraceLayout) {
+        let blockStart = layout.blockAddresses[block]
+        let blockRange = blockStart..<(blockStart + UInt64(layout.blockSizes[block]))
+        for record in pending {
+            guard let definition = layout.samplesByID[record.id] else { continue }
+            if case .instruction(let address) = definition.site, !blockRange.contains(address) {
+                continue
+            }
+            entries.append(UInt32(entry))
+            offsets.append(record.offset)
+            ids.append(record.id)
+        }
+    }
+
+    func positions(in range: Range<Int>) -> Range<Int> {
+        firstPosition(atOrAfter: range.lowerBound)..<firstPosition(atOrAfter: range.upperBound)
+    }
+
+    private func firstPosition(atOrAfter entry: Int) -> Int {
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = (low + high) / 2
+            if Int(entries[mid]) < entry {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
     }
 }
 

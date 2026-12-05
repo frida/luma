@@ -717,6 +717,7 @@ final class MainWindow: InstrumentUIHost {
         observeInstrumentFolders()
         followChildSelectionRequests()
         followThreadTraceProposals()
+        followTraceSampleProposals()
         observeConnectionActivity()
         offeredFileSaver = OfferedFileSaver(engine: engine, window: window, toasts: toastOverlay)
         engine.onREPLCellSaved = { [weak self] cell in self?.currentREPLPane?.showCell(cell) }
@@ -2943,6 +2944,19 @@ final class MainWindow: InstrumentUIHost {
         }
         guard let proposal else { return }
         ThreadTraceDialog.present(proposal, over: window) { [weak engine] in engine?.answerThreadTraceProposal(with: $0) }
+    }
+
+    private func followTraceSampleProposals() {
+        guard let engine else { return }
+        let proposal = withObservationTracking {
+            engine.traceSampleProposal
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followTraceSampleProposals() }
+        }
+        guard let proposal else { return }
+        TraceSampleDialog.present(proposal.sample, registers: proposal.registers, confirmation: "_Add Sample", over: window) {
+            [weak engine] in engine?.answerTraceSampleProposal(with: $0)
+        }
     }
 
     func navigateToInstrumentComponent(sessionID: UUID, instrumentID: UUID, componentID: UUID) {

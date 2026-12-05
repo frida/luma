@@ -89,6 +89,11 @@ struct ITraceDetailView: View {
                         Text("\(reader.entryCount) blocks")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if reader.sampleHitCount > 0 {
+                            Text(reader.sampleHitCount == 1 ? "1 sample hit" : "\(reader.sampleHitCount) sample hits")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     switch live.status {
                     case .recording:
@@ -271,6 +276,7 @@ struct ITraceDetailView: View {
             sessionID: session.id,
             functionEntries: invocation.functionEntries,
             callees: invocation.callees,
+            sampleMarks: invocation.sampleMarks,
             selectedNodeKey: $cfgSelectedNodeKey,
             onNavigateFunction: { direction in
                 navigate(direction < 0 ? .previousSibling : .nextSibling, in: reader)
@@ -621,6 +627,7 @@ nonisolated private struct InvocationGraph {
     let graph: CFGGraph
     let readerOpening: Int
     let callees: [CFGGraph.NodeKey: CFGCallee]
+    let sampleMarks: TraceSampleMarks
     let coverage: InvocationCoverage
     let ownEntryCount: Int
     let functionEntries: Set<UInt64>
@@ -644,6 +651,7 @@ nonisolated private struct InvocationGraph {
             graph: builder.graph(),
             readerOpening: readerOpening,
             callees: builder.callees,
+            sampleMarks: reader.sampleMarks(ofCallAt: callIndex),
             coverage: coverage,
             ownEntryCount: calls.ownEntryCount(ofCallAt: callIndex),
             functionEntries: builder.firstBlockAddress.map { [$0] } ?? [],

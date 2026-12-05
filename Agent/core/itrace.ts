@@ -3,13 +3,16 @@ import {
     TraceBufferReader,
     TraceSession,
     type OverrunPolicy,
+    type SampleRead,
+    type SampleSource,
+    type SampleSpec,
     type ScopeExecution,
     type ScopeSelection,
     type ScopeTarget,
     type TraceScope,
     type TraceStrategy,
 } from "frida-itrace";
-import { resolveAnchor, type AnchorJSON } from "./resolver.js";
+import { anchorModuleName, resolveAnchor, type AnchorJSON } from "./resolver.js";
 
 export type Origin =
     | { kind: "functionCall"; hookId: string; callIndex: number }
@@ -26,6 +29,7 @@ export interface TraceOptions {
     post: PostMessage;
     buffer: BufferOptions;
     scope: ScopeOptions | null;
+    samples: SampleOptions[];
     maxBytes?: number;
 }
 
@@ -43,6 +47,16 @@ export interface ScopeOptions {
 export type ScopeTargetOptions =
     | { type: "module"; name: string }
     | { type: "range"; start: AnchorJSON; size: number };
+
+export interface SampleOptions {
+    id: string;
+    address: AnchorJSON;
+    label: string | null;
+    title: string;
+    source: SampleSource;
+    read: SampleRead;
+    when: { register: string; equals: string }[];
+}
 
 export interface StartDetails {
     hookTarget?: string | null;
@@ -66,6 +80,8 @@ export class Trace {
     #scope: ResolvedScope | null;
     #buffer: TraceBuffer;
     #session: TraceSession;
+    #samples = new Map<string, AppliedSample>();
+    #initialSamples: SampleChanges;
     #post: PostMessage;
     #maxBytes: number;
 
@@ -84,6 +100,7 @@ export class Trace {
         this.#buffer = TraceBuffer.create(opts.buffer);
         this.#session = new TraceSession(opts.target, this.#buffer,
             (this.#scope !== null) ? { scope: this.#scope.session } : {});
+        this.#initialSamples = this.#changeSamples(opts.samples);
     }
 
     start(details: StartDetails, requestStop: () => void): void {
@@ -94,6 +111,13 @@ export class Trace {
         this.#session.open();
         if (this.#reader !== null) {
             this.#startDrainTimer(this.#reader, requestStop);
+        }
+    }
+
+    applySamples(next: SampleOptions[]): void {
+        const changes = this.#changeSamples(next);
+        if (changes.samples.length !== 0 || changes.skippedSamples.length !== 0) {
+            this.#post("itrace:samples", { sessionId: this.sessionId, ...changes });
         }
     }
 
@@ -122,6 +146,7 @@ export class Trace {
             origin: this.origin,
             buffer: this.#bufferOptions,
             scope: this.#scope?.applied ?? null,
+            ...this.#initialSamples,
             bufferLocation: this.#buffer.location,
             hookTarget: details.hookTarget ?? null,
             prologueBytes: details.prologueBytes ? bufferToHex(details.prologueBytes) : null,
@@ -136,6 +161,34 @@ export class Trace {
         return drain;
     }
 
+    #changeSamples(next: SampleOptions[]): SampleChanges {
+        const wanted = new Map(next.map(options => [options.id, { options, key: canonicalJSON(options) }]));
+        for (const [id, applied] of this.#samples) {
+            if (wanted.get(id)?.key !== applied.key) {
+                if (applied.sessionId !== null) {
+                    this.#session.removeSample(applied.sessionId);
+                }
+                this.#samples.delete(id);
+            }
+        }
+
+        const changes: SampleChanges = { samples: [], skippedSamples: [] };
+        for (const [id, { options, key }] of wanted) {
+            if (this.#samples.has(id)) {
+                continue;
+            }
+            try {
+                const sessionId = this.#session.addSample(resolveSample(options));
+                this.#samples.set(id, { key, sessionId });
+                changes.samples.push({ id: sessionId, sample: id, label: options.label });
+            } catch (e) {
+                this.#samples.set(id, { key, sessionId: null });
+                changes.skippedSamples.push({ title: options.title, reason: (e instanceof Error) ? e.message : String(e) });
+            }
+        }
+        return changes;
+    }
+
     #startDrainTimer(reader: TraceBufferReader, requestStop: () => void): void {
         this.#drainTimer = setInterval(() => {
             const chunk = reader.read();
@@ -148,6 +201,47 @@ export class Trace {
             }
         }, DRAIN_INTERVAL_MS);
     }
+}
+
+interface AppliedSample {
+    key: string;
+    sessionId: number | null;
+}
+
+interface SampleChanges {
+    samples: { id: number; sample: string; label: string | null }[];
+    skippedSamples: { title: string; reason: string }[];
+}
+
+function resolveSample(options: SampleOptions): SampleSpec {
+    const address = resolveAnchor(options.address);
+    if (address === null) {
+        throw new Error(whyUnresolved(options.address));
+    }
+    return {
+        address,
+        source: options.source,
+        read: options.read,
+        when: options.when.map(({ register, equals }) => ({ register, equals: uint64(equals) })),
+    };
+}
+
+function whyUnresolved(anchor: AnchorJSON): string {
+    const module = anchorModuleName(anchor);
+    return (module !== null && Process.findModuleByName(module) === null)
+        ? "its module is not loaded"
+        : "its address could not be resolved";
+}
+
+function canonicalJSON(value: unknown): string {
+    if (Array.isArray(value)) {
+        return `[${value.map(canonicalJSON).join(",")}]`;
+    }
+    if (value !== null && typeof value === "object") {
+        const object = value as Record<string, unknown>;
+        return `{${Object.keys(object).sort().map(key => `${JSON.stringify(key)}:${canonicalJSON(object[key])}`).join(",")}}`;
+    }
+    return JSON.stringify(value);
 }
 
 interface ResolvedScope {

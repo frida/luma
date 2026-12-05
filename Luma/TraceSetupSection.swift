@@ -4,6 +4,7 @@ import SwiftUI
 struct TraceSetupSection: View {
     @Binding var setup: TraceSetup
     let modules: [ProcessModule]
+    let registers: [String]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -13,7 +14,81 @@ struct TraceSetupSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TraceScopeEditor(scope: $setup.scope, modules: modules)
+            TraceSampleList(samples: $setup.samples, registers: registers)
         }
+    }
+}
+
+private struct TraceSampleList: View {
+    @Binding var samples: [TraceSample]
+    let registers: [String]
+
+    @State private var editing: TraceSample?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Memory Samples")
+                .font(.subheadline.weight(.semibold))
+            if samples.isEmpty {
+                Text("Choose Sample Memory Here\u{2026} on an instruction to read memory each time it is about to execute. Running traces take samples as they change.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(samples.enumerated()), id: \.element.id) { index, sample in
+                        row(sample)
+                        if index < samples.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                )
+            }
+        }
+        .sheet(item: $editing) { sample in
+            TraceSampleEditor(sample: sample, registers: registers, confirmation: "Save") { edited in
+                if let edited, let position = samples.firstIndex(where: { $0.id == edited.id }) {
+                    samples[position] = edited
+                }
+                editing = nil
+            }
+        }
+    }
+
+    private func row(_ sample: TraceSample) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sample.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                Text("\(sample.address.displayString) \u{00B7} \(sample.summary)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                editing = sample
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.borderless)
+            .help("Edit")
+            Button {
+                samples.removeAll { $0.id == sample.id }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
     }
 }
 

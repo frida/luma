@@ -33,6 +33,7 @@ final class ITraceCFGView {
     private var graph: CFGGraph = .empty
     private var blockEntries: [CFGGraph.NodeKey: NodeEntries] = [:]
     private var callSites: [CFGGraph.NodeKey: CallSite] = [:]
+    private var sampleMarks = TraceSampleMarks.empty
     private var shownEntries: Swift.Range<Int>?
     private var selectedCallIndex: Int
     private var buildTask: Task<Void, Never>?
@@ -64,13 +65,16 @@ final class ITraceCFGView {
     private var offsetBaseX: Double = 0
     private var offsetBaseY: Double = 0
 
-    private let nodeWidth = ITraceCFGView.measuredNodeWidth()
+    private var nodeWidth = ITraceCFGView.narrowestNodeWidth
     private let baseNodeHeight: Double = 30
     private let padding: Double = 20
 
     private static let instructionFont = "monospace 9"
     private static let instructionColumns = 64
+    private static let sampledLineColumns = 120
     private static let nodeChrome: Double = 40
+    private static let narrowestNodeWidth = measuredNodeWidth(columns: instructionColumns)
+    private static let widestNodeWidth = measuredNodeWidth(columns: sampledLineColumns)
 
     private nonisolated static let ownEntryLimit = 100_000
     private nonisolated static let ownStretchLimit = 4_096
@@ -208,9 +212,11 @@ final class ITraceCFGView {
 
     private func show(_ built: InvocationGraph, restoring restoration: Restoration) {
         clearNodes()
+        nodeWidth = Self.narrowestNodeWidth
         graph = built.graph
         blockEntries = built.blockEntries
         callSites = built.callSites
+        sampleMarks = built.sampleMarks
         shownEntries = built.entries
         showCoverage(built.coverage)
         buildNodeWidgets()
@@ -285,8 +291,8 @@ final class ITraceCFGView {
             }
         }
         return InvocationGraph(
-            graph: builder.graph(), blockEntries: builder.blockEntries, callSites: builder.callSites, coverage: coverage,
-            entries: call.startIndex..<call.endIndex)
+            graph: builder.graph(), blockEntries: builder.blockEntries, callSites: builder.callSites,
+            sampleMarks: reader.sampleMarks(ofCallAt: position), coverage: coverage, entries: call.startIndex..<call.endIndex)
     }
 
     private nonisolated static func limitedRanges(_ ranges: [Swift.Range<Int>]) -> [Swift.Range<Int>] {
@@ -361,6 +367,9 @@ final class ITraceCFGView {
                 guard let self, !self.suppressRowSelection, let row else { return }
                 let line = Int(row.index)
                 self.selectLine(key: listKey, line: line, notify: true)
+                if self.registerPopover == nil, self.selectedSampleDetails(of: listKey) != nil {
+                    self.showRegisterPopover()
+                }
                 _ = self.container.grabFocus()
             }
         }
@@ -510,17 +519,13 @@ final class ITraceCFGView {
 
         let lines = splitLines(styled)
         let lineAddresses = graph.nodes[key].flatMap { disasmAddresses[$0.address] } ?? []
+        var sampledLines: [Box] = []
         var rows: [ListBoxRow] = []
         rows.reserveCapacity(lines.count)
         for (index, line) in lines.enumerated() {
             let row = ListBoxRow()
             row.add(cssClass: "luma-cfg-instr")
-            let label = Label(str: "")
-            label.setMarkup(str: "<span font_desc=\"\(Self.instructionFont)\">\(StyledTextPango.markup(for: line))</span>")
-            label.halign = .start
-            label.xalign = 0
-            label.hexpand = true
-            label.ellipsize = .end
+            let label = instructionLabel(line)
             label.marginStart = 4
             label.marginEnd = 4
             row.set(child: label)
@@ -528,8 +533,15 @@ final class ITraceCFGView {
             rows.append(row)
             if index < lineAddresses.count {
                 let address = lineAddresses[index]
+                var anchor: Widget = label
+                if let marker = sampleMarks.marker(at: address) {
+                    let sampledLine = sampledLine(line, marker: marker, details: sampleMarks.details(at: address))
+                    row.set(child: sampledLine)
+                    sampledLines.append(sampledLine)
+                    anchor = sampledLine
+                }
                 AddressActionMenu.attach(
-                    to: label,
+                    to: anchor,
                     engine: engine,
                     sessionID: sessionID,
                     address: address,
@@ -540,6 +552,7 @@ final class ITraceCFGView {
             }
         }
         nodeInstructionRows[key] = rows
+        widenNodes(toFit: sampledLines)
 
         if selectedKey == key {
             applyLineHighlight(key: key)
@@ -552,6 +565,61 @@ final class ITraceCFGView {
 
         if relayoutAfter {
             relayout()
+        }
+    }
+
+    private func instructionLabel(_ line: StyledText) -> Label {
+        let label = Label(str: "")
+        label.setMarkup(str: "<span font_desc=\"\(Self.instructionFont)\">\(StyledTextPango.markup(for: line))</span>")
+        label.halign = .start
+        label.xalign = 0
+        label.hexpand = true
+        label.ellipsize = .end
+        return label
+    }
+
+    private func sampledLine(_ line: StyledText, marker: String, details: String?) -> Box {
+        let box = Box(orientation: .horizontal, spacing: 4)
+        box.marginStart = 4
+        let (instruction, comment) = Self.splitComment(of: line)
+        let instructionPart = instructionLabel(instruction)
+        instructionPart.hexpand = comment == nil
+        instructionPart.ellipsize = .none
+        box.append(child: instructionPart)
+        if let comment {
+            box.append(child: instructionLabel(comment))
+        }
+        let markerLabel = Label(str: marker)
+        markerLabel.add(cssClass: "luma-cfg-sample")
+        markerLabel.ellipsize = .end
+        markerLabel.marginEnd = 4
+        markerLabel.tooltipText = details
+        box.append(child: markerLabel)
+        return box
+    }
+
+    private static func splitComment(of line: StyledText) -> (instruction: StyledText, comment: StyledText?) {
+        guard let start = line.spans.firstIndex(where: { $0.text.contains(";") }) else { return (line, nil) }
+        let span = line.spans[start]
+        let semicolon = span.text.firstIndex(of: ";")!
+        let head = String(span.text[..<semicolon]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let tail = String(span.text[semicolon...])
+        let instruction = line.spans[..<start] + [StyledText.Span(text: head, foreground: span.foreground, isBold: span.isBold)]
+        let comment = [StyledText.Span(text: tail, foreground: span.foreground, isBold: span.isBold)] + line.spans[(start + 1)...]
+        return (StyledText(spans: Array(instruction)), StyledText(spans: Array(comment)))
+    }
+
+    private func widenNodes(toFit sampledLines: [Box]) {
+        let widest = sampledLines.map { line -> Double in
+            var natural: gint = 0
+            line.measure(orientation: .horizontal, for: -1, natural: &natural)
+            return Double(natural) + Self.nodeChrome
+        }.max() ?? 0
+        let fitted = min(Self.widestNodeWidth, widest)
+        guard fitted > nodeWidth else { return }
+        nodeWidth = fitted
+        for box in nodeWidgets.values {
+            box.setSizeRequest(width: Int(nodeWidth), height: -1)
         }
     }
 
@@ -1114,7 +1182,24 @@ final class ITraceCFGView {
             outer.append(child: separator)
             appendRegisterRows(layout.vec, into: outer, changed: changed)
         }
+        if let details = selectedSampleDetails(of: key) {
+            let separator = Separator(orientation: .horizontal)
+            separator.marginTop = 4
+            separator.marginBottom = 4
+            outer.append(child: separator)
+            let samples = Label(str: details)
+            samples.add(cssClass: "monospace")
+            samples.xalign = 0
+            samples.selectable = true
+            outer.append(child: samples)
+        }
         return outer
+    }
+
+    private func selectedSampleDetails(of key: CFGGraph.NodeKey) -> String? {
+        guard let node = graph.nodes[key], let addresses = disasmAddresses[node.address], selectedInstructionLine < addresses.count
+        else { return nil }
+        return sampleMarks.details(at: addresses[selectedInstructionLine])
     }
 
     private func registerInfo(of key: CFGGraph.NodeKey) -> NodeRegisterInfo {
@@ -1201,8 +1286,8 @@ final class ITraceCFGView {
         return RegisterLayout(gpr: gpr, vec: [])
     }
 
-    private static func measuredNodeWidth() -> Double {
-        let layout = Label(str: "").createPangoLayout(text: String(repeating: "0", count: instructionColumns))!
+    private static func measuredNodeWidth(columns: Int) -> Double {
+        let layout = Label(str: "").createPangoLayout(text: String(repeating: "0", count: columns))!
         layout.setFontDescription(desc: Pango.fontDescriptionFromString(str: instructionFont))
         var width: gint = 0
         layout.getPixelSize(width: &width)
@@ -1214,6 +1299,7 @@ private struct InvocationGraph: @unchecked Sendable {
     let graph: CFGGraph
     let blockEntries: [CFGGraph.NodeKey: NodeEntries]
     let callSites: [CFGGraph.NodeKey: CallSite]
+    let sampleMarks: TraceSampleMarks
     let coverage: GraphCoverage
     let entries: Swift.Range<Int>
 }

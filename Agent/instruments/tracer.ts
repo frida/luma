@@ -2,7 +2,7 @@ import type _Java from "frida-java-bridge";
 import type { OverrunPolicy } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace, type BufferOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { Trace, type BufferOptions, type SampleOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
@@ -13,6 +13,7 @@ interface TracerConfig {
 
 interface TraceSetupConfig {
     scope: ScopeOptions | null;
+    samples: SampleOptions[];
 }
 
 interface ThreadTraceConfig {
@@ -162,6 +163,9 @@ class Tracer {
 
         this.#config = next;
 
+        for (const trace of this.#activeTraces.values()) {
+            trace.applySamples(next.traceSetup.samples);
+        }
         this.#applyThreadTraces(next.threadTraces ?? []);
     }
 
@@ -285,6 +289,7 @@ class Tracer {
                             post: tracer.#post,
                             buffer: { capacity: arming.maxBytesPerInvocation, overrun: arming.overrun },
                             scope: tracer.#config.traceSetup.scope,
+                            samples: tracer.#config.traceSetup.samples,
                             maxBytes: (arming.overrun === "drop-newest") ? arming.maxBytesPerInvocation : undefined,
                         }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
                         if (started) {
@@ -398,6 +403,7 @@ class Tracer {
                 post: this.#post,
                 buffer: config.buffer,
                 scope: this.#config.traceSetup.scope,
+                samples: this.#config.traceSetup.samples,
             }, {});
         }
     }

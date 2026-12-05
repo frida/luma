@@ -286,6 +286,14 @@ enum StyleSheet {
         min-height: 0;
     }
     .luma-cfg-reg-changed { color: var(--accent-color); font-weight: bold; }
+    .luma-cfg-sample {
+        font-family: monospace;
+        font-size: 8pt;
+        color: var(--warning-color);
+        background-color: alpha(var(--warning-bg-color), 0.15);
+        border-radius: 3px;
+        padding: 0 4px;
+    }
 
     .luma-js-expander {
         margin: 0;

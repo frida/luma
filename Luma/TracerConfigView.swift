@@ -269,7 +269,7 @@ struct TracerConfigView: View {
             if shouldShowEmptyHero {
                 Spacer(minLength: 0)
             }
-            TraceSetupSection(setup: $config.traceSetup, modules: sessionModules)
+            TraceSetupSection(setup: $config.traceSetup, modules: sessionModules, registers: sampleRegisters)
                 .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
                 .padding([.horizontal, .bottom], 16)
         }
@@ -280,6 +280,11 @@ struct TracerConfigView: View {
     private var sessionModules: [ProcessModule] {
         guard let session = instrumentSession else { return [] }
         return engine.modulesSnapshot(forSessionID: session.id)
+    }
+
+    private var sampleRegisters: [String] {
+        guard let session = instrumentSession else { return [] }
+        return engine.traceSampleRegisters(sessionID: session.id)
     }
 
     private var shouldShowEmptyHero: Bool {

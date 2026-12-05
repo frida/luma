@@ -16,7 +16,7 @@ final class ITraceEntryList {
     private var reader: ITraceReader
     private var selectedIndex: Int?
     private var followedCall: Swift.Range<Int> = 0..<0
-    private var page = EntryPage(range: 0..<0, entries: [])
+    private var page = EntryPage(range: 0..<0, entries: [], sampleHits: [:])
     private let canvas = ScrollableCanvas(accessibleRole: .list)
     private let font: UnsafeMutablePointer<PangoFontDescription>
     private let layout: UnsafeMutablePointer<PangoLayout>
@@ -68,7 +68,7 @@ final class ITraceEntryList {
     func update(reader: ITraceReader, followedCall: Swift.Range<Int>) {
         self.reader = reader
         self.followedCall = followedCall
-        page = EntryPage(range: 0..<0, entries: [])
+        page = EntryPage(range: 0..<0, entries: [], sampleHits: [:])
         sizeToEntries()
         canvas.queueDraw()
     }
@@ -134,7 +134,7 @@ final class ITraceEntryList {
             x += indexColumnWidth
             drawText(depthText(of: index), snapshot, x: x, y: y, color: &dimmed)
             x += depthColumnWidth
-            drawText(Self.text(of: entry), snapshot, x: x, y: y, color: &foreground, maximumWidth: width - x - Self.textInset)
+            drawText(text(of: entry, at: index), snapshot, x: x, y: y, color: &foreground, maximumWidth: width - x - Self.textInset)
         }
     }
 
@@ -148,7 +148,9 @@ final class ITraceEntryList {
         if range.clamped(to: page.range) != range {
             let margin = range.count
             let fetched = max(0, range.lowerBound - margin)..<min(reader.entryCount, range.upperBound + margin)
-            page = EntryPage(range: fetched, entries: reader.entries(in: fetched))
+            page = EntryPage(
+                range: fetched, entries: reader.entries(in: fetched),
+                sampleHits: Dictionary(grouping: reader.sampleHits(in: fetched), by: \.entryIndex))
         }
         let start = range.lowerBound - page.range.lowerBound
         return page.entries[start..<(start + range.count)]
@@ -182,13 +184,19 @@ final class ITraceEntryList {
         return String(format: "%*d", Self.depthColumnCharacters, depth)
     }
 
-    private static func text(of entry: TraceEntry) -> String {
-        String(
+    private func text(of entry: TraceEntry, at index: Int) -> String {
+        let text = String(
             format: "0x%016llx  %@  [+%d writes]",
             entry.blockAddress,
             entry.blockName.compactSymbolName,
             entry.registerWrites.count
         )
+        let marks = sampleMarks(at: index)
+        return ([text] + marks.instructions.compactMap(marks.marker(at:))).joined(separator: "  ")
+    }
+
+    private func sampleMarks(at index: Int) -> TraceSampleMarks {
+        TraceSampleMarks(hits: page.sampleHits[index] ?? [], scope: .block)
     }
 
     private func installPointerSelection() {
@@ -225,7 +233,9 @@ final class ITraceEntryList {
                 guard let self else { return false }
                 let index = Int((self.canvas.viewport.y + Double(y)) / self.rowHeight)
                 guard index < self.reader.entryCount else { return false }
-                tooltip.set(text: self.entries(in: index..<(index + 1)).first!.blockName)
+                let name = self.entries(in: index..<(index + 1)).first!.blockName
+                let marks = self.sampleMarks(at: index)
+                tooltip.set(text: ([name] + marks.instructions.compactMap(marks.details(at:))).joined(separator: "\n\n"))
                 return true
             }
         }
@@ -255,4 +265,5 @@ final class ITraceEntryList {
 private struct EntryPage {
     let range: Swift.Range<Int>
     let entries: [TraceEntry]
+    let sampleHits: [Int: [TraceSampleHit]]
 }

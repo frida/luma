@@ -9,11 +9,16 @@ final class TraceSetupSection {
     private var setup: TraceSetup
     private let onChange: (TraceSetup) -> Void
     private let scopeEditor: TraceScopeEditor
+    private let sampleList: TraceSampleList
 
-    init(setup: TraceSetup, modules: @escaping () -> [ProcessModule], onChange: @escaping (TraceSetup) -> Void) {
+    init(
+        setup: TraceSetup, modules: @escaping () -> [ProcessModule], registers: @escaping () -> [String],
+        onChange: @escaping (TraceSetup) -> Void
+    ) {
         self.setup = setup
         self.onChange = onChange
         scopeEditor = TraceScopeEditor(scope: setup.scope, modules: modules)
+        sampleList = TraceSampleList(samples: setup.samples, registers: registers)
 
         widget = Box(orientation: .vertical, spacing: 8)
         widget.halign = .center
@@ -39,11 +44,136 @@ final class TraceSetupSection {
             self.setup.scope = scope
             self.onChange(self.setup)
         }
+
+        widget.append(child: sampleList.widget)
+        sampleList.onChange = { [weak self] samples in
+            guard let self else { return }
+            self.setup.samples = samples
+            self.onChange(self.setup)
+        }
     }
 
     func update(setup newSetup: TraceSetup) {
         setup = newSetup
         scopeEditor.update(scope: newSetup.scope)
+        sampleList.update(samples: newSetup.samples)
+    }
+}
+
+@MainActor
+private final class TraceSampleList {
+    let widget = Box(orientation: .vertical, spacing: 6)
+
+    var onChange: ([TraceSample]) -> Void = { _ in }
+
+    private var samples: [TraceSample]
+    private let registers: () -> [String]
+    private let list = ListBox()
+    private let emptyNote = Label(
+        str: "Choose Sample Memory Here\u{2026} on an instruction to read memory each time it is about to execute. Running traces take samples as they change.")
+
+    init(samples: [TraceSample], registers: @escaping () -> [String]) {
+        self.samples = samples
+        self.registers = registers
+
+        widget.marginTop = 8
+        let heading = Label(str: "Memory Samples")
+        heading.halign = .start
+        heading.add(cssClass: "heading")
+        widget.append(child: heading)
+
+        emptyNote.halign = .start
+        emptyNote.xalign = 0
+        emptyNote.wrap = true
+        emptyNote.add(cssClass: "dim-label")
+        emptyNote.add(cssClass: "caption")
+        widget.append(child: emptyNote)
+
+        list.selectionMode = .none
+        list.add(cssClass: "boxed-list")
+        widget.append(child: list)
+
+        refresh()
+    }
+
+    func update(samples newSamples: [TraceSample]) {
+        guard newSamples != samples else { return }
+        samples = newSamples
+        refresh()
+    }
+
+    private func commit() {
+        refresh()
+        onChange(samples)
+    }
+
+    private func refresh() {
+        while let child = list.firstChild {
+            list.remove(child: child)
+        }
+        emptyNote.visible = samples.isEmpty
+        list.visible = !samples.isEmpty
+        for sample in samples {
+            list.append(child: makeRow(sample))
+        }
+    }
+
+    private func makeRow(_ sample: TraceSample) -> ListBoxRow {
+        let box = Box(orientation: .horizontal, spacing: 8)
+        box.marginStart = 10
+        box.marginEnd = 6
+        box.marginTop = 4
+        box.marginBottom = 4
+
+        let text = Box(orientation: .vertical, spacing: 2)
+        text.hexpand = true
+        let title = Label(str: sample.title)
+        title.halign = .start
+        title.ellipsize = .end
+        text.append(child: title)
+        let summary = Label(str: "\(sample.address.displayString) \u{00B7} \(sample.summary)")
+        summary.halign = .start
+        summary.ellipsize = .middle
+        summary.add(cssClass: "dim-label")
+        summary.add(cssClass: "caption")
+        summary.add(cssClass: "monospace")
+        text.append(child: summary)
+        box.append(child: text)
+
+        let id = sample.id
+        let editButton = Button(iconName: "document-edit-symbolic")
+        editButton.add(cssClass: "flat")
+        editButton.tooltipText = "Edit"
+        editButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.edit(id) }
+        }
+        box.append(child: editButton)
+
+        let removeButton = Button(iconName: "list-remove-symbolic")
+        removeButton.add(cssClass: "flat")
+        removeButton.tooltipText = "Remove"
+        removeButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.samples.removeAll { $0.id == id }
+                self.commit()
+            }
+        }
+        box.append(child: removeButton)
+
+        let row = ListBoxRow()
+        row.activatable = false
+        row.set(child: box)
+        return row
+    }
+
+    private func edit(_ id: TraceSample.ID) {
+        guard let sample = samples.first(where: { $0.id == id }) else { return }
+        TraceSampleDialog.present(sample, registers: registers(), confirmation: "_Save", over: widget) { [weak self] edited in
+            guard let self, let edited, let position = self.samples.firstIndex(where: { $0.id == edited.id }) else { return }
+            self.samples[position] = edited
+            self.commit()
+        }
     }
 }
 

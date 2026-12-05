@@ -272,6 +272,7 @@ private struct ProjectContentView: View {
         }
         .childSelectionRequests(engine: engine)
         .threadTraceProposals(engine: engine)
+        .traceSampleProposals(engine: engine)
     }
 
     @ViewBuilder

@@ -74,12 +74,16 @@ public enum MissionTools {
         registerRemovePackage(in: catalog, engine: engine)
         registerReadTraceSetup(in: catalog, engine: engine)
         registerSetTraceScope(in: catalog, engine: engine)
+        registerAddTraceSample(in: catalog, engine: engine)
+        registerUpdateTraceSample(in: catalog, engine: engine)
+        registerRemoveTraceSample(in: catalog, engine: engine)
         registerStartThreadTrace(in: catalog, engine: engine)
         registerStopTrace(in: catalog, engine: engine)
         registerListTraces(in: catalog, engine: engine)
         registerSummarizeTrace(in: catalog, engine: engine)
         registerListTraceFunctionCalls(in: catalog, engine: engine)
         registerReadTraceFunctionCall(in: catalog, engine: engine)
+        registerListTraceSampleHits(in: catalog, engine: engine)
         registerReadTraceRegisterState(in: catalog, engine: engine)
         registerPinAsInsight(in: catalog, engine: engine)
         registerListAddressInsights(in: catalog, engine: engine)
@@ -2606,7 +2610,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2617,8 +2621,10 @@ public enum MissionTools {
             guard let engine, let sessionID = parseSessionID(invocation.args) else {
                 return errorResult("missing or invalid session_id", code: .invalidInput)
             }
-            let scope = engine.traceSetup(sessionID: sessionID).scope
-            return makeResult(jsonObject: ["scope": scopeToolJSON(scope)], summary: "Scope: \(scope.summary ?? "everything")")
+            let setup = engine.traceSetup(sessionID: sessionID)
+            return makeResult(
+                jsonObject: ["scope": scopeToolJSON(setup.scope), "samples": setup.samples.map(sampleToolJSON)],
+                summary: "Scope: \(setup.scope.summary ?? "everything"), \(setup.samples.count) samples")
         }
     }
 
@@ -2686,6 +2692,173 @@ public enum MissionTools {
             },
             "execution": scope.execution.rawValue,
         ]
+    }
+
+    private static let sampleFieldsSchemaJSON = """
+        "address":{"type":"string","description":"The instruction to sample before: a hex address (0x...), anchored to the module it falls in, or module+0xoffset"},"source":{"type":"string","description":"Where the memory is: a register, an offset from one, or a pointer read from there, e.g. x1, x1+0x8, [x1], [x1+0x8]"},"read":{"type":"string","enum":["bytes","c_string"]},"size":{"type":"integer","minimum":1,"maximum":4096,"description":"Bytes to read, or the longest C string"},"size_from":{"type":"object","properties":{"register":{"type":"string"},"scale":{"type":"integer","minimum":1,"default":1},"max":{"type":"integer","minimum":1,"maximum":4096}},"required":["register","max"],"additionalProperties":false,"description":"Read a length from a register instead: register × scale bytes, at most max"},"when":{"type":"array","maxItems":4,"items":{"type":"object","properties":{"register":{"type":"string"},"equals":{"type":"string","description":"Hex value (0x...)"}},"required":["register","equals"],"additionalProperties":false}},"label":{"type":"string"}
+        """
+
+    private static func registerAddTraceSample(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "add_trace_sample",
+            description: "Add a memory sample to the tracer's trace setup: each time the instruction at 'address' is about to execute in a trace, the memory at 'source' is read and recorded with the trace. Read 'size' bytes or a C string of at most 'size' bytes (at most 4096), or take the length from a register with 'size_from'. 'when' samples only while every register condition holds (up to 4). Running traces pick the sample up at once and record hits from then on; traces started later include it too. A sample whose module is not loaded when a trace starts, or when it is added, is left out of that trace, and the event log says so. Returns the sample with its sample_id. Read hits with list_trace_sample_hits or read_trace_function_call.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},\(sampleFieldsSchemaJSON)},"required":["session_id","address","source"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            let registers = engine.traceSampleRegisters(sessionID: sessionID)
+            guard !registers.isEmpty else {
+                return errorResult("samples need an arm64 or x86_64 process", code: .invalidInput)
+            }
+            var sample = TraceSample(address: .absolute(0), source: TraceSampleSource(register: registers[0]))
+            let modules = engine.modulesSnapshot(forSessionID: sessionID)
+            if let problem = applySampleFields(invocation.args, to: &sample, registers: registers, modules: modules) {
+                return errorResult(problem, code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.samples.append(sample)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: sampleToolJSON(sample), summary: "Added sample \(sample.title)")
+        }
+    }
+
+    private static func registerUpdateTraceSample(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "update_trace_sample",
+            description: "Change a memory sample in the tracer's trace setup, by sample_id from read_trace_setup. Fields left out keep their values; 'size' and 'size_from' replace each other, and 'when' replaces all conditions. Running traces take the change at once, recording it as a new sample from then on.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"sample_id":{"type":"string"},\(sampleFieldsSchemaJSON)},"required":["session_id","sample_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            guard let sampleID = (invocation.args["sample_id"] as? String).flatMap(UUID.init(uuidString:)),
+                let position = setup.samples.firstIndex(where: { $0.id == sampleID })
+            else {
+                return errorResult("missing or unknown sample_id", code: .invalidInput)
+            }
+            let registers = engine.traceSampleRegisters(sessionID: sessionID)
+            let modules = engine.modulesSnapshot(forSessionID: sessionID)
+            if let problem = applySampleFields(invocation.args, to: &setup.samples[position], registers: registers, modules: modules) {
+                return errorResult(problem, code: .invalidInput)
+            }
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            let updated = setup.samples[position]
+            return makeResult(jsonObject: sampleToolJSON(updated), summary: "Updated sample \(updated.title)")
+        }
+    }
+
+    private static func registerRemoveTraceSample(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "remove_trace_sample",
+            description: "Remove a memory sample from the tracer's trace setup, by sample_id. Running traces stop taking it at once; what they recorded so far stays.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"sample_id":{"type":"string"}},"required":["session_id","sample_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            guard let sampleID = (invocation.args["sample_id"] as? String).flatMap(UUID.init(uuidString:)),
+                let position = setup.samples.firstIndex(where: { $0.id == sampleID })
+            else {
+                return errorResult("missing or unknown sample_id", code: .invalidInput)
+            }
+            let removed = setup.samples.remove(at: position)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["sample_id": removed.id.uuidString, "removed": true], summary: "Removed sample \(removed.title)")
+        }
+    }
+
+    private static func applySampleFields(
+        _ args: JSONObject, to sample: inout TraceSample, registers: [String], modules: [ProcessModule]
+    ) -> String? {
+        let knownRegister = { (name: String) in registers.contains(name) }
+        let registerList = registers.joined(separator: ", ")
+        if let text = args["address"] as? String {
+            guard let address = AddressAnchor(parsing: text, modules: modules) else {
+                return "address is a hex address (0x...) or module+0xoffset"
+            }
+            sample.address = address
+        }
+        if let text = args["source"] as? String {
+            guard let source = TraceSampleSource(parsing: text), knownRegister(source.register) else {
+                return "source is a register, register+offset, [register] or [register+offset], with a register among \(registerList)"
+            }
+            sample.source = source
+        }
+        if let text = args["read"] as? String {
+            guard let read = TraceSampleRead(rawValue: text) else { return "read is bytes or c_string" }
+            sample.read = read
+        }
+        let readable = 1...TraceSample.largestRead
+        switch (args["size"] as? Int, args["size_from"] as? JSONObject) {
+        case (.some, .some):
+            return "give size or size_from, not both"
+        case (.some(let size), nil):
+            guard readable.contains(size) else { return "size is from 1 to \(TraceSample.largestRead)" }
+            sample.size = .fixed(size)
+        case (nil, .some(let from)):
+            let scale = from["scale"] as? Int ?? 1
+            guard let register = from["register"] as? String, knownRegister(register),
+                let max = from["max"] as? Int, readable.contains(max), scale >= 1
+            else {
+                return "size_from is {register, scale, max}, with a register among \(registerList), max at most \(TraceSample.largestRead)"
+            }
+            sample.size = .register(register, scale: scale, max: max)
+        case (nil, nil):
+            break
+        }
+        if let when = args["when"] as? [JSONObject] {
+            let conditions = when.compactMap { object -> TraceSampleCondition? in
+                guard let register = object["register"] as? String, knownRegister(register),
+                    let value = (object["equals"] as? String).flatMap(parseTraceNumber)
+                else { return nil }
+                return TraceSampleCondition(register: register, value: value)
+            }
+            guard conditions.count == when.count, conditions.count <= TraceSample.mostConditions else {
+                return "when holds up to \(TraceSample.mostConditions) {register, equals: hex value}, with a register among \(registerList)"
+            }
+            sample.conditions = conditions
+        }
+        if let label = args["label"] as? String {
+            sample.label = label.isEmpty ? nil : label
+        }
+        return nil
+    }
+
+    private static func sampleToolJSON(_ sample: TraceSample) -> JSONObject {
+        var object: JSONObject = [
+            "sample_id": sample.id.uuidString,
+            "address": sample.address.displayString,
+            "source": sample.source.description,
+            "read": sample.read.rawValue,
+            "when": sample.conditions.map { ["register": $0.register, "equals": HexAddress.string($0.value)] },
+        ]
+        switch sample.size {
+        case .fixed(let size): object["size"] = size
+        case .register(let register, let scale, let max):
+            object["size_from"] = ["register": register, "scale": scale, "max": max] as JSONObject
+        }
+        if let label = sample.label {
+            object["label"] = label
+        }
+        return object
     }
 
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
@@ -2883,7 +3056,7 @@ public enum MissionTools {
     private static func registerReadTraceFunctionCall(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_function_call",
-            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
+            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. A block where memory samples were taken lists them under 'samples', as list_trace_sample_hits returns them. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"call_index":{"type":"integer","minimum":0},"max_blocks":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"required":["session_id","trace_id","call_index"],"additionalProperties":false}
                 """,
@@ -2914,13 +3087,18 @@ public enum MissionTools {
                 switch item {
                 case .block(let entryIndex):
                     let entry = reader.entry(at: entryIndex)
-                    return [
+                    var block: [String: Any] = [
                         "kind": "block",
                         "entry_index": entryIndex,
                         "address": String(format: "0x%llx", entry.blockAddress),
                         "size": entry.blockSize,
                         "name": entry.blockName,
                     ]
+                    let hits = reader.sampleHits(in: entryIndex..<(entryIndex + 1))
+                    if !hits.isEmpty {
+                        block["samples"] = hits.map { sampleHitToolJSON($0, block: entry.blockAddress) }
+                    }
+                    return block
                 case .call(let position):
                     return [
                         "kind": "call",
@@ -2945,6 +3123,90 @@ public enum MissionTools {
             ]
             return makeResult(jsonObject: payload, summary: "\(returned.count) items for \(call.shortName)")
         }
+    }
+
+    private static func registerListTraceSampleHits(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "list_trace_sample_hits",
+            description: "Page through the memory samples a trace recorded, in the order they were taken, optionally only those of one sample_id (from read_trace_setup). Each hit has the entry_index of the block it was taken in, that block's address, the instruction it was taken before, the sample_id and label, the address read, the status (complete; truncated, when the read ran into memory that is not there or a C string did not end in time; fault, when nothing could be read at address; pointer_fault, when the pointer to read from could not be), the length read, the data as hex, and as text for a C string. 'samples' lists how the trace took each sample.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"sample_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
+                """,
+            isObserve: true,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return errorResult("missing or invalid trace_id", code: .invalidInput)
+            }
+            let sampleID: UUID?
+            if let text = invocation.args["sample_id"] as? String {
+                guard let parsed = UUID(uuidString: text) else { return errorResult("invalid sample_id", code: .invalidInput) }
+                sampleID = parsed
+            } else {
+                sampleID = nil
+            }
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
+                return errorResult("could not decode trace \(traceID)")
+            }
+            let offset = (invocation.args["offset"] as? Int) ?? 0
+            let limit = (invocation.args["limit"] as? Int) ?? 50
+            let page = reader.sampleHits(of: sampleID, offset: offset, limit: limit)
+            let hits = page.hits.map { hit in
+                sampleHitToolJSON(hit, block: reader.entry(at: hit.entryIndex).blockAddress)
+            }
+            let payload: [String: Any] = [
+                "trace_id": traceID.uuidString,
+                "total": page.total,
+                "offset": offset,
+                "samples": reader.sampleDefinitions.map(sampleDefinitionToolJSON),
+                "hits": hits,
+            ]
+            return makeResult(jsonObject: payload, summary: "\(hits.count) of \(page.total) sample hits")
+        }
+    }
+
+    private static func sampleHitToolJSON(_ hit: TraceSampleHit, block: UInt64) -> JSONObject {
+        var object: JSONObject = [
+            "entry_index": hit.entryIndex,
+            "block": HexAddress.string(block),
+            "address": HexAddress.string(hit.address),
+            "status": hit.status.toolName,
+            "length": hit.data.count,
+            "data_hex": hit.data.map { String(format: "%02x", $0) }.joined(),
+        ]
+        if let instruction = hit.definition.instructionAddress {
+            object["instruction"] = HexAddress.string(instruction)
+        }
+        if let sample = hit.definition.sample {
+            object["sample_id"] = sample.uuidString
+        }
+        if let label = hit.definition.label {
+            object["label"] = label
+        }
+        if let text = hit.text {
+            object["text"] = text
+        }
+        return object
+    }
+
+    private static func sampleDefinitionToolJSON(_ definition: TraceSampleDefinition) -> JSONObject {
+        var object: JSONObject = [
+            "summary": definition.summary,
+        ]
+        if let instruction = definition.instructionAddress {
+            object["instruction"] = HexAddress.string(instruction)
+        }
+        if let sample = definition.sample {
+            object["sample_id"] = sample.uuidString
+        }
+        if let label = definition.label {
+            object["label"] = label
+        }
+        return object
     }
 
     private static func registerReadTraceRegisterState(in catalog: ToolCatalog, engine: Engine) {

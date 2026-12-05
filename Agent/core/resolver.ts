@@ -103,6 +103,18 @@ export function resolveAnchor(anchor: AnchorJSON): NativePointer | null {
     }
 }
 
+export function anchorModuleName(anchor: AnchorJSON): string | null {
+    switch (anchor.type) {
+        case "moduleOffset":
+        case "moduleExport":
+            return anchor.name;
+        case "swiftFunc":
+            return anchor.module;
+        default:
+            return null;
+    }
+}
+
 function resolveFunctionScope(query: string): ResolvedTarget[] {
     const pattern = query.includes("!") ? query : `*!${query}`;
     const matches = getModuleResolver().enumerateMatches(`exports:${pattern}`);

@@ -414,6 +414,8 @@ public final class ProcessNode: Identifiable {
 
                 let hookTarget = dict["hookTarget"] as? String
                 let prologueBytes = dict["prologueBytes"] as? String
+                let samples = Self.sampleIdentities(dict["samples"])
+                reportSkippedSamples(dict["skippedSamples"])
                 Task { @MainActor in
                     await self.handleITraceStart(
                         token: token,
@@ -421,9 +423,19 @@ public final class ProcessNode: Identifiable {
                         origin: origin,
                         buffer: buffer,
                         scope: scope,
+                        samples: samples,
                         bufferLocation: bufferLocation,
                         hookTarget: hookTarget,
                         prologueBytes: prologueBytes)
+                }
+                return true
+
+            case "itrace:samples":
+                guard let sessionId = dict["sessionId"] as? String else { return false }
+                let samples = Self.sampleIdentities(dict["samples"])
+                reportSkippedSamples(dict["skippedSamples"])
+                Task { @MainActor in
+                    await self.pendingTraces[sessionId]?.recorder.identify(samples)
                 }
                 return true
 
@@ -2064,6 +2076,7 @@ public final class ProcessNode: Identifiable {
         origin: ITrace.Origin,
         buffer: TraceBuffer,
         scope: TraceScope,
+        samples: [UInt32: TraceSampleIdentity],
         bufferLocation: String,
         hookTarget: String?,
         prologueBytes: String?
@@ -2084,6 +2097,7 @@ public final class ProcessNode: Identifiable {
         pendingTraces[sessionId] = pending
         emitRunningTrace(pending, progress: recorder.initialProgress)
         followUpdates(of: pending, sessionId: sessionId)
+        await recorder.identify(samples)
 
         let drain = await negotiateDrain(sessionId: sessionId, bufferLocation: bufferLocation)
         pendingTraces[sessionId]?.drain = drain
@@ -2140,6 +2154,25 @@ public final class ProcessNode: Identifiable {
             Task { @MainActor in
                 await self.discard(pending, sessionId: sessionId)
             }
+        }
+    }
+
+    private static func sampleIdentities(_ raw: Any?) -> [UInt32: TraceSampleIdentity] {
+        let objects = raw as? [[String: Any]] ?? []
+        return Dictionary(
+            objects.compactMap { object -> (UInt32, TraceSampleIdentity)? in
+                guard let id = object["id"] as? Int, let sample = (object["sample"] as? String).flatMap(UUID.init(uuidString:)) else {
+                    return nil
+                }
+                return (UInt32(id), TraceSampleIdentity(sample: sample, label: object["label"] as? String))
+            }
+        ) { _, latest in latest }
+    }
+
+    private func reportSkippedSamples(_ raw: Any?) {
+        for skipped in raw as? [[String: Any]] ?? [] {
+            guard let title = skipped["title"] as? String, let reason = skipped["reason"] as? String else { continue }
+            yieldEngineEvent(subsystem: "itrace", level: .warning, text: "Left the sample “\(title)” out of the trace: \(reason)")
         }
     }
 

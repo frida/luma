@@ -2,23 +2,27 @@ import Foundation
 
 public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
+    public var samples: [TraceSample]
 
-    public init(scope: TraceScope = TraceScope()) {
+    public init(scope: TraceScope = TraceScope(), samples: [TraceSample] = []) {
         self.scope = scope
+        self.samples = samples
     }
 
     private enum CodingKeys: String, CodingKey {
         case scope
+        case samples
     }
 
     public init(from decoder: Decoder) throws {
         try decoder.refuseUnknownKeys(CodingKeys.self)
         let c = try decoder.container(keyedBy: CodingKeys.self)
         scope = try c.decode(TraceScope.self, forKey: .scope)
+        samples = try c.decode([TraceSample].self, forKey: .samples)
     }
 
     var agentJSON: JSONObject {
-        ["scope": scope.agentJSON]
+        ["scope": scope.agentJSON, "samples": samples.map(\.agentJSON)]
     }
 }
 
@@ -137,23 +141,10 @@ public enum TraceScopeTarget: Codable, Hashable, Sendable {
     }
 
     public static func range(startingAt text: String, size sizeText: String, modules: [ProcessModule]) -> TraceScopeTarget? {
-        guard let start = anchor(at: text, modules: modules), let size = number(sizeText), size > 0 else { return nil }
-        return .range(start: start, size: size)
-    }
-
-    private static func anchor(at text: String, modules: [ProcessModule]) -> AddressAnchor? {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        if let plus = text.lastIndex(of: "+"), plus != text.startIndex, let offset = number(String(text[text.index(after: plus)...])) {
-            return .moduleOffset(name: String(text[..<plus]), offset: offset)
+        guard let start = AddressAnchor(parsing: text, modules: modules), let size = parseTraceNumber(sizeText), size > 0 else {
+            return nil
         }
-        guard let address = number(text) else { return nil }
-        guard let module = modules.first(where: { address >= $0.base && address < $0.base &+ $0.size }) else { return .absolute(address) }
-        return .moduleOffset(name: module.name, offset: address &- module.base)
-    }
-
-    private static func number(_ text: String) -> UInt64? {
-        let text = text.trimmingCharacters(in: .whitespaces).lowercased()
-        return text.hasPrefix("0x") ? UInt64(text.dropFirst(2), radix: 16) : UInt64(text)
+        return .range(start: start, size: size)
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -235,5 +226,23 @@ public enum TraceScopeExecution: String, Codable, CaseIterable, Sendable {
         case .followed: "Code out of scope is followed unrecorded, so the callbacks it makes into code in scope are traced."
         case .native: "Code out of scope runs at full speed, and so do the callbacks it makes into code in scope."
         }
+    }
+}
+
+extension AddressAnchor {
+    init?(parsing text: String, modules: [ProcessModule]) {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        if let plus = text.lastIndex(of: "+"), plus != text.startIndex,
+            let offset = parseTraceNumber(String(text[text.index(after: plus)...]))
+        {
+            self = .moduleOffset(name: String(text[..<plus]), offset: offset)
+            return
+        }
+        guard let address = parseTraceNumber(text) else { return nil }
+        guard let module = modules.first(where: { address >= $0.base && address < $0.base &+ $0.size }) else {
+            self = .absolute(address)
+            return
+        }
+        self = .moduleOffset(name: module.name, offset: address &- module.base)
     }
 }
