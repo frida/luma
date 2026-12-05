@@ -3378,6 +3378,16 @@ public final class Engine {
         tracesBySession[trace.sessionID]?[index] = trace
     }
 
+    private func stopArming(after failed: ITrace) async {
+        switch failed.origin {
+        case .functionCall(let hookID, _):
+            guard tracerHook(sessionID: failed.sessionID, hookID: hookID)?.itraceArming != nil else { return }
+            await updateTracerHook(sessionID: failed.sessionID, hookID: hookID) { $0.itraceArming = nil }
+        case .thread:
+            await stopThreadTrace(traceID: failed.id, sessionID: failed.sessionID)
+        }
+    }
+
     private func releaseFinalTraceWaiters(ofSession sessionID: UUID) {
         for trace in runningTraces.values where trace.sessionID == sessionID {
             finalTraceWaiters.removeValue(forKey: trace.id)?.forEach { $0.finish() }
@@ -4172,13 +4182,16 @@ public final class Engine {
         try? store.save(trace)
         onSessionListChanged?(.traceUpdated(trace))
 
-        await addThreadTraceToTracer(sessionID: sessionID, threadTrace: threadTrace)
+        let failed = await node.failedStart(ofTrace: trace.id) {
+            await addThreadTraceToTracer(sessionID: sessionID, threadTrace: threadTrace)
+        }
+        let outcome = failed ?? trace
 
         if let sid = collabSessionID(forNode: node) {
-            collaboration.enqueueUpsertTrace(sessionID: sid, trace: trace)
+            collaboration.enqueueUpsertTrace(sessionID: sid, trace: outcome)
         }
 
-        return trace
+        return outcome
     }
 
     private func addThreadTraceToTracer(sessionID: UUID, threadTrace: TracerConfig.ThreadTrace) async {
@@ -6114,6 +6127,9 @@ public func deleteCustomInstrument(_ defID: UUID) async {
                 stored.sessionID = sessionID
                 await self?.recordTraceUpdate(stored)
                 self?.onSessionListChanged?(.traceUpdated(stored))
+                if case .failed = stored.status {
+                    await self?.stopArming(after: stored)
+                }
                 if let sid = self?.collabSessionID(forNode: node) {
                     self?.collaboration.enqueueUpsertTrace(sessionID: sid, trace: stored)
                     await self?.uploadTraceDelta(stored, collabSessionID: sid)

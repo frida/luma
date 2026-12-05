@@ -10,6 +10,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
     public var displayName: String
     public var startedAt: Date
     public var stoppedAt: Date?
+    public var failureReason: String?
     public var metadataJSON: Data
     public var dataSize: Int
     public var lost: Int
@@ -69,6 +70,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         case displayName = "display_name"
         case startedAt = "started_at"
         case stoppedAt = "stopped_at"
+        case failureReason = "failure_reason"
         case metadataJSON = "metadata_json"
         case dataSize = "data_size"
         case lost
@@ -81,6 +83,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         displayName: String,
         startedAt: Date = Date(),
         stoppedAt: Date? = nil,
+        failureReason: String? = nil,
         metadataJSON: Data = Data(),
         dataSize: Int = 0,
         lost: Int = 0
@@ -91,12 +94,30 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         self.displayName = displayName
         self.startedAt = startedAt
         self.stoppedAt = stoppedAt
+        self.failureReason = failureReason
         self.metadataJSON = metadataJSON
         self.dataSize = dataSize
         self.lost = lost
     }
 
     public var isRunning: Bool { stoppedAt == nil }
+
+    public var status: Status {
+        if let failureReason {
+            return .failed(reason: failureReason)
+        }
+        return isRunning ? .recording : .stopped
+    }
+
+    public enum Status: Equatable, Sendable {
+        case recording
+        case stopped
+        case failed(reason: String)
+    }
+
+    public var failureSummary: String? {
+        failureReason.map { "Unable to start trace: \($0)" }
+    }
 
     public func recordingSummary(at now: Date) -> String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(dataSize), countStyle: .file)

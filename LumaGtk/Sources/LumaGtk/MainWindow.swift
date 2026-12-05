@@ -4339,6 +4339,7 @@ final class MainWindow: InstrumentUIHost {
         let (rowBox, iconHost) = MainWindow.makeChildRowBox()
         let iconImage = Gtk.Image(iconName: traceIconName(for: trace))
         iconImage.pixelSize = 16
+        iconImage.tooltipText = trace.failureSummary
         MainWindow.centerInIconHost(iconImage)
         traceRowIcons[trace.id] = iconImage
         iconHost.append(child: iconImage)
@@ -4357,7 +4358,11 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func traceIconName(for trace: LumaCore.ITrace) -> String {
-        trace.isRunning ? "media-record-symbolic" : "system-run-symbolic"
+        switch trace.status {
+        case .recording: "media-record-symbolic"
+        case .stopped: "system-run-symbolic"
+        case .failed: "dialog-error-symbolic"
+        }
     }
 
     private func upsertTrace(_ trace: LumaCore.ITrace) {
@@ -4366,6 +4371,7 @@ final class MainWindow: InstrumentUIHost {
             traces[idx] = trace
             tracesBySession[trace.sessionID] = traces
             traceRowIcons[trace.id]?.set(name: traceIconName(for: trace))
+            traceRowIcons[trace.id]?.tooltipText = trace.failureSummary
             if let summary = traceRowSummaries[trace.id] {
                 summary.show(trace)
                 summary.widget.visible = trace.isRunning

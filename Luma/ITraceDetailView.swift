@@ -55,7 +55,7 @@ struct ITraceDetailView: View {
 
             switch reading {
             case .empty:
-                emptyCFGState(isRecording: liveTrace.isRunning)
+                emptyState(liveTrace.status)
             case .opening:
                 openingState
             case .failed(let message):
@@ -90,10 +90,17 @@ struct ITraceDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    if live.isRunning {
+                    switch live.status {
+                    case .recording:
                         Label("recording", systemImage: "record.circle")
                             .font(.caption)
                             .foregroundStyle(.red)
+                    case .failed:
+                        Label("failed", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    case .stopped:
+                        EmptyView()
                     }
                     if case .open = reading, following == .catchingUp, let progress {
                         Text(progressDescription(progress))
@@ -108,7 +115,9 @@ struct ITraceDetailView: View {
 
             Spacer()
 
-            recordingStatus(live)
+            if live.failureReason == nil {
+                recordingStatus(live)
+            }
 
             if live.isRunning, isThreadOrigin(live.origin) {
                 Button {
@@ -154,19 +163,34 @@ struct ITraceDetailView: View {
         .font(.caption)
     }
 
-    private func emptyCFGState(isRecording: Bool) -> some View {
+    @ViewBuilder
+    private func emptyState(_ status: LumaCore.ITrace.Status) -> some View {
+        switch status {
+        case .recording:
+            emptyState(
+                symbol: "record.circle", tint: .red, title: "Recording…",
+                detail: "Waiting for the first executed instructions to arrive.")
+        case .stopped:
+            emptyState(
+                symbol: "square.on.square.dashed", tint: .secondary, title: "No control-flow data",
+                detail: "This trace finished without capturing any executed instructions.")
+        case .failed(let reason):
+            emptyState(symbol: "exclamationmark.triangle.fill", tint: .red, title: "Unable to start trace", detail: reason)
+        }
+    }
+
+    private func emptyState(symbol: String, tint: Color, title: String, detail: String) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: isRecording ? "record.circle" : "square.on.square.dashed")
+            Image(systemName: symbol)
                 .font(.system(size: 32))
-                .foregroundStyle(isRecording ? .red : .secondary)
-            Text(isRecording ? "Recording…" : "No control-flow data")
+                .foregroundStyle(tint)
+            Text(title)
                 .font(.headline)
-            Text(isRecording
-                ? "Waiting for the first executed instructions to arrive."
-                : "This trace finished without capturing any executed instructions.")
+            Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .textSelection(.enabled)
                 .padding(.horizontal, 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -189,7 +213,7 @@ struct ITraceDetailView: View {
     @ViewBuilder
     private func traceContent(_ reader: ITraceReader) -> some View {
         if reader.functionCalls.isEmpty {
-            emptyCFGState(isRecording: liveTrace.isRunning)
+            emptyState(liveTrace.status)
         } else {
             VStack(spacing: 0) {
                 ITraceTimeline(reader: reader, selectedCallIndex: $selectedCallIndex)

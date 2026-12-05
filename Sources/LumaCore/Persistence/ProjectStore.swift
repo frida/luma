@@ -1757,6 +1757,7 @@ public final class ProjectStore: Sendable {
             t.column("display_name", .text).notNull()
             t.column("started_at", .datetime).notNull()
             t.column("stopped_at", .datetime)
+            t.column("failure_reason", .text)
             t.column("metadata_json", .blob).notNull()
             t.column("data_size", .integer).notNull().defaults(to: 0)
             t.column("lost", .integer).notNull().defaults(to: 0)

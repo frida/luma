@@ -1,7 +1,7 @@
 import type _Java from "frida-java-bridge";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace } from '../core/itrace.js';
+import { Trace, type StartDetails, type TraceOptions } from '../core/itrace.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
@@ -270,18 +270,18 @@ class Tracer {
                             ? tracer.#prologueBackups.get(target.toString()) ?? null
                             : null;
                         const sessionId = `${config.id}:${callIndex}`;
-                        const trace = new Trace({
+                        const started = tracer.#startTrace({
                             sessionId,
                             origin: { kind: "functionCall", hookId: config.id, callIndex },
                             target: { type: "thread", threadId: this.threadId },
                             post: tracer.#post,
                             maxBytes: arming.maxBytesPerInvocation,
-                        });
-                        tracer.#activeTraces.set(sessionId, trace);
-                        (this as any)._itraceSessionId = sessionId;
-                        trace.start(
-                            { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup },
-                            () => tracer.#stopTrace(sessionId));
+                        }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
+                        if (started) {
+                            (this as any)._itraceSessionId = sessionId;
+                        } else {
+                            hook[1] = { ...config, itraceArming: undefined };
+                        }
                     }
                 }
 
@@ -381,14 +381,30 @@ class Tracer {
             if (this.#activeTraces.has(config.id)) {
                 continue;
             }
-            const trace = new Trace({
+            this.#startTrace({
                 sessionId: config.id,
                 origin: { kind: "thread", threadId: config.threadId, threadName: config.threadName },
                 target: { type: "thread", threadId: config.threadId },
                 post: this.#post,
+            }, {});
+        }
+    }
+
+    #startTrace(options: TraceOptions, details: StartDetails): boolean {
+        const { sessionId } = options;
+        try {
+            const trace = new Trace(options);
+            this.#activeTraces.set(sessionId, trace);
+            trace.start(details, () => this.#stopTrace(sessionId));
+            return true;
+        } catch (e) {
+            this.#activeTraces.delete(sessionId);
+            this.#post("itrace:fail", {
+                sessionId,
+                origin: options.origin,
+                reason: (e instanceof Error) ? e.message : String(e),
             });
-            this.#activeTraces.set(config.id, trace);
-            trace.start({}, () => this.#stopTrace(config.id));
+            return false;
         }
     }
 

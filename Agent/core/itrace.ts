@@ -62,9 +62,11 @@ export class Trace {
         this.#drainMode = this.#negotiateDrain(details);
         if (this.#drainMode === "in-agent") {
             this.#reader = new TraceBufferReader(this.#buffer);
-            this.#startDrainTimer(requestStop);
         }
         this.#session.open();
+        if (this.#reader !== null) {
+            this.#startDrainTimer(this.#reader, requestStop);
+        }
     }
 
     stop(): void {
@@ -104,8 +106,7 @@ export class Trace {
         return drain;
     }
 
-    #startDrainTimer(requestStop: () => void): void {
-        const reader = this.#reader!;
+    #startDrainTimer(reader: TraceBufferReader, requestStop: () => void): void {
         this.#drainTimer = setInterval(() => {
             const chunk = reader.read();
             if (chunk.byteLength > 0) {

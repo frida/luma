@@ -1221,15 +1221,22 @@ private struct SidebarITraceRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: trace.isRunning ? "record.circle" : "waveform.path")
+            TraceStatusSymbol(status: trace.status)
                 .frame(width: subrowIconWidth, alignment: .center)
                 .font(.system(size: 12))
-                .foregroundStyle(trace.isRunning ? .red : .primary)
             Text(trace.displayName)
-            if trace.isRunning {
+            switch trace.status {
+            case .recording:
                 TraceRecordingSummary(trace: trace)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .failed:
+                Text("Failed")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .help(trace.failureSummary ?? "")
+            case .stopped:
+                EmptyView()
             }
             Spacer()
         }

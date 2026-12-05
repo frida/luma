@@ -133,6 +133,7 @@ final class ITraceDetailView {
         recordingSummary = TraceRecordingSummaryLabel(trace: trace)
         recordingSummary.widget.add(cssClass: "dim-label")
         recordingSummary.widget.add(cssClass: "caption")
+        recordingSummary.widget.visible = trace.failureReason == nil
         statusRow.append(child: recordingSummary.widget)
         lostSeparator = Label(str: "\u{00B7}")
         lostSeparator.add(cssClass: "dim-label")
@@ -174,7 +175,9 @@ final class ITraceDetailView {
         bodyContainer.marginTop = 12
         widget.append(child: bodyContainer)
 
-        if trace.dataSize == 0 {
+        if case .failed(let reason) = trace.status {
+            showStartFailure(reason)
+        } else if trace.dataSize == 0 {
             showWaitingState()
         }
 
@@ -214,8 +217,12 @@ final class ITraceDetailView {
     func update(with trace: ITrace) {
         self.trace = trace
         recordingSummary.show(trace)
+        recordingSummary.widget.visible = trace.failureReason == nil
         Self.show(lostOf: trace, in: lostLabel, after: lostSeparator)
         stopButton.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
+        if case .failed(let reason) = trace.status {
+            showStartFailure(reason)
+        }
         refreshReader()
     }
 
@@ -526,6 +533,34 @@ final class ITraceDetailView {
         waiting.append(child: label)
 
         bodyContainer.append(child: waiting)
+    }
+
+    private func showStartFailure(_ reason: String) {
+        clearBody()
+
+        let failure = Box(orientation: .vertical, spacing: 8)
+        failure.halign = .center
+        failure.valign = .center
+        failure.hexpand = true
+        failure.vexpand = true
+
+        let icon = Gtk.Image(iconName: "dialog-error-symbolic")
+        icon.pixelSize = 32
+        icon.add(cssClass: "error")
+        failure.append(child: icon)
+
+        let title = Label(str: "Unable to start trace")
+        title.add(cssClass: "title-4")
+        failure.append(child: title)
+
+        let detail = Label(str: reason)
+        detail.add(cssClass: "dim-label")
+        detail.wrap = true
+        detail.justify = .center
+        detail.selectable = true
+        failure.append(child: detail)
+
+        bodyContainer.append(child: failure)
     }
 
     private func showFailure(_ error: Error) {

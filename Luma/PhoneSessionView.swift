@@ -570,14 +570,20 @@ private struct TraceRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: trace.isRunning ? "record.circle" : "waveform.path")
+            TraceStatusSymbol(status: trace.status)
                 .frame(width: 28, height: 28)
-                .foregroundStyle(trace.isRunning ? .red : .primary)
             Text(trace.displayName).font(.body)
-            if trace.isRunning {
+            switch trace.status {
+            case .recording:
                 TraceRecordingSummary(trace: trace)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .failed:
+                Text("Failed")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            case .stopped:
+                EmptyView()
             }
             Spacer()
             Image(systemName: "chevron.right")

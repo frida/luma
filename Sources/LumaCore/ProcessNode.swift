@@ -118,6 +118,12 @@ public final class ProcessNode: Identifiable {
     }
 
     private var pendingTraces: [String: PendingTrace] = [:]
+    private var watchedTraceStarts: [UUID: WatchedTraceStart] = [:]
+
+    private enum WatchedTraceStart {
+        case watching
+        case failed(ITrace)
+    }
 
     private let drainService: SystemDrainService?
     private let blobStore: BlobStore
@@ -412,6 +418,15 @@ public final class ProcessNode: Identifiable {
                         hookTarget: hookTarget,
                         prologueBytes: prologueBytes)
                 }
+                return true
+
+            case "itrace:fail":
+                guard let sessionId = dict["sessionId"] as? String,
+                    let originDict = dict["origin"] as? [String: Any],
+                    let origin = parseTraceOrigin(originDict),
+                    let reason = dict["reason"] as? String
+                else { return false }
+                handleITraceFailure(sessionId: sessionId, origin: origin, reason: reason)
                 return true
 
             case "itrace:stop":
@@ -2082,6 +2097,36 @@ public final class ProcessNode: Identifiable {
         symbolSource = .agentTrackedBySystem(drainService)
     }
 
+    func failedStart(ofTrace id: UUID, during starting: () async -> Void) async -> ITrace? {
+        watchedTraceStarts[id] = .watching
+        await starting()
+        guard case .failed(let trace) = watchedTraceStarts.removeValue(forKey: id) else { return nil }
+        return trace
+    }
+
+    func handleITraceFailure(sessionId: String, origin: ITrace.Origin, reason: String) {
+        let pending = pendingTraces.removeValue(forKey: sessionId)
+        let trace = ITrace(
+            id: pending?.id ?? UUID(uuidString: sessionId) ?? UUID(),
+            sessionID: sessionID,
+            origin: origin,
+            displayName: traceDisplayName(for: origin),
+            startedAt: pending?.startedAt ?? Date(),
+            stoppedAt: Date(),
+            failureReason: reason
+        )
+        if watchedTraceStarts[trace.id] != nil {
+            watchedTraceStarts[trace.id] = .failed(trace)
+        }
+        _traceUpdates.yield(trace)
+
+        if let pending {
+            Task { @MainActor in
+                await self.discard(pending, sessionId: sessionId)
+            }
+        }
+    }
+
     func handleITraceChunk(sessionId: String, data: [UInt8], lost: Int) {
         pendingTraces[sessionId]?.recorder.enqueueAgentChunk(data, lost: lost)
     }
@@ -2305,12 +2350,16 @@ public final class ProcessNode: Identifiable {
         pendingTraces.removeAll()
 
         for (sessionId, pending) in abandoned {
-            await pending.recorder.abandon()
-            blobStore.delete(id: pending.id, kind: .trace)
-            _ = try? await pending.drain.service?.close(sessionId: sessionId)
+            await discard(pending, sessionId: sessionId)
         }
 
         await stopTrackingProcessSymbols()
+    }
+
+    private func discard(_ pending: PendingTrace, sessionId: String) async {
+        await pending.recorder.abandon()
+        blobStore.delete(id: pending.id, kind: .trace)
+        _ = try? await pending.drain.service?.close(sessionId: sessionId)
     }
 
     private func retireAgentAsSymbolSource() {

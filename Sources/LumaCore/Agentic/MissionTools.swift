@@ -2602,7 +2602,7 @@ public enum MissionTools {
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
-            description: "Start an instruction trace for a specific thread. Returns trace_id; pair with stop_trace once you've triggered the behavior you want to observe. Trace data is bounded by the agent's ring buffer, but the longer it runs the more is captured — keep it short.",
+            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. Trace data is bounded by the agent's ring buffer, but the longer it runs the more is captured — keep it short.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"}},"required":["session_id","thread_id"],"additionalProperties":false}
                 """,
@@ -2619,6 +2619,9 @@ public enum MissionTools {
             let threadName = invocation.args["thread_name"] as? String
             guard let trace = await engine.startThreadTrace(sessionID: sessionID, threadID: UInt(threadIDRaw), threadName: threadName) else {
                 return errorResult("failed to start thread trace")
+            }
+            if let failure = trace.failureSummary {
+                return errorResult(failure)
             }
             return makeResult(jsonObject: traceListEntry(trace), summary: "Started \(trace.displayName)")
         }
@@ -2649,7 +2652,7 @@ public enum MissionTools {
     private static func registerListTraces(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_traces",
-            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status, byte size, seconds recorded. Use summarize_trace before reading raw entries.",
+            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded. Use summarize_trace before reading raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2986,11 +2989,19 @@ public enum MissionTools {
         var entry: [String: Any] = [
             "trace_id": trace.id.uuidString,
             "display_name": trace.displayName,
-            "status": trace.isRunning ? "running" : "stopped",
             "data_size": trace.dataSize,
             "started_at": ISO8601DateFormatter().string(from: trace.startedAt),
             "elapsed_seconds": Int(trace.duration(at: Date())),
         ]
+        switch trace.status {
+        case .recording:
+            entry["status"] = "running"
+        case .stopped:
+            entry["status"] = "stopped"
+        case .failed(let reason):
+            entry["status"] = "failed"
+            entry["failure_reason"] = reason
+        }
         if let stoppedAt = trace.stoppedAt {
             entry["stopped_at"] = ISO8601DateFormatter().string(from: stoppedAt)
         }
