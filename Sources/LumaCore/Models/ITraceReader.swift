@@ -911,7 +911,7 @@ private struct CallTreeBuilder: Sendable {
         guard frames.count > 1, let entered = frames.last!.returnStackPointer, stackPointer <= entered else { return nil }
         let returning = frameReturning(from: frames.count - 1)
         let callback = frames[returning].role == .stub ? returning + 1 : returning
-        return callback > 0 ? callback : nil
+        return (callback > 0 && callback < frames.count) ? callback : nil
     }
 
     private mutating func reenter(_ callback: Int, with callee: Callee, entry: Int, stackPointer: UInt64) {
