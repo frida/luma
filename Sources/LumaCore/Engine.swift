@@ -176,6 +176,7 @@ public final class Engine {
     @ObservationIgnored private var tracesObservation: StoreObservation?
     @ObservationIgnored private var missionsObservation: StoreObservation?
     @ObservationIgnored private var runningTraces: [UUID: ITrace] = [:]
+    @ObservationIgnored private var finalTraceWaiters: [UUID: [AsyncStream<Void>.Continuation]] = [:]
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
     public var traceCacheInvalidations: AsyncStream<TraceCacheInvalidation> { _traceCacheInvalidations.makeStream() }
@@ -3358,21 +3359,29 @@ public final class Engine {
 
     private func recordTraceUpdate(_ trace: ITrace) async {
         guard trace.isRunning else {
-            runningTraces[trace.id] = nil
             let store = store
             await Task.detached { try? store.save(trace) }.value
+            runningTraces[trace.id] = nil
+            show(trace)
+            finalTraceWaiters.removeValue(forKey: trace.id)?.forEach { $0.finish() }
             return
         }
         guard runningTraces.updateValue(trace, forKey: trace.id) != nil else {
             try? store.save(trace)
             return
         }
-        showRunningTrace(trace)
+        show(trace)
     }
 
-    private func showRunningTrace(_ trace: ITrace) {
+    private func show(_ trace: ITrace) {
         guard let index = tracesBySession[trace.sessionID]?.firstIndex(where: { $0.id == trace.id }) else { return }
         tracesBySession[trace.sessionID]?[index] = trace
+    }
+
+    private func releaseFinalTraceWaiters(ofSession sessionID: UUID) {
+        for trace in runningTraces.values where trace.sessionID == sessionID {
+            finalTraceWaiters.removeValue(forKey: trace.id)?.forEach { $0.finish() }
+        }
     }
 
     private func currentTraces(sessionID: UUID) -> [ITrace] {
@@ -4195,7 +4204,19 @@ public final class Engine {
         var config = (try? TracerConfig.decode(from: existing.configJSON)) ?? TracerConfig()
         guard config.threadTraces.contains(where: { $0.id == traceID }) else { return }
         config.threadTraces.removeAll { $0.id == traceID }
+        let recorded = finalTraceRecorded(traceID)
         await applyInstrumentConfig(existing, configJSON: config.encode())
+        for await _ in recorded {}
+    }
+
+    private func finalTraceRecorded(_ traceID: UUID) -> AsyncStream<Void> {
+        let (recorded, waiter) = AsyncStream<Void>.makeStream()
+        if runningTraces[traceID] != nil {
+            finalTraceWaiters[traceID, default: []].append(waiter)
+        } else {
+            waiter.finish()
+        }
+        return recorded
     }
 
     public func rebuildAddressAnnotations(sessionID: UUID) {
@@ -6098,6 +6119,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
                     await self?.uploadTraceDelta(stored, collabSessionID: sid)
                 }
             }
+            self?.releaseFinalTraceWaiters(ofSession: sessionID)
         }
 
         Task { @MainActor [weak self, weak node] in
