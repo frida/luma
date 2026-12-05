@@ -117,14 +117,10 @@ public final class ProcessNode: Identifiable {
         case detached
     }
 
-    private var systemDrainTasks: [String: Task<Void, Never>] = [:]
     private var pendingTraces: [String: PendingTrace] = [:]
-    private var pendingEmits: [String: Task<Void, Never>] = [:]
-    private static let runningTraceEmitInterval: UInt64 = 250_000_000
-    private static let systemDrainInterval: UInt64 = 50_000_000
 
     private let drainService: SystemDrainService?
-    private let blobStore: BlobStore?
+    private let blobStore: BlobStore
     private var symbolSource: SymbolSource = .agent
 
     private enum SymbolSource {
@@ -141,17 +137,24 @@ public final class ProcessNode: Identifiable {
         let origin: ITrace.Origin
         let displayName: String
         let startedAt: Date
-        var hookTarget: String?
-        var prologueBytes: String?
-        var stream: ITraceDecoder.RawStream
-        var lost: Int
+        let recorder: TraceRecorder
+        var drain: Drain
+    }
 
-        var metadataJSON: Data {
-            stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes)
+    enum Drain {
+        case inAgent
+        case system(SystemDrainService)
+
+        var service: SystemDrainService? {
+            guard case .system(let service) = self else { return nil }
+            return service
         }
 
-        var missingRecords: Int {
-            lost + stream.undescribedRecords
+        var agentMode: String {
+            switch self {
+            case .inAgent: "in-agent"
+            case .system: "system"
+            }
         }
     }
 
@@ -163,7 +166,7 @@ public final class ProcessNode: Identifiable {
         script: Script,
         instruments: [InstrumentRef] = [],
         drainService: SystemDrainService? = nil,
-        blobStore: BlobStore? = nil
+        blobStore: BlobStore
     ) {
         self.sessionID = sessionID
         self.device = device
@@ -2038,37 +2041,40 @@ public final class ProcessNode: Identifiable {
         hookTarget: String?,
         prologueBytes: String?
     ) async {
+        let traceID = UUID(uuidString: sessionId) ?? UUID()
+        let recorder = TraceRecorder(
+            sessionId: sessionId, hookTarget: hookTarget, prologueBytes: prologueBytes, file: traceFile(id: traceID))
         let pending = PendingTrace(
-            id: UUID(uuidString: sessionId) ?? UUID(),
+            id: traceID,
             origin: origin,
             displayName: traceDisplayName(for: origin),
             startedAt: Date(),
-            hookTarget: hookTarget,
-            prologueBytes: prologueBytes,
-            stream: ITraceDecoder.RawStream(),
-            lost: 0
+            recorder: recorder,
+            drain: .inAgent
         )
         pendingTraces[sessionId] = pending
-        emitTraceUpdate(sessionId: sessionId)
+        emitRunningTrace(pending, progress: recorder.initialProgress)
+        followUpdates(of: pending, sessionId: sessionId)
 
         let drain = await negotiateDrain(sessionId: sessionId, bufferLocation: bufferLocation)
-        script.post(["type": "itrace:ack:\(token)", "drain": drain])
+        pendingTraces[sessionId]?.drain = drain
+        await recorder.start(drainingFrom: drain.service)
+        script.post(["type": "itrace:ack:\(token)", "drain": drain.agentMode])
     }
 
     // The agent is blocked awaiting this ack before it arms Stalker, so the
     // out-of-process remap (which may crash the target) is established here,
     // while the buffer is still intact. task_for_pid capability is fixed per
     // target, so a single denial disqualifies system draining for good.
-    private func negotiateDrain(sessionId: String, bufferLocation: String) async -> String {
+    private func negotiateDrain(sessionId: String, bufferLocation: String) async -> Drain {
         guard let drainService,
             await drainService.openBuffer(sessionId: sessionId, location: bufferLocation)
         else {
-            return "in-agent"
+            return .inAgent
         }
 
         await trackProcessSymbols(with: drainService)
-        startSystemDrainTimer(for: sessionId)
-        return "system"
+        return .system(drainService)
     }
 
     private func trackProcessSymbols(with drainService: SystemDrainService) async {
@@ -2077,126 +2083,66 @@ public final class ProcessNode: Identifiable {
     }
 
     func handleITraceChunk(sessionId: String, data: [UInt8], lost: Int) {
-        appendTraceData(data, sessionId: sessionId)
-        pendingTraces[sessionId]?.lost = lost
-        scheduleRunningTraceEmit(sessionId: sessionId)
+        pendingTraces[sessionId]?.recorder.enqueueAgentChunk(data, lost: lost)
     }
 
     func handleITraceStop(sessionId: String, lost: Int, data: [UInt8]?) async {
-        await finishSystemDrain(sessionId: sessionId)
-
-        if let data {
-            appendTraceData(data, sessionId: sessionId)
-        }
-        recordLost(lost, sessionId: sessionId)
-
-        await finalizeTrace(sessionId: sessionId)
+        await finalizeTrace(sessionId: sessionId, agentLost: lost, finalAgentChunk: data)
     }
 
-    private func finishSystemDrain(sessionId: String) async {
-        guard let task = systemDrainTasks.removeValue(forKey: sessionId), let drainService else { return }
-        task.cancel()
-
-        let lost = await drainService.lost(sessionId: sessionId)
-        if let finalChunk = try? await drainService.close(sessionId: sessionId) {
-            appendTraceData(finalChunk, sessionId: sessionId)
-        }
-        recordLost(lost, sessionId: sessionId)
-    }
-
-    private func appendTraceData(_ data: [UInt8], sessionId: String) {
-        pendingTraces[sessionId]?.stream.append(data)
-    }
-
-    private func recordLost(_ lost: Int, sessionId: String) {
-        guard let pending = pendingTraces[sessionId] else { return }
-        pendingTraces[sessionId]?.lost = max(pending.lost, lost)
-    }
-
-    private func scheduleRunningTraceEmit(sessionId: String) {
-        guard pendingEmits[sessionId] == nil else { return }
-        pendingEmits[sessionId] = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: Self.runningTraceEmitInterval)
-            guard let self, !Task.isCancelled else { return }
-            self.pendingEmits.removeValue(forKey: sessionId)
-            self.emitTraceUpdate(sessionId: sessionId)
-        }
-    }
-
-    private func emitTraceUpdate(sessionId: String) {
-        cancelPendingEmit(sessionId: sessionId)
-        guard let trace = makeRunningTrace(sessionId: sessionId) else { return }
-        _traceUpdates.yield(trace)
-    }
-
-    private func cancelPendingEmit(sessionId: String) {
-        pendingEmits.removeValue(forKey: sessionId)?.cancel()
-    }
-
-    private func makeRunningTrace(sessionId: String) -> ITrace? {
-        guard let pending = pendingTraces[sessionId] else { return nil }
-        return ITrace(
-            id: pending.id,
-            sessionID: sessionID,
-            origin: pending.origin,
-            displayName: pending.displayName,
-            startedAt: pending.startedAt,
-            stoppedAt: nil,
-            metadataJSON: pending.metadataJSON,
-            dataSize: pending.stream.traceData.count,
-            lost: pending.missingRecords
-        )
-    }
-
-    public func livePendingTraceData(traceID: UUID) -> Data? {
-        for pending in pendingTraces.values where pending.id == traceID {
-            return pending.stream.traceData
-        }
-        return nil
-    }
-
-    private func startSystemDrainTimer(for sessionId: String) {
-        systemDrainTasks[sessionId] = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, let drainService = self.drainService, self.pendingTraces[sessionId] != nil else { break }
-
-                do {
-                    guard let chunk = try await drainService.drain(sessionId: sessionId), !chunk.isEmpty else {
-                        try? await Task.sleep(nanoseconds: Self.systemDrainInterval)
-                        continue
-                    }
-                    self.appendTraceData(chunk, sessionId: sessionId)
-                    self.recordLost(await drainService.lost(sessionId: sessionId), sessionId: sessionId)
-                    self.scheduleRunningTraceEmit(sessionId: sessionId)
-                } catch {
-                    self.yieldEngineEvent(
-                        subsystem: "itrace",
-                        level: .error,
-                        text: "Draining the trace failed: \(error.localizedDescription)"
-                    )
-                    break
+    private func followUpdates(of pending: PendingTrace, sessionId: String) {
+        Task { @MainActor [weak self] in
+            for await update in pending.recorder.updates {
+                guard let self, self.pendingTraces[sessionId]?.id == pending.id else { return }
+                switch update {
+                case .progress(let progress):
+                    self.emitRunningTrace(pending, progress: progress)
+                case .drainFailed(let reason):
+                    self.yieldEngineEvent(subsystem: "itrace", level: .error, text: "Draining the trace failed: \(reason)")
                 }
             }
         }
     }
 
-    private func finalizeTrace(sessionId: String) async {
-        cancelPendingEmit(sessionId: sessionId)
-        systemDrainTasks.removeValue(forKey: sessionId)?.cancel()
-        guard let pending = pendingTraces.removeValue(forKey: sessionId) else { return }
+    private func emitRunningTrace(_ pending: PendingTrace, progress: TraceRecorder.Progress) {
+        _traceUpdates.yield(
+            ITrace(
+                id: pending.id,
+                sessionID: sessionID,
+                origin: pending.origin,
+                displayName: pending.displayName,
+                startedAt: pending.startedAt,
+                stoppedAt: nil,
+                metadataJSON: progress.metadataJSON,
+                dataSize: progress.dataSize,
+                lost: progress.missingRecords
+            ))
+    }
 
-        var traceData = pending.stream.traceData
-        var metadataJSON = pending.metadataJSON
-        for panic in pending.stream.panics {
+    private func traceFile(id: UUID) -> BlobAppender? {
+        do {
+            return try blobStore.appender(id: id, kind: .trace, mode: .truncating)
+        } catch {
+            yieldEngineEvent(subsystem: "itrace", level: .error, text: "Can’t record the trace: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private func finalizeTrace(sessionId: String, agentLost: Int, finalAgentChunk: [UInt8]?) async {
+        guard let pending = pendingTraces.removeValue(forKey: sessionId) else { return }
+        let recording = await pending.recorder.finish(
+            drainedBy: pending.drain.service, agentLost: agentLost, finalAgentChunk: finalAgentChunk)
+
+        var metadataJSON = recording.metadataJSON
+        var dataSize = recording.dataSize
+        for panic in recording.panics {
             yieldEngineEvent(subsystem: "itrace", level: .error, text: "Panic: \(panic)")
         }
         if case .functionCall = pending.origin {
-            ITraceDecoder.cleanupAfterCapture(traceData: &traceData, metadataJSON: &metadataJSON)
+            (metadataJSON, dataSize) = await cleanedUpFunctionCallCapture(id: pending.id, metadataJSON: metadataJSON, dataSize: dataSize)
         }
 
-        await annotateBlocksWithSymbols(metadataJSON: &metadataJSON)
-
-        try? blobStore?.write(traceData, id: pending.id, kind: .trace)
+        metadataJSON = await annotatingBlocksWithSymbols(metadataJSON)
 
         let trace = ITrace(
             id: pending.id,
@@ -2206,27 +2152,46 @@ public final class ProcessNode: Identifiable {
             startedAt: pending.startedAt,
             stoppedAt: Date(),
             metadataJSON: metadataJSON,
-            dataSize: traceData.count,
-            lost: pending.missingRecords
+            dataSize: dataSize,
+            lost: recording.missingRecords
         )
         _traceUpdates.yield(trace)
     }
 
-    private func annotateBlocksWithSymbols(metadataJSON: inout Data) async {
-        guard let onResolveBlockNames else { return }
-        guard var metadata = try? JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON) else { return }
+    private func cleanedUpFunctionCallCapture(id: UUID, metadataJSON: Data, dataSize: Int) async -> (metadataJSON: Data, dataSize: Int) {
+        let blobStore = blobStore
+        return await Task.detached {
+            guard var traceData = try? blobStore.load(id: id, kind: .trace) else { return (metadataJSON, dataSize) }
+            var cleanedMetadataJSON = metadataJSON
+            ITraceDecoder.cleanupAfterCapture(traceData: &traceData, metadataJSON: &cleanedMetadataJSON)
+            try? blobStore.write(traceData, id: id, kind: .trace)
+            return (cleanedMetadataJSON, traceData.count)
+        }.value
+    }
 
-        let addresses = metadata.blocks.compactMap { ITraceDecoder.parseHexAddress($0.address) }
-        guard !addresses.isEmpty else { return }
+    private func annotatingBlocksWithSymbols(_ metadataJSON: Data) async -> Data {
+        guard let onResolveBlockNames,
+            let blocks = await Task.detached(operation: { Self.decodeBlocks(of: metadataJSON) }).value,
+            !blocks.addresses.isEmpty
+        else { return metadataJSON }
 
-        let names = await onResolveBlockNames(addresses)
-        for (i, name) in names.enumerated() where i < metadata.blocks.count {
-            metadata.blocks[i].name = name
+        let names = await onResolveBlockNames(blocks.addresses)
+
+        let named = await Task.detached { Self.encode(blocks.metadata, naming: names) }.value
+        return named ?? metadataJSON
+    }
+
+    private nonisolated static func decodeBlocks(of metadataJSON: Data) -> (metadata: ITraceMetadata, addresses: [UInt64])? {
+        guard let metadata = try? JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON) else { return nil }
+        return (metadata, metadata.blocks.compactMap { ITraceDecoder.parseHexAddress($0.address) })
+    }
+
+    private nonisolated static func encode(_ metadata: ITraceMetadata, naming names: [String]) -> Data? {
+        var named = metadata
+        for (i, name) in names.prefix(named.blocks.count).enumerated() {
+            named.blocks[i].name = name
         }
-
-        if let data = try? JSONEncoder().encode(metadata) {
-            metadataJSON = data
-        }
+        return try? JSONEncoder().encode(named)
     }
 
     private func parseTraceOrigin(_ dict: [String: Any]) -> ITrace.Origin? {
@@ -2268,25 +2233,19 @@ public final class ProcessNode: Identifiable {
         // be processed before we finalize, so we don't drop traces whose
         // start arrived in the same event-loop tick as the detach.
         try? await Task.sleep(nanoseconds: 250_000_000)
-        let keys = Array(pendingTraces.keys)
-        for key in keys {
-            await finishSystemDrain(sessionId: key)
-            await finalizeTrace(sessionId: key)
+        for sessionId in Array(pendingTraces.keys) {
+            await finalizeTrace(sessionId: sessionId, agentLost: 0, finalAgentChunk: nil)
         }
     }
 
     public func tearDownITrace() async {
-        let drainedSessions = Array(systemDrainTasks.keys)
-        for task in systemDrainTasks.values { task.cancel() }
-        systemDrainTasks.removeAll()
-        for task in pendingEmits.values { task.cancel() }
-        pendingEmits.removeAll()
+        let abandoned = pendingTraces
         pendingTraces.removeAll()
 
-        if let drainService {
-            for sessionId in drainedSessions {
-                _ = try? await drainService.close(sessionId: sessionId)
-            }
+        for (sessionId, pending) in abandoned {
+            await pending.recorder.abandon()
+            blobStore.delete(id: pending.id, kind: .trace)
+            _ = try? await pending.drain.service?.close(sessionId: sessionId)
         }
 
         await stopTrackingProcessSymbols()

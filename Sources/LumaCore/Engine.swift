@@ -175,6 +175,7 @@ public final class Engine {
     @ObservationIgnored private var insightsObservation: StoreObservation?
     @ObservationIgnored private var tracesObservation: StoreObservation?
     @ObservationIgnored private var missionsObservation: StoreObservation?
+    @ObservationIgnored private var runningTraces: [UUID: ITrace] = [:]
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
     public var traceCacheInvalidations: AsyncStream<TraceCacheInvalidation> { _traceCacheInvalidations.makeStream() }
@@ -1335,7 +1336,7 @@ public final class Engine {
                 collaboration.enqueueAddInsight(sessionID: sessionID, insight: insight)
             }
         }
-        for trace in (try? store.fetchITraces(sessionID: sessionID)) ?? [] {
+        for trace in currentTraces(sessionID: sessionID) {
             let subject = LabSubject(.trace, trace.id)
             guard absent(subject) else { continue }
             if known(subject) {
@@ -1400,7 +1401,7 @@ public final class Engine {
         for insight in (try? store.fetchInsights(sessionID: sessionID)) ?? [] {
             collaboration.enqueueAddInsight(sessionID: sessionID, insight: insight)
         }
-        for trace in (try? store.fetchITraces(sessionID: sessionID)) ?? [] {
+        for trace in currentTraces(sessionID: sessionID) {
             announce(trace, sessionID: sessionID)
         }
     }
@@ -1624,7 +1625,7 @@ public final class Engine {
             Task { @MainActor in self?.adoptInsights(grouped) }
         }
         tracesObservation = store.observeAllITraces { [weak self] grouped in
-            Task { @MainActor in self?.tracesBySession = grouped }
+            Task { @MainActor in self?.adoptTraces(grouped) }
         }
         packagesObservation = store.observeInstalledPackages { [weak self] packages in
             Task { @MainActor in
@@ -3141,6 +3142,10 @@ public final class Engine {
         insightRefreshGenerations = insightRefreshGenerations.filter { live.contains($0.key) }
     }
 
+    private func adoptTraces(_ grouped: [UUID: [ITrace]]) {
+        tracesBySession = grouped.mapValues { traces in traces.map { runningTraces[$0.id] ?? $0 } }
+    }
+
     public func invalidateModule(sessionID: UUID, modulePath: String) {
         guard let analysis = try? store.fetchModuleAnalysis(sessionID: sessionID, modulePath: modulePath) else { return }
         if let uuid = analysis.moduleUUID {
@@ -3282,10 +3287,8 @@ public final class Engine {
         sessionID: UUID,
         length: Int
     ) async throws -> Data {
-        if let node = node(forSessionID: sessionID),
-            let live = node.livePendingTraceData(traceID: traceID)
-        {
-            return live.prefix(length)
+        if runningTraces[traceID] != nil {
+            return try blobs.load(id: traceID, kind: .trace).prefix(length)
         }
         if blobs.exists(id: traceID, kind: .trace) {
             let cached = try blobs.load(id: traceID, kind: .trace)
@@ -3315,9 +3318,9 @@ public final class Engine {
             id: traceID, sessionID: sessionID, kind: .trace, expectedSize: expectedSize, onProgress: onProgress)
     }
 
-    /// The three tiers a blob is read through: the live capture still in the
-    /// node, this session's on-disk store, then a paginated fetch from the lab.
-    /// The live tier and the fetch are the trace's to give -- other kinds live
+    /// The three tiers a blob is read through: a trace still being recorded,
+    /// this session's on-disk store, then a paginated fetch from the lab.
+    /// The recording tier and the fetch are the trace's to give -- other kinds live
     /// only in the store until the blob transport is generalized -- so they are
     /// skipped for everything else.
     public func loadBlob(
@@ -3327,11 +3330,8 @@ public final class Engine {
         expectedSize: Int? = nil,
         onProgress: (@MainActor (Int, Int) -> Void)? = nil
     ) async throws -> Data {
-        if kind == .trace,
-            let node = node(forSessionID: sessionID),
-            let live = node.livePendingTraceData(traceID: id)
-        {
-            return live
+        if kind == .trace, runningTraces[id] != nil {
+            return try blobs.load(id: id, kind: kind)
         }
 
         let collabID = kind == .trace ? collabSessionID(forSessionID: sessionID) : nil
@@ -3399,33 +3399,49 @@ public final class Engine {
         return serverSize
     }
 
+    private func recordTraceUpdate(_ trace: ITrace) async {
+        guard trace.isRunning else {
+            runningTraces[trace.id] = nil
+            let store = store
+            await Task.detached { try? store.save(trace) }.value
+            return
+        }
+        guard runningTraces.updateValue(trace, forKey: trace.id) != nil else {
+            try? store.save(trace)
+            return
+        }
+        showRunningTrace(trace)
+    }
+
+    private func showRunningTrace(_ trace: ITrace) {
+        guard let index = tracesBySession[trace.sessionID]?.firstIndex(where: { $0.id == trace.id }) else { return }
+        tracesBySession[trace.sessionID]?[index] = trace
+    }
+
+    private func currentTraces(sessionID: UUID) -> [ITrace] {
+        ((try? store.fetchITraces(sessionID: sessionID)) ?? []).map { runningTraces[$0.id] ?? $0 }
+    }
+
     private func uploadTraceDelta(_ trace: ITrace, collabSessionID: UUID) async {
         let traceID = trace.id
         let knownUploaded = await effectiveLastUploadedSize(traceID: traceID, collabSessionID: collabSessionID)
         let startOffset = (trace.dataSize < knownUploaded) ? 0 : knownUploaded
-        guard trace.dataSize > startOffset else { return }
+        guard trace.dataSize > startOffset, let file = try? blobs.reader(id: traceID, kind: .trace) else { return }
 
-        let data: Data
-        do {
-            data = try await loadTraceData(traceID: traceID, sessionID: trace.sessionID)
-        } catch {
-            return
-        }
-
-        let endIndex = min(data.count, trace.dataSize)
+        let endIndex = min(file.size, trace.dataSize)
         guard endIndex > startOffset else { return }
 
         var cursor = startOffset
         while cursor < endIndex {
-            let chunkEnd = min(cursor + Self.traceDataPageSize, endIndex)
-            let chunk = data.subdata(in: cursor..<chunkEnd)
+            let page = cursor..<min(cursor + Self.traceDataPageSize, endIndex)
+            let chunk = await Task.detached { file.read(page) }.value
             collaboration.uploadTraceData(
                 sessionID: collabSessionID,
                 traceID: traceID,
                 offset: cursor,
                 chunk: chunk
             )
-            cursor = chunkEnd
+            cursor = page.upperBound
         }
         lastUploadedTraceSize[traceID] = endIndex
     }
@@ -3455,7 +3471,7 @@ public final class Engine {
             for insight in ((try? store.fetchInsights(sessionID: session.id)) ?? []).sorted(by: { $0.createdAt < $1.createdAt }) {
                 onSessionListChanged?(.insightAdded(insight))
             }
-            for trace in ((try? store.fetchITraces(sessionID: session.id)) ?? []).sorted(by: { $0.startedAt < $1.startedAt }) {
+            for trace in currentTraces(sessionID: session.id).sorted(by: { $0.startedAt < $1.startedAt }) {
                 onSessionListChanged?(.traceUpdated(trace))
             }
         }
@@ -4507,7 +4523,7 @@ public final class Engine {
         var compiled = try await compileTracerConfig(config, paths: paths)
 
         var counters: [String: Int] = [:]
-        let traces = (try? store.fetchITraces(sessionID: sessionID)) ?? []
+        let traces = currentTraces(sessionID: sessionID)
         for trace in traces {
             if case .functionCall(let hookID, let callIndex) = trace.origin {
                 let key = hookID.uuidString
@@ -6129,7 +6145,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
             for await trace in node.traceUpdates {
                 var stored = trace
                 stored.sessionID = sessionID
-                try? self?.store.save(stored)
+                await self?.recordTraceUpdate(stored)
                 self?.onSessionListChanged?(.traceUpdated(stored))
                 if let sid = self?.collabSessionID(forNode: node) {
                     self?.collaboration.enqueueUpsertTrace(sessionID: sid, trace: stored)

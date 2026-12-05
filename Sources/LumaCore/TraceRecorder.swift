@@ -1,0 +1,213 @@
+import Foundation
+
+actor TraceRecorder {
+    nonisolated let updates: AsyncStream<Update>
+    nonisolated let initialProgress: Progress
+
+    private let sessionId: String
+    private let hookTarget: String?
+    private let prologueBytes: String?
+    private let file: BlobAppender?
+    private var stream = ITraceDecoder.RawStream()
+    private var dataSize = 0
+    private var lost = 0
+    private let updatesContinuation: AsyncStream<Update>.Continuation
+    private var progressDelivery: Task<Void, Never>?
+    private let agentChunks: AsyncStream<AgentChunk>
+    private let agentChunksContinuation: AsyncStream<AgentChunk>.Continuation
+    private var agentChunkIntake: Task<Void, Never>?
+    private var drainLoop: Task<Void, Never>?
+    private var drainState: DrainState = .idle
+
+    private static let progressInterval: UInt64 = 250_000_000
+    private static let idleDrainInterval: UInt64 = 50_000_000
+
+    enum Update: Sendable {
+        case progress(Progress)
+        case drainFailed(String)
+    }
+
+    struct Progress: Sendable {
+        let dataSize: Int
+        let missingRecords: Int
+        let metadataJSON: Data
+    }
+
+    struct Recording: Sendable {
+        let metadataJSON: Data
+        let dataSize: Int
+        let panics: [String]
+        let missingRecords: Int
+    }
+
+    private struct AgentChunk: Sendable {
+        let data: [UInt8]
+        let lost: Int
+    }
+
+    private enum DrainState {
+        case idle
+        case draining
+        case stopping
+    }
+
+    init(sessionId: String, hookTarget: String?, prologueBytes: String?, file: BlobAppender?) {
+        self.sessionId = sessionId
+        self.hookTarget = hookTarget
+        self.prologueBytes = prologueBytes
+        self.file = file
+        initialProgress = Progress(
+            dataSize: 0,
+            missingRecords: 0,
+            metadataJSON: ITraceDecoder.RawStream().metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes)
+        )
+        (updates, updatesContinuation) = AsyncStream.makeStream()
+        (agentChunks, agentChunksContinuation) = AsyncStream.makeStream()
+    }
+
+    func start(drainingFrom drainService: SystemDrainService?) {
+        agentChunkIntake = Task {
+            for await chunk in agentChunks {
+                ingest(chunk.data)
+                recordLost(chunk.lost)
+            }
+        }
+
+        if let drainService {
+            drainState = .draining
+            drainLoop = Task.detached { await self.drain(from: drainService) }
+        }
+    }
+
+    nonisolated func enqueueAgentChunk(_ data: [UInt8], lost: Int) {
+        agentChunksContinuation.yield(AgentChunk(data: data, lost: lost))
+    }
+
+    func finish(drainedBy drainService: SystemDrainService?, agentLost: Int, finalAgentChunk: [UInt8]?) async -> Recording {
+        await stopDraining()
+        if let drainService {
+            let drainLost = await drainService.lost(sessionId: sessionId)
+            if let finalChunk = try? await drainService.close(sessionId: sessionId) {
+                ingest(finalChunk)
+            }
+            recordLost(drainLost)
+        }
+
+        agentChunksContinuation.finish()
+        await agentChunkIntake?.value
+        if let finalAgentChunk {
+            ingest(finalAgentChunk)
+        }
+        recordLost(agentLost)
+
+        stopUpdates()
+        try? file?.close()
+        return Recording(
+            metadataJSON: metadataJSON,
+            dataSize: dataSize,
+            panics: stream.panics,
+            missingRecords: missingRecords
+        )
+    }
+
+    func abandon() async {
+        await stopDraining()
+        agentChunksContinuation.finish()
+        stopUpdates()
+        try? file?.close()
+    }
+
+    private nonisolated func drain(from drainService: SystemDrainService) async {
+        var nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+        while true {
+            let chunk: [UInt8]
+            do {
+                chunk = try await nextChunk.value
+            } catch {
+                await reportDrainFailure(error)
+                return
+            }
+
+            guard await isDraining else {
+                await ingest(chunk)
+                return
+            }
+
+            if chunk.isEmpty {
+                try? await Task.sleep(nanoseconds: Self.idleDrainInterval)
+                nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+                continue
+            }
+
+            nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+            let lostQuery = Self.queryLost(from: drainService, sessionId: sessionId)
+            await ingest(chunk)
+            await recordLost(lostQuery.value)
+        }
+    }
+
+    private static func requestChunk(from drainService: SystemDrainService, sessionId: String) -> Task<[UInt8], Error> {
+        Task { try await drainService.drain(sessionId: sessionId) ?? [] }
+    }
+
+    private static func queryLost(from drainService: SystemDrainService, sessionId: String) -> Task<Int, Never> {
+        Task { await drainService.lost(sessionId: sessionId) }
+    }
+
+    private var isDraining: Bool {
+        guard case .draining = drainState else { return false }
+        return true
+    }
+
+    private func ingest(_ chunk: [UInt8]) {
+        guard !chunk.isEmpty else { return }
+        let records = stream.records(from: chunk)
+        if (try? file?.append(records)) != nil {
+            dataSize += records.count
+        }
+        progressChanged()
+    }
+
+    private func reportDrainFailure(_ error: Error) {
+        updatesContinuation.yield(.drainFailed(error.localizedDescription))
+    }
+
+    private func stopDraining() async {
+        guard case .draining = drainState else { return }
+        drainState = .stopping
+        await drainLoop?.value
+    }
+
+    private func recordLost(_ lost: Int) {
+        self.lost = max(self.lost, lost)
+    }
+
+    private func progressChanged() {
+        guard progressDelivery == nil else { return }
+        progressDelivery = Task {
+            try? await Task.sleep(nanoseconds: Self.progressInterval)
+            guard !Task.isCancelled else { return }
+            deliverProgress()
+        }
+    }
+
+    private func deliverProgress() {
+        progressDelivery = nil
+        updatesContinuation.yield(
+            .progress(Progress(dataSize: dataSize, missingRecords: missingRecords, metadataJSON: metadataJSON)))
+    }
+
+    private func stopUpdates() {
+        progressDelivery?.cancel()
+        progressDelivery = nil
+        updatesContinuation.finish()
+    }
+
+    private var missingRecords: Int {
+        lost + stream.undescribedRecords
+    }
+
+    private var metadataJSON: Data {
+        stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes)
+    }
+}

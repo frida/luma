@@ -81,7 +81,7 @@ public struct RegisterWrite {
     }
 }
 
-public struct ITraceMetadata: Codable {
+public struct ITraceMetadata: Codable, Sendable {
     public let hookId: String
     public let callIndex: Int
     public let hookTarget: String?
@@ -89,12 +89,12 @@ public struct ITraceMetadata: Codable {
     public let regSpecs: [RegisterSpec]
     public var blocks: [BlockSpec]
 
-    public struct RegisterSpec: Codable {
+    public struct RegisterSpec: Codable, Sendable {
         public let name: String
         public let size: Int
     }
 
-    public struct BlockSpec: Codable {
+    public struct BlockSpec: Codable, Sendable {
         public var name: String
         public let address: String
         public let size: Int
@@ -102,7 +102,7 @@ public struct ITraceMetadata: Codable {
         public let module: ModuleRef?
         public let writes: [[Int]]
 
-        public struct ModuleRef: Codable {
+        public struct ModuleRef: Codable, Sendable {
             public let path: String
             public let base: String
         }
@@ -211,18 +211,19 @@ public enum ITraceDecoder {
     // MARK: - Binary Buffer Parsing (frida-itrace v5)
 
     struct RawStream {
-        private(set) var traceData = Data()
         private(set) var panics: [String] = []
         private(set) var undescribedRecords = 0
         private var regSpecs: [[String: Any]] = []
-        private var blocks: [[String: Any]] = []
+        private var serializedBlocks = Data()
         private var describedBlocks: Set<UInt64> = []
-        private var unparsed: [UInt8] = []
+        private var unparsedTail: [UInt8] = []
+        private var records = Data()
 
-        mutating func append(_ chunk: some Collection<UInt8>) {
-            unparsed.append(contentsOf: chunk)
-            let consumed = parseRecords()
-            unparsed.removeFirst(consumed)
+        mutating func records(from chunk: [UInt8]) -> Data {
+            parse(chunk)
+            let parsed = records
+            records = Data()
+            return parsed
         }
 
         func metadataJSON(hookTarget: String?, prologueBytes: String?) -> Data {
@@ -230,72 +231,85 @@ public enum ITraceDecoder {
                 "hookId": "",
                 "callIndex": 0,
                 "regSpecs": regSpecs,
-                "blocks": blocks,
             ]
             if let hookTarget { metadata["hookTarget"] = hookTarget }
             if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
 
-            return (try? JSONSerialization.data(withJSONObject: metadata)) ?? Data()
+            var json = try! JSONSerialization.data(withJSONObject: metadata)
+            json.removeLast()
+            json.append(contentsOf: #","blocks":["#.utf8)
+            json.append(serializedBlocks)
+            json.append(contentsOf: "]}".utf8)
+            return json
         }
 
-        private mutating func parseRecords() -> Int {
-            let bytes = unparsed
+        private mutating func parse(_ chunk: [UInt8]) {
+            if unparsedTail.isEmpty {
+                unparsedTail = chunk.withUnsafeBytes { parseItems($0) }
+            } else {
+                let joined = unparsedTail + chunk
+                unparsedTail = joined.withUnsafeBytes { parseItems($0) }
+            }
+        }
+
+        private mutating func parseItems(_ bytes: UnsafeRawBufferPointer) -> [UInt8] {
             var offset = 0
 
             while offset + 8 <= bytes.count {
-                let header = readUInt64(bytes, at: offset)
+                let header = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
 
                 if header != 0 {
                     let recordInfo = header >> recordSizeShift
                     let recordSize = Int(recordInfo & ~recordKindMask)
                     guard offset + recordSize <= bytes.count else { break }
                     if recordInfo & recordKindMask == blockRecordKind {
-                        appendRecord(bytes[offset..<(offset + recordSize)], header: header)
+                        appendRecord(UnsafeRawBufferPointer(rebasing: bytes[offset..<(offset + recordSize)]), header: header)
                     }
                     offset += recordSize
                 } else {
                     guard offset + 16 <= bytes.count else { break }
-                    let eventType = readUInt32(bytes, at: offset + 8)
-                    let payloadSize = Int(readUInt32(bytes, at: offset + 12))
+                    let eventType = UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self))
+                    let payloadSize = Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + 12, as: UInt32.self)))
                     let payloadStart = offset + 16
                     let eventEnd = payloadStart + roundUpToWordSize(payloadSize)
                     guard eventEnd <= bytes.count else { break }
-
-                    switch eventType {
-                    case 1:
-                        let block = parseCompileEvent(bytes, at: payloadStart, size: payloadSize)
-                        describedBlocks.insert(block["address"] as! UInt64)
-                        blocks.append(serializeBlockForJSON(block))
-
-                    case 2:
-                        regSpecs = parseStartEvent(bytes, at: payloadStart, size: payloadSize)
-
-                    case 3:
-                        break
-
-                    case 4:
-                        let msg = String(bytes: bytes[payloadStart..<(payloadStart + payloadSize)], encoding: .utf8) ?? "unknown"
-                        panics.append(msg)
-
-                    default:
-                        break
-                    }
-
+                    handleEvent(type: eventType, payload: Array(bytes[payloadStart..<(payloadStart + payloadSize)]))
                     offset = eventEnd
                 }
             }
 
-            return offset
+            return Array(bytes[offset...])
         }
 
-        private mutating func appendRecord(_ record: ArraySlice<UInt8>, header: UInt64) {
+        private mutating func appendRecord(_ record: UnsafeRawBufferPointer, header: UInt64) {
             let blockAddress = blockAddress(fromRecordHeader: header)
             guard describedBlocks.contains(blockAddress) else {
                 undescribedRecords += 1
                 return
             }
-            withUnsafeBytes(of: blockAddress.littleEndian) { traceData.append(contentsOf: $0) }
-            traceData.append(contentsOf: record.dropFirst(8))
+            withUnsafeBytes(of: blockAddress.littleEndian) { records.append($0.bindMemory(to: UInt8.self)) }
+            records.append(record.baseAddress!.assumingMemoryBound(to: UInt8.self) + 8, count: record.count - 8)
+        }
+
+        private mutating func handleEvent(type: UInt32, payload: [UInt8]) {
+            switch type {
+            case 1:
+                let block = parseCompileEvent(payload, at: 0, size: payload.count)
+                describedBlocks.insert(block["address"] as! UInt64)
+                if !serializedBlocks.isEmpty {
+                    serializedBlocks.append(UInt8(ascii: ","))
+                }
+                serializedBlocks.append(try! JSONSerialization.data(withJSONObject: serializeBlockForJSON(block)))
+
+            case 2:
+                regSpecs = parseStartEvent(payload, at: 0, size: payload.count)
+
+            case 4:
+                panics.append(String(decoding: payload, as: UTF8.self))
+
+            default:
+                break
+            }
         }
     }
 
@@ -349,7 +363,7 @@ public enum ITraceDecoder {
         let bSize = Int(blockSize)
         var codeHex = ""
         if bSize > 0, o + bSize <= bytes.count {
-            codeHex = Data(bytes[o..<(o + bSize)]).map { String(format: "%02x", $0) }.joined()
+            codeHex = hexString(bytes[o..<(o + bSize)])
             o += bSize
         }
 
@@ -489,7 +503,7 @@ public enum ITraceDecoder {
                     name: mergedName,
                     address: String(format: "0x%llx", hookTarget),
                     size: mergedBytesData.count,
-                    bytes: dataToHex(mergedBytesData),
+                    bytes: hexString(mergedBytesData),
                     module: metadata.blocks.first { $0.name.contains("!") }?.module,
                     writes: mergedWrites.map { [$0.blockOffset, $0.registerIndex] }
                 )
@@ -633,7 +647,14 @@ public enum ITraceDecoder {
         return data
     }
 
-    private static func dataToHex(_ data: Data) -> String {
-        data.map { String(format: "%02x", $0) }.joined()
+    private static func hexString(_ bytes: some Collection<UInt8>) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var hex: [UInt8] = []
+        hex.reserveCapacity(bytes.count * 2)
+        for byte in bytes {
+            hex.append(digits[Int(byte >> 4)])
+            hex.append(digits[Int(byte & 0xf)])
+        }
+        return String(decoding: hex, as: UTF8.self)
     }
 }
