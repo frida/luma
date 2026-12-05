@@ -149,6 +149,10 @@ public final class ProcessNode: Identifiable {
         var metadataJSON: Data {
             stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes)
         }
+
+        var missingRecords: Int {
+            lost + stream.undescribedRecords
+        }
     }
 
     public init(
@@ -2101,15 +2105,7 @@ public final class ProcessNode: Identifiable {
     }
 
     private func appendTraceData(_ data: [UInt8], sessionId: String) {
-        guard case .intact = pendingTraces[sessionId]?.stream.framing else { return }
         pendingTraces[sessionId]?.stream.append(data)
-        guard let stream = pendingTraces[sessionId]?.stream, case .broken = stream.framing else { return }
-        let decodable = ByteCountFormatter.string(fromByteCount: Int64(stream.traceData.count), countStyle: .binary)
-        yieldEngineEvent(
-            subsystem: "itrace",
-            level: .warning,
-            text: "The trace buffer overflowed and dropped a block's description, so nothing after the first \(decodable) can be decoded"
-        )
     }
 
     private func recordLost(_ lost: Int, sessionId: String) {
@@ -2148,7 +2144,7 @@ public final class ProcessNode: Identifiable {
             stoppedAt: nil,
             metadataJSON: pending.metadataJSON,
             dataSize: pending.stream.traceData.count,
-            lost: pending.lost
+            lost: pending.missingRecords
         )
     }
 
@@ -2211,7 +2207,7 @@ public final class ProcessNode: Identifiable {
             stoppedAt: Date(),
             metadataJSON: metadataJSON,
             dataSize: traceData.count,
-            lost: pending.lost
+            lost: pending.missingRecords
         )
         _traceUpdates.yield(trace)
     }

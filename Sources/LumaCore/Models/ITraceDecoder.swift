@@ -213,19 +213,13 @@ public enum ITraceDecoder {
     struct RawStream {
         private(set) var traceData = Data()
         private(set) var panics: [String] = []
-        private(set) var framing: Framing = .intact
+        private(set) var undescribedRecords = 0
         private var regSpecs: [[String: Any]] = []
         private var blocks: [[String: Any]] = []
-        private var blockRecordSizes: [UInt64: Int] = [:]
+        private var describedBlocks: Set<UInt64> = []
         private var unparsed: [UInt8] = []
 
-        enum Framing {
-            case intact
-            case broken
-        }
-
         mutating func append(_ chunk: some Collection<UInt8>) {
-            guard case .intact = framing else { return }
             unparsed.append(contentsOf: chunk)
             let consumed = parseRecords()
             unparsed.removeFirst(consumed)
@@ -249,31 +243,28 @@ public enum ITraceDecoder {
             var offset = 0
 
             while offset + 8 <= bytes.count {
-                let sentinel = readUInt64(bytes, at: offset)
+                let header = readUInt64(bytes, at: offset)
 
-                if sentinel != 0 {
-                    guard let recordSize = blockRecordSizes[sentinel] else {
-                        framing = .broken
-                        return bytes.count
-                    }
+                if header != 0 {
+                    let recordInfo = header >> recordSizeShift
+                    let recordSize = Int(recordInfo & ~recordKindMask)
                     guard offset + recordSize <= bytes.count else { break }
-                    traceData.append(contentsOf: bytes[offset..<(offset + recordSize)])
+                    if recordInfo & recordKindMask == blockRecordKind {
+                        appendRecord(bytes[offset..<(offset + recordSize)], header: header)
+                    }
                     offset += recordSize
                 } else {
                     guard offset + 16 <= bytes.count else { break }
                     let eventType = readUInt32(bytes, at: offset + 8)
                     let payloadSize = Int(readUInt32(bytes, at: offset + 12))
                     let payloadStart = offset + 16
-                    guard payloadStart + payloadSize <= bytes.count else { break }
+                    let eventEnd = payloadStart + roundUpToWordSize(payloadSize)
+                    guard eventEnd <= bytes.count else { break }
 
                     switch eventType {
                     case 1:
                         let block = parseCompileEvent(bytes, at: payloadStart, size: payloadSize)
-                        if let addr = block["address"] as? UInt64,
-                            let recordSize = block["record_size"] as? Int
-                        {
-                            blockRecordSizes[addr] = recordSize
-                        }
+                        describedBlocks.insert(block["address"] as! UInt64)
                         blocks.append(serializeBlockForJSON(block))
 
                     case 2:
@@ -290,12 +281,35 @@ public enum ITraceDecoder {
                         break
                     }
 
-                    offset = payloadStart + payloadSize
+                    offset = eventEnd
                 }
             }
 
             return offset
         }
+
+        private mutating func appendRecord(_ record: ArraySlice<UInt8>, header: UInt64) {
+            let blockAddress = blockAddress(fromRecordHeader: header)
+            guard describedBlocks.contains(blockAddress) else {
+                undescribedRecords += 1
+                return
+            }
+            withUnsafeBytes(of: blockAddress.littleEndian) { traceData.append(contentsOf: $0) }
+            traceData.append(contentsOf: record.dropFirst(8))
+        }
+    }
+
+    private static let recordSizeShift: UInt64 = 48
+    private static let recordKindMask: UInt64 = 7
+    private static let blockRecordKind: UInt64 = 0
+
+    private static func blockAddress(fromRecordHeader header: UInt64) -> UInt64 {
+        let recordSizeBits = 64 - recordSizeShift
+        return UInt64(bitPattern: Int64(bitPattern: header << recordSizeBits) >> recordSizeBits)
+    }
+
+    private static func roundUpToWordSize(_ size: Int) -> Int {
+        (size + 7) & ~7
     }
 
     private static func parseCompileEvent(_ bytes: [UInt8], at start: Int, size: Int) -> [String: Any] {
