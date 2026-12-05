@@ -4272,7 +4272,7 @@ public final class Engine {
         let buffer = lastThreadTraceBuffer(sessionID: sessionID)
         return await withCheckedContinuation { answer in
             threadTraceProposalAnswer = answer
-            threadTraceProposal = ThreadTraceProposal(threadID: threadID, threadName: threadName, buffer: buffer)
+            threadTraceProposal = ThreadTraceProposal(sessionID: sessionID, threadID: threadID, threadName: threadName, buffer: buffer)
         }
     }
 

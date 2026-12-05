@@ -69,7 +69,6 @@ private struct TracerSidebarHookRow: View {
 
     @State private var isShowingITraceConfig = false
     @State private var isShowingDeleteConfirm = false
-    @State private var itraceDraft = ITraceArming()
 
     var body: some View {
         SidebarFeatureRowLabel(
@@ -103,14 +102,12 @@ private struct TracerSidebarHookRow: View {
                         Label("Disable Instruction Trace", systemImage: "scope")
                     }
                     Button {
-                        seedITraceDrafts()
                         isShowingITraceConfig = true
                     } label: {
                         Label("Edit Instruction Trace\u{2026}", systemImage: "slider.horizontal.3")
                     }
                 } else {
                     Button {
-                        seedITraceDrafts()
                         isShowingITraceConfig = true
                     } label: {
                         Label("Enable Instruction Trace\u{2026}", systemImage: "scope")
@@ -126,20 +123,8 @@ private struct TracerSidebarHookRow: View {
                 Label("Delete Hook", systemImage: "trash")
             }
         }
-        .popover(isPresented: $isShowingITraceConfig, arrowEdge: .trailing) {
-            ITracePopover(
-                captured: itraceCaptured,
-                isOn: hook.itraceArming != nil,
-                draft: $itraceDraft,
-                onEnable: {
-                    applyITraceArming(itraceDraft)
-                    isShowingITraceConfig = false
-                },
-                onDisable: {
-                    applyITraceArming(nil)
-                    isShowingITraceConfig = false
-                }
-            )
+        .sheet(isPresented: $isShowingITraceConfig) {
+            nextCallsSheet()
         }
         .confirmationDialog(
             "Delete \"\(hook.displayName)\"?",
@@ -178,8 +163,22 @@ private struct TracerSidebarHookRow: View {
         }
     }
 
-    private func seedITraceDrafts() {
-        itraceDraft = hook.itraceArming ?? ITraceArming()
+    @MainActor
+    private func nextCallsSheet() -> some View {
+        let setup = engine.traceSetup(sessionID: sessionID)
+        return NextCallsTraceSheet(
+            engine: engine,
+            sessionID: sessionID,
+            isOn: hook.itraceArming != nil,
+            captured: itraceCaptured,
+            initialArming: hook.itraceArming ?? ITraceArming(),
+            initialScope: setup.scope,
+            initialSyscalls: setup.syscallArguments,
+            modules: engine.modulesSnapshot(forSessionID: sessionID),
+            syscallsAvailable: engine.syscallTable(sessionID: sessionID) != nil,
+            onApply: applyITraceArming,
+            dismiss: { isShowingITraceConfig = false }
+        )
     }
 
     private func toggleEnabled() {

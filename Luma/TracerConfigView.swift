@@ -31,7 +31,6 @@ struct TracerConfigView: View {
     @State private var pendingSelectionID: UUID?
 
     @State private var isShowingITraceConfig = false
-    @State private var itraceDraft = ITraceArming()
 
     @State private var draftCode: String = ""
     @State private var isDirty: Bool = false
@@ -269,9 +268,7 @@ struct TracerConfigView: View {
             if shouldShowEmptyHero {
                 Spacer(minLength: 0)
             }
-            TraceSetupSection(
-                setup: $config.traceSetup, modules: sessionModules, registers: sampleRegisters, syscallTable: sessionSyscallTable,
-                patchSite: patchSite)
+            TraceSetupSection(setup: $config.traceSetup, registers: sampleRegisters, patchSite: patchSite)
                 .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
                 .padding([.horizontal, .bottom], 16)
         }
@@ -378,14 +375,12 @@ struct TracerConfigView: View {
                                 Label("Disable Instruction Trace", systemImage: "scope")
                             }
                             Button {
-                                seedITraceDrafts(from: hook)
                                 isShowingITraceConfig = true
                             } label: {
                                 Label("Edit Instruction Trace\u{2026}", systemImage: "slider.horizontal.3")
                             }
                         } else {
                             Button {
-                                seedITraceDrafts(from: hook)
                                 isShowingITraceConfig = true
                             } label: {
                                 Label("Enable Instruction Trace\u{2026}", systemImage: "scope")
@@ -412,20 +407,8 @@ struct TracerConfigView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
-            .popover(isPresented: $isShowingITraceConfig, arrowEdge: .trailing) {
-                ITracePopover(
-                    captured: selectedHook.map { itraceCaptured(for: $0.id) } ?? 0,
-                    isOn: selectedHook?.itraceArming != nil,
-                    draft: $itraceDraft,
-                    onEnable: {
-                        applyITraceArming(itraceDraft)
-                        isShowingITraceConfig = false
-                    },
-                    onDisable: {
-                        applyITraceArming(nil)
-                        isShowingITraceConfig = false
-                    }
-                )
+            .sheet(isPresented: $isShowingITraceConfig) {
+                nextCallsSheet()
             }
 
             addHookButton
@@ -435,8 +418,24 @@ struct TracerConfigView: View {
         .padding(.bottom, isConfigOnlyContext ? 6 : 8)
     }
 
-    private func seedITraceDrafts(from hook: TracerConfig.Hook) {
-        itraceDraft = hook.itraceArming ?? ITraceArming()
+    @MainActor @ViewBuilder
+    private func nextCallsSheet() -> some View {
+        if let session = instrumentSession, let hook = selectedHook {
+            let setup = engine.traceSetup(sessionID: session.id)
+            NextCallsTraceSheet(
+                engine: engine,
+                sessionID: session.id,
+                isOn: hook.itraceArming != nil,
+                captured: itraceCaptured(for: hook.id),
+                initialArming: hook.itraceArming ?? ITraceArming(),
+                initialScope: setup.scope,
+                initialSyscalls: setup.syscallArguments,
+                modules: sessionModules,
+                syscallsAvailable: sessionSyscallTable != nil,
+                onApply: applyITraceArming,
+                dismiss: { isShowingITraceConfig = false }
+            )
+        }
     }
 
     private func applyITraceArming(_ arming: ITraceArming?) {
@@ -912,132 +911,6 @@ struct TracerConfigView: View {
             throw LumaCoreError.invalidArgument("resolveTargets: '\(field)' is not a String")
         }
         return s
-    }
-}
-
-private struct ITracePill: View {
-    let captured: Int
-    @Binding var arming: ITraceArming?
-
-    @State private var isPresented = false
-    @State private var draft: ITraceArming
-
-    init(captured: Int, arming: Binding<ITraceArming?>) {
-        self.captured = captured
-        self._arming = arming
-        self._draft = State(initialValue: arming.wrappedValue ?? ITraceArming())
-    }
-
-    var body: some View {
-        Button {
-            if let arming {
-                draft = arming
-            }
-            isPresented = true
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "scope").imageScale(.small)
-                Text(label).monospacedDigit()
-            }
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(fillColor, in: Capsule())
-            .foregroundStyle(strokeColor)
-            .overlay(Capsule().stroke(strokeColor.opacity(0.4), lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-        .help(arming == nil ? "Set up an instruction trace" : "Edit instruction trace caps")
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            ITracePopover(
-                captured: captured,
-                isOn: arming != nil,
-                draft: $draft,
-                onEnable: enableWithDrafts,
-                onDisable: disableTrace
-            )
-        }
-    }
-
-    private var label: String {
-        guard let arming else { return "ITrace" }
-        return "ITrace \(captured) / \(arming.maxInvocations)"
-    }
-
-    private var fillColor: Color {
-        arming == nil ? Color.secondary.opacity(0.10) : Color.accentColor.opacity(0.18)
-    }
-
-    private var strokeColor: Color {
-        arming == nil ? Color.secondary : Color.accentColor
-    }
-
-    private func enableWithDrafts() {
-        arming = draft
-        isPresented = false
-    }
-
-    private func disableTrace() {
-        arming = nil
-        isPresented = false
-    }
-}
-
-struct ITracePopover: View {
-    let captured: Int
-    let isOn: Bool
-    @Binding var draft: ITraceArming
-    let onEnable: () -> Void
-    let onDisable: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Instruction trace").font(.headline)
-            Text("Capture every call up to the caps below.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Stepper(value: $draft.maxInvocations, in: 1...100) {
-                    LabeledContent("Max calls") {
-                        Text("\(draft.maxInvocations)").monospacedDigit()
-                    }
-                }
-                Stepper(
-                    value: $draft.maxBytesPerInvocation,
-                    in: (64 * 1024)...(64 * 1024 * 1024),
-                    step: 64 * 1024
-                ) {
-                    LabeledContent(draft.overrun == .dropNewest ? "Max per call" : "Buffer per call") {
-                        Text(TraceBuffer.describe(size: draft.maxBytesPerInvocation)).monospacedDigit()
-                    }
-                }
-                TraceOverrunPicker(overrun: $draft.overrun)
-            }
-
-            if isOn {
-                Text("\(captured) of \(draft.maxInvocations) captured")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            Divider()
-
-            HStack {
-                if isOn {
-                    Button(role: .destructive, action: onDisable) {
-                        Label("Disable", systemImage: "stop.circle")
-                    }
-                }
-                Spacer()
-                Button(action: onEnable) {
-                    Label(isOn ? "Save caps" : "Enable", systemImage: "checkmark.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .padding()
-        .frame(width: 320)
     }
 }
 

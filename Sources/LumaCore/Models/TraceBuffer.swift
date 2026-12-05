@@ -2,6 +2,7 @@ import Foundation
 
 public struct ThreadTraceProposal: Identifiable, Sendable {
     public let id = UUID()
+    public let sessionID: UUID
     public let threadID: UInt
     public let threadName: String?
     public let buffer: TraceBuffer
