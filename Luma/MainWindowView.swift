@@ -271,6 +271,7 @@ private struct ProjectContentView: View {
             PartnerContactQuestion(storefront: engine.storefront)
         }
         .childSelectionRequests(engine: engine)
+        .threadTraceProposals(engine: engine)
     }
 
     @ViewBuilder

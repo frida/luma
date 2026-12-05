@@ -79,6 +79,7 @@ public final class Engine {
     public private(set) var refusedLabAdditions: [RefusedLabAddition] = []
     public internal(set) var instrumentChildren: [UUID: [InstrumentChild]] = [:]
     public internal(set) var childSelectionRequest: ChildSelectionRequest?
+    public private(set) var threadTraceProposal: ThreadTraceProposal?
     private var remoteInstrumentAgents: [UUID: InstrumentAgentState] = [:]
 
     public let eventLog = EventLog()
@@ -177,6 +178,7 @@ public final class Engine {
     @ObservationIgnored private var missionsObservation: StoreObservation?
     @ObservationIgnored private var runningTraces: [UUID: ITrace] = [:]
     @ObservationIgnored private var finalTraceWaiters: [UUID: [AsyncStream<Void>.Continuation]] = [:]
+    @ObservationIgnored private var threadTraceProposalAnswer: CheckedContinuation<TraceBuffer?, Never>?
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
     public var traceCacheInvalidations: AsyncStream<TraceCacheInvalidation> { _traceCacheInvalidations.makeStream() }
@@ -4151,31 +4153,58 @@ public final class Engine {
                 title: "Trace Thread\u{2026}",
                 systemImage: "waveform",
                 perform: { [weak self] in
-                    guard let self else { return nil }
-                    guard let trace = await self.startThreadTrace(
-                        sessionID: sessionID,
-                        threadID: threadID,
-                        threadName: threadName
-                    ) else { return nil }
+                    guard let self,
+                        let buffer = await self.proposeThreadTrace(sessionID: sessionID, threadID: threadID, threadName: threadName),
+                        let trace = await self.startThreadTrace(
+                            sessionID: sessionID,
+                            threadID: threadID,
+                            threadName: threadName,
+                            buffer: buffer
+                        )
+                    else { return nil }
                     return .itrace(sessionID: sessionID, traceID: trace.id)
                 }
             )
         ]
     }
 
+    private func proposeThreadTrace(sessionID: UUID, threadID: UInt, threadName: String?) async -> TraceBuffer? {
+        answerThreadTraceProposal(with: nil)
+        let buffer = lastThreadTraceBuffer(sessionID: sessionID)
+        return await withCheckedContinuation { answer in
+            threadTraceProposalAnswer = answer
+            threadTraceProposal = ThreadTraceProposal(threadID: threadID, threadName: threadName, buffer: buffer)
+        }
+    }
+
+    public func answerThreadTraceProposal(with buffer: TraceBuffer?) {
+        threadTraceProposal = nil
+        let answer = threadTraceProposalAnswer
+        threadTraceProposalAnswer = nil
+        answer?.resume(returning: buffer)
+    }
+
+    public func lastThreadTraceBuffer(sessionID: UUID) -> TraceBuffer {
+        tracerInstance(forSessionID: sessionID)
+            .flatMap { try? TracerConfig.decode(from: $0.configJSON) }?
+            .lastThreadTraceBuffer ?? TraceBuffer()
+    }
+
     @discardableResult
     public func startThreadTrace(
         sessionID: UUID,
         threadID: UInt,
-        threadName: String?
+        threadName: String?,
+        buffer: TraceBuffer
     ) async -> ITrace? {
         guard let node = node(forSessionID: sessionID) else { return nil }
 
-        let threadTrace = TracerConfig.ThreadTrace(threadID: threadID, threadName: threadName)
+        let threadTrace = TracerConfig.ThreadTrace(threadID: threadID, threadName: threadName, buffer: buffer)
         let trace = ITrace(
             id: threadTrace.id,
             sessionID: sessionID,
             origin: .thread(threadID: threadID, threadName: threadName),
+            buffer: buffer,
             displayName: threadName.map { "Thread trace: \($0)" } ?? "Thread trace: tid \(threadID)",
             startedAt: Date()
         )
@@ -4198,12 +4227,12 @@ public final class Engine {
         if let existing = tracerInstance(forSessionID: sessionID) {
             var config = (try? TracerConfig.decode(from: existing.configJSON)) ?? TracerConfig()
             config.threadTraces.append(threadTrace)
+            config.lastThreadTraceBuffer = threadTrace.buffer
             await applyInstrumentConfig(existing, configJSON: config.encode())
             return
         }
 
-        var initialConfig = TracerConfig()
-        initialConfig.threadTraces.append(threadTrace)
+        let initialConfig = TracerConfig(threadTraces: [threadTrace], lastThreadTraceBuffer: threadTrace.buffer)
         _ = await addInstrument(
             kind: .tracer,
             sourceIdentifier: "builtin.tracer",
@@ -4433,10 +4462,7 @@ public final class Engine {
                 "code": js,
             ]
             if let arming = hook.itraceArming {
-                dict["itraceArming"] = [
-                    "maxInvocations": arming.maxInvocations,
-                    "maxBytesPerInvocation": arming.maxBytesPerInvocation,
-                ] as [String: Any]
+                dict["itraceArming"] = arming.agentJSON
             }
             hooksJSON.append(dict)
         }
@@ -4449,6 +4475,7 @@ public final class Engine {
             "id": trace.id.uuidString,
             "threadId": Int(trace.threadID),
             "threadName": trace.threadName ?? NSNull(),
+            "buffer": trace.buffer.agentJSON,
         ]
     }
 

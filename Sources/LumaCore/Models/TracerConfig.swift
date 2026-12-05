@@ -11,18 +11,22 @@ public struct ITraceArming: Codable, Equatable, Sendable {
 
     public var maxInvocations: Int
     public var maxBytesPerInvocation: Int
+    public var overrun: TraceOverrun
 
     public init(
         maxInvocations: Int = ITraceArming.defaultMaxInvocations,
-        maxBytesPerInvocation: Int = ITraceArming.defaultMaxBytesPerInvocation
+        maxBytesPerInvocation: Int = ITraceArming.defaultMaxBytesPerInvocation,
+        overrun: TraceOverrun = .dropNewest
     ) {
         self.maxInvocations = maxInvocations
         self.maxBytesPerInvocation = maxBytesPerInvocation
+        self.overrun = overrun
     }
 
     private enum CodingKeys: String, CodingKey {
         case maxInvocations = "max_invocations"
         case maxBytesPerInvocation = "max_bytes_per_invocation"
+        case overrun
     }
 
     public init(from decoder: Decoder) throws {
@@ -30,6 +34,15 @@ public struct ITraceArming: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         maxInvocations = try c.decode(Int.self, forKey: .maxInvocations)
         maxBytesPerInvocation = try c.decode(Int.self, forKey: .maxBytesPerInvocation)
+        overrun = try c.decode(TraceOverrun.self, forKey: .overrun)
+    }
+
+    var agentJSON: JSONObject {
+        [
+            "maxInvocations": maxInvocations,
+            "maxBytesPerInvocation": maxBytesPerInvocation,
+            "overrun": overrun.agentPolicy,
+        ]
     }
 }
 
@@ -127,17 +140,20 @@ public struct TracerConfig: Codable, Equatable, Sendable {
         public var id: UUID
         public var threadID: UInt
         public var threadName: String?
+        public var buffer: TraceBuffer
 
-        public init(id: UUID = UUID(), threadID: UInt, threadName: String? = nil) {
+        public init(id: UUID = UUID(), threadID: UInt, threadName: String? = nil, buffer: TraceBuffer) {
             self.id = id
             self.threadID = threadID
             self.threadName = threadName
+            self.buffer = buffer
         }
 
         private enum CodingKeys: String, CodingKey {
             case id
             case threadID = "thread_id"
             case threadName = "thread_name"
+            case buffer
         }
 
         public init(from decoder: Decoder) throws {
@@ -146,6 +162,7 @@ public struct TracerConfig: Codable, Equatable, Sendable {
             id = try c.decode(UUID.self, forKey: .id)
             threadID = try c.decode(UInt.self, forKey: .threadID)
             threadName = try c.decodeIfPresent(String.self, forKey: .threadName)
+            buffer = try c.decode(TraceBuffer.self, forKey: .buffer)
         }
     }
 
@@ -153,14 +170,18 @@ public struct TracerConfig: Codable, Equatable, Sendable {
 
     public var threadTraces: [ThreadTrace]
 
-    public init(hooks: [Hook] = [], threadTraces: [ThreadTrace] = []) {
+    public var lastThreadTraceBuffer: TraceBuffer?
+
+    public init(hooks: [Hook] = [], threadTraces: [ThreadTrace] = [], lastThreadTraceBuffer: TraceBuffer? = nil) {
         self.hooks = hooks
         self.threadTraces = threadTraces
+        self.lastThreadTraceBuffer = lastThreadTraceBuffer
     }
 
     private enum CodingKeys: String, CodingKey {
         case hooks
         case threadTraces = "thread_traces"
+        case lastThreadTraceBuffer = "last_thread_trace_buffer"
     }
 
     public init(from decoder: Decoder) throws {
@@ -168,6 +189,7 @@ public struct TracerConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hooks = try c.decode([Hook].self, forKey: .hooks)
         threadTraces = try c.decode([ThreadTrace].self, forKey: .threadTraces)
+        lastThreadTraceBuffer = try c.decodeIfPresent(TraceBuffer.self, forKey: .lastThreadTraceBuffer)
     }
 
     public func hooksByMostRecentlyEdited() -> [Hook] {
@@ -200,10 +222,7 @@ public struct TracerConfig: Codable, Equatable, Sendable {
                 ]
 
                 if let arming = hook.itraceArming {
-                    dict["itraceArming"] = [
-                        "maxInvocations": arming.maxInvocations,
-                        "maxBytesPerInvocation": arming.maxBytesPerInvocation,
-                    ] as JSONObject
+                    dict["itraceArming"] = arming.agentJSON
                 }
 
                 return dict

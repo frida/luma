@@ -188,7 +188,9 @@ final class ITraceConfigPopover {
 
     private let popover: Popover
     private let invocationsSpin: SpinButton
+    private let bytesLabel: Label
     private let bytesStepper: BytesStepper
+    private let overrunDropdown: DropDown
     private let primaryButton: Button
     private let disableButton: Button
     private let isOn: Bool
@@ -207,14 +209,17 @@ final class ITraceConfigPopover {
             }
         }
 
+        let seed = hook.itraceArming ?? ITraceArming()
         invocationsSpin = SpinButton(range: 1, max: 100, step: 1)
+        bytesLabel = Label(str: maxBytesLabel(for: seed.overrun))
         bytesStepper = BytesStepper(
-            value: hook.itraceArming?.maxBytesPerInvocation ?? ITraceArming.defaultMaxBytesPerInvocation,
-            lowerBound: 256 * 1024,
+            value: seed.maxBytesPerInvocation,
+            lowerBound: 64 * 1024,
             upperBound: 64 * 1024 * 1024,
-            step: 256 * 1024
+            step: 64 * 1024
         )
-        invocationsSpin.value = Double(hook.itraceArming?.maxInvocations ?? ITraceArming.defaultMaxInvocations)
+        overrunDropdown = DropDown.overrunChoices(selecting: seed.overrun)
+        invocationsSpin.value = Double(seed.maxInvocations)
 
         disableButton = Button(label: "Disable")
         primaryButton = Button(label: isOn ? "Save caps" : "Enable")
@@ -260,13 +265,14 @@ final class ITraceConfigPopover {
         body.append(child: invocationsRow)
 
         let bytesRow = Box(orientation: .horizontal, spacing: 8)
-        let bytesLabel = Label(str: "Max per call")
         bytesLabel.halign = .start
         bytesLabel.hexpand = true
         bytesRow.append(child: bytesLabel)
         bytesStepper.widget.halign = .end
         bytesRow.append(child: bytesStepper.widget)
         body.append(child: bytesRow)
+
+        body.append(child: makeOverrunRow(overrunDropdown))
 
         if isOn {
             let capturedLabel = Label(str: "\(captured) of \(Int(invocationsSpin.value)) captured")
@@ -298,12 +304,16 @@ final class ITraceConfigPopover {
         disableButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated { self?.disable() }
         }
+        overrunDropdown.onNotifySelected { [weak self] dropdown, _ in
+            MainActor.assumeIsolated { self?.bytesLabel.label = maxBytesLabel(for: dropdown.selectedOverrun) }
+        }
     }
 
     private func commit() {
         let arming = ITraceArming(
             maxInvocations: Int(invocationsSpin.value),
-            maxBytesPerInvocation: bytesStepper.value
+            maxBytesPerInvocation: bytesStepper.value,
+            overrun: overrunDropdown.selectedOverrun
         )
         onApply(arming)
         dismiss()

@@ -1547,9 +1547,9 @@ public enum MissionTools {
     private static func registerUpdateTracerHook(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "update_tracer_hook",
-            description: "Update one or more fields of a tracer hook. Only fields you pass change. Pass 'code' to swap the JS handler. Pass 'state' (\"enabled\" or \"disabled\") to toggle the hook. Pass 'itrace_arming' to arm instruction tracing for this hook with safety caps (max_invocations stops new captures once it's reached; max_bytes_per_invocation auto-stops a single capture once it crosses that many bytes). Pass null to disarm.",
+            description: "Update one or more fields of a tracer hook. Only fields you pass change. Pass 'code' to swap the JS handler. Pass 'state' (\"enabled\" or \"disabled\") to toggle the hook. Pass 'itrace_arming' to arm instruction tracing for this hook with safety caps (max_invocations stops new captures once it's reached; max_bytes_per_invocation is each capture's buffer size). 'overrun' says what gives way when a capture outgrows its buffer: drop_newest (the default) drops new records and stops the capture once it has recorded max_bytes_per_invocation; keep_newest discards the oldest unread records instead and runs to the end of the call, so its end is always kept. Pass null to disarm.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"hook_id":{"type":"string"},"code":{"type":"string"},"display_name":{"type":"string"},"state":{"type":"string","enum":["enabled","disabled"]},"itrace_arming":{"type":["object","null"],"properties":{"max_invocations":{"type":"integer","minimum":1,"default":5},"max_bytes_per_invocation":{"type":"integer","minimum":1024,"default":1000000}},"additionalProperties":false}},"required":["session_id","hook_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"hook_id":{"type":"string"},"code":{"type":"string"},"display_name":{"type":"string"},"state":{"type":"string","enum":["enabled","disabled"]},"itrace_arming":{"type":["object","null"],"properties":{"max_invocations":{"type":"integer","minimum":1,"default":5},"max_bytes_per_invocation":{"type":"integer","minimum":65536,"maximum":536870912,"default":1000000},"overrun":{"type":"string","enum":["drop_newest","keep_newest"],"default":"drop_newest"}},"additionalProperties":false}},"required":["session_id","hook_id"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true,
@@ -1576,7 +1576,8 @@ public enum MissionTools {
                 } else if let armingObj = armingArg as? [String: Any] {
                     let maxInvocations = (armingObj["max_invocations"] as? Int) ?? ITraceArming.defaultMaxInvocations
                     let maxBytes = (armingObj["max_bytes_per_invocation"] as? Int) ?? ITraceArming.defaultMaxBytesPerInvocation
-                    hook.itraceArming = ITraceArming(maxInvocations: maxInvocations, maxBytesPerInvocation: maxBytes)
+                    let overrun = (armingObj["overrun"] as? String).flatMap(TraceOverrun.init(rawValue:)) ?? .dropNewest
+                    hook.itraceArming = ITraceArming(maxInvocations: maxInvocations, maxBytesPerInvocation: maxBytes, overrun: overrun)
                 }
             }) else {
                 return errorResult("no tracer hook with id \(hookID)", code: .notFound)
@@ -1668,6 +1669,7 @@ public enum MissionTools {
             entry["itrace_arming"] = [
                 "max_invocations": arming.maxInvocations,
                 "max_bytes_per_invocation": arming.maxBytesPerInvocation,
+                "overrun": arming.overrun.rawValue,
             ]
         }
         return entry
@@ -2602,9 +2604,9 @@ public enum MissionTools {
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
-            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. Trace data is bounded by the agent's ring buffer, but the longer it runs the more is captured — keep it short.",
+            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to what the last thread trace in this session used.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"}},"required":["session_id","thread_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id","thread_id"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true
@@ -2617,7 +2619,17 @@ public enum MissionTools {
                 return errorResult("missing or invalid thread_id", code: .invalidInput)
             }
             let threadName = invocation.args["thread_name"] as? String
-            guard let trace = await engine.startThreadTrace(sessionID: sessionID, threadID: UInt(threadIDRaw), threadName: threadName) else {
+            var buffer = engine.lastThreadTraceBuffer(sessionID: sessionID)
+            if let size = invocation.args["buffer_size"] as? Int {
+                buffer.size = size
+            }
+            if let overrun = (invocation.args["overrun"] as? String).flatMap(TraceOverrun.init(rawValue:)) {
+                buffer.overrun = overrun
+            }
+            guard
+                let trace = await engine.startThreadTrace(
+                    sessionID: sessionID, threadID: UInt(threadIDRaw), threadName: threadName, buffer: buffer)
+            else {
                 return errorResult("failed to start thread trace")
             }
             if let failure = trace.failureSummary {
@@ -2652,7 +2664,7 @@ public enum MissionTools {
     private static func registerListTraces(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_traces",
-            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded. Use summarize_trace before reading raw entries.",
+            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded, the ring buffer it was drained from (buffer_size, overrun) and lost_records: records that never reached the trace, the newest at the time under drop_newest and the oldest unread under keep_newest. Use summarize_trace before reading raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2992,6 +3004,9 @@ public enum MissionTools {
             "data_size": trace.dataSize,
             "started_at": ISO8601DateFormatter().string(from: trace.startedAt),
             "elapsed_seconds": Int(trace.duration(at: Date())),
+            "buffer_size": trace.buffer.size,
+            "overrun": trace.buffer.overrun.rawValue,
+            "lost_records": trace.lost,
         ]
         switch trace.status {
         case .recording:

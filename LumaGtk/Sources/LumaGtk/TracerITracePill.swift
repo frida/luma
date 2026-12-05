@@ -14,7 +14,9 @@ final class TracerITracePill {
     private let pillLabel: Label
     private let popover: Popover
     private let invocationsSpin: SpinButton
+    private let bytesLabel: Label
     private let bytesStepper: BytesStepper
+    private let overrunDropdown: DropDown
     private let capturedLabel: Label
     private let disableButton: Button
     private let primaryButton: Button
@@ -27,12 +29,14 @@ final class TracerITracePill {
         pillLabel = Label(str: "ITrace")
         popover = Popover()
         invocationsSpin = SpinButton(range: 1, max: 100, step: 1)
+        bytesLabel = Label(str: maxBytesLabel(for: .dropNewest))
         bytesStepper = BytesStepper(
             value: ITraceArming.defaultMaxBytesPerInvocation,
-            lowerBound: 256 * 1024,
+            lowerBound: 64 * 1024,
             upperBound: 64 * 1024 * 1024,
-            step: 256 * 1024
+            step: 64 * 1024
         )
+        overrunDropdown = DropDown.overrunChoices(selecting: .dropNewest)
         capturedLabel = Label(str: "")
         disableButton = Button(label: "Disable")
         primaryButton = Button(label: "Enable")
@@ -50,6 +54,7 @@ final class TracerITracePill {
             let seed = arming ?? ITraceArming()
             invocationsSpin.value = Double(seed.maxInvocations)
             bytesStepper.setValue(seed.maxBytesPerInvocation)
+            overrunDropdown.selectedOverrun = seed.overrun
         }
         refresh()
     }
@@ -97,13 +102,14 @@ final class TracerITracePill {
         body.append(child: invocationsRow)
 
         let bytesRow = Box(orientation: .horizontal, spacing: 8)
-        let bytesLabel = Label(str: "Max per call")
         bytesLabel.halign = .start
         bytesLabel.hexpand = true
         bytesRow.append(child: bytesLabel)
         bytesStepper.widget.halign = .end
         bytesRow.append(child: bytesStepper.widget)
         body.append(child: bytesRow)
+
+        body.append(child: makeOverrunRow(overrunDropdown))
 
         capturedLabel.halign = .start
         capturedLabel.add(cssClass: "dim-label")
@@ -127,6 +133,9 @@ final class TracerITracePill {
     private func wireSignals() {
         invocationsSpin.onValueChanged { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshCapturedLabel() }
+        }
+        overrunDropdown.onNotifySelected { [weak self] dropdown, _ in
+            MainActor.assumeIsolated { self?.bytesLabel.label = maxBytesLabel(for: dropdown.selectedOverrun) }
         }
         primaryButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated { self?.commitDrafts() }
@@ -167,7 +176,8 @@ final class TracerITracePill {
     private func commitDrafts() {
         let next = ITraceArming(
             maxInvocations: Int(invocationsSpin.value),
-            maxBytesPerInvocation: bytesStepper.value
+            maxBytesPerInvocation: bytesStepper.value,
+            overrun: overrunDropdown.selectedOverrun
         )
         arming = next
         onArmingChanged?(next)

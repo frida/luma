@@ -2,6 +2,7 @@ import {
     TraceBuffer,
     TraceBufferReader,
     TraceSession,
+    type OverrunPolicy,
     type TraceStrategy,
 } from "frida-itrace";
 
@@ -18,7 +19,13 @@ export interface TraceOptions {
     origin: Origin;
     target: TraceStrategy;
     post: PostMessage;
+    buffer: BufferOptions;
     maxBytes?: number;
+}
+
+export interface BufferOptions {
+    capacity: number;
+    overrun: OverrunPolicy;
 }
 
 export interface StartDetails {
@@ -39,6 +46,7 @@ export class Trace {
     readonly sessionId: string;
     readonly origin: Origin;
 
+    #bufferOptions: BufferOptions;
     #buffer: TraceBuffer;
     #session: TraceSession;
     #post: PostMessage;
@@ -52,9 +60,10 @@ export class Trace {
     constructor(opts: TraceOptions) {
         this.sessionId = opts.sessionId;
         this.origin = opts.origin;
+        this.#bufferOptions = opts.buffer;
         this.#post = opts.post;
         this.#maxBytes = opts.maxBytes ?? 0;
-        this.#buffer = TraceBuffer.create(this.#maxBytes > 0 ? { capacity: this.#maxBytes } : {});
+        this.#buffer = TraceBuffer.create(opts.buffer);
         this.#session = new TraceSession(opts.target, this.#buffer);
     }
 
@@ -92,6 +101,7 @@ export class Trace {
             token,
             sessionId: this.sessionId,
             origin: this.origin,
+            buffer: this.#bufferOptions,
             bufferLocation: this.#buffer.location,
             hookTarget: details.hookTarget ?? null,
             prologueBytes: details.prologueBytes ? bufferToHex(details.prologueBytes) : null,

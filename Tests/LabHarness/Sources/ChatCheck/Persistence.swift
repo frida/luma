@@ -15,7 +15,7 @@ func configs(engine: Engine, pid: UInt) async throws {
     var tracer = try engine.store.fetchInstrument(id: added.instrumentID)!
     var config = try TracerConfig.decode(from: tracer.configJSON)
     config.hooks[0].itraceArming = ITraceArming(maxInvocations: 3, maxBytesPerInvocation: 4096)
-    config.threadTraces = [.init(threadID: 7, threadName: "main")]
+    config.threadTraces = [.init(threadID: 7, threadName: "main", buffer: TraceBuffer())]
     await engine.applyInstrumentConfig(tracer, configJSON: config.encode())
     let share = CodeShareConfig(
         name: "Check", description: "A check", source: "", exports: [], project: CodeShareProjectRef(id: "1", owner: "lab", slug: "check"),
@@ -235,7 +235,7 @@ func shapes(engine: Engine, session: ProcessSession, project: URL, old: URL, sql
     let binaryCell = REPLCell(sessionID: session.id, code: "2", result: results[3])
     try engine.store.save(cell)
     try engine.store.save(binaryCell)
-    let trace = ITrace(sessionID: session.id, origin: origins[0], displayName: "t")
+    let trace = ITrace(sessionID: session.id, origin: origins[0], buffer: TraceBuffer(), displayName: "t")
     try engine.store.save(trace)
     let entry = NotebookEntry(
         kind: .pharo, title: "e", details: "d", styledDetails: styled, pharoSnapshot: snapshot,

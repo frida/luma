@@ -1257,7 +1257,9 @@ struct Shapes {
             .binary(Data([1, 2]), meta: .init(typedArray: "Uint8Array", baseAddress: 0xffff_ffff_ffff_ff00)),
         ]
         cells = results.enumerated().map { REPLCell(sessionID: sessionID, code: "c\($0.offset)", result: $0.element) }
-        trace = ITrace(sessionID: sessionID, origin: .functionCall(hookID: UUID(), callIndex: 3), displayName: "shapes", stoppedAt: Date())
+        trace = ITrace(
+            sessionID: sessionID, origin: .functionCall(hookID: UUID(), callIndex: 3), buffer: TraceBuffer(), displayName: "shapes",
+            stoppedAt: Date())
         entry = NotebookEntry(kind: .pharo, title: "shapes", details: "d", styledDetails: styled, pharoSnapshot: snapshot, sessionID: sessionID)
     }
 

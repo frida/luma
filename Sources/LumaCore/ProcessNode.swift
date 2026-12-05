@@ -141,6 +141,7 @@ public final class ProcessNode: Identifiable {
     struct PendingTrace {
         let id: UUID
         let origin: ITrace.Origin
+        let buffer: TraceBuffer
         let displayName: String
         let startedAt: Date
         let recorder: TraceRecorder
@@ -404,7 +405,9 @@ public final class ProcessNode: Identifiable {
                     let sessionId = dict["sessionId"] as? String,
                     let bufferLocation = dict["bufferLocation"] as? String,
                     let originDict = dict["origin"] as? [String: Any],
-                    let origin = parseTraceOrigin(originDict)
+                    let origin = parseTraceOrigin(originDict),
+                    let bufferDict = dict["buffer"] as? [String: Any],
+                    let buffer = TraceBuffer(agentJSON: bufferDict)
                 else { return false }
 
                 let hookTarget = dict["hookTarget"] as? String
@@ -414,6 +417,7 @@ public final class ProcessNode: Identifiable {
                         token: token,
                         sessionId: sessionId,
                         origin: origin,
+                        buffer: buffer,
                         bufferLocation: bufferLocation,
                         hookTarget: hookTarget,
                         prologueBytes: prologueBytes)
@@ -424,9 +428,11 @@ public final class ProcessNode: Identifiable {
                 guard let sessionId = dict["sessionId"] as? String,
                     let originDict = dict["origin"] as? [String: Any],
                     let origin = parseTraceOrigin(originDict),
+                    let bufferDict = dict["buffer"] as? [String: Any],
+                    let buffer = TraceBuffer(agentJSON: bufferDict),
                     let reason = dict["reason"] as? String
                 else { return false }
-                handleITraceFailure(sessionId: sessionId, origin: origin, reason: reason)
+                handleITraceFailure(sessionId: sessionId, origin: origin, buffer: buffer, reason: reason)
                 return true
 
             case "itrace:stop":
@@ -2052,6 +2058,7 @@ public final class ProcessNode: Identifiable {
         token: Int,
         sessionId: String,
         origin: ITrace.Origin,
+        buffer: TraceBuffer,
         bufferLocation: String,
         hookTarget: String?,
         prologueBytes: String?
@@ -2062,6 +2069,7 @@ public final class ProcessNode: Identifiable {
         let pending = PendingTrace(
             id: traceID,
             origin: origin,
+            buffer: buffer,
             displayName: traceDisplayName(for: origin),
             startedAt: Date(),
             recorder: recorder,
@@ -2104,12 +2112,13 @@ public final class ProcessNode: Identifiable {
         return trace
     }
 
-    func handleITraceFailure(sessionId: String, origin: ITrace.Origin, reason: String) {
+    func handleITraceFailure(sessionId: String, origin: ITrace.Origin, buffer: TraceBuffer, reason: String) {
         let pending = pendingTraces.removeValue(forKey: sessionId)
         let trace = ITrace(
             id: pending?.id ?? UUID(uuidString: sessionId) ?? UUID(),
             sessionID: sessionID,
             origin: origin,
+            buffer: buffer,
             displayName: traceDisplayName(for: origin),
             startedAt: pending?.startedAt ?? Date(),
             stoppedAt: Date(),
@@ -2155,6 +2164,7 @@ public final class ProcessNode: Identifiable {
                 id: pending.id,
                 sessionID: sessionID,
                 origin: pending.origin,
+                buffer: pending.buffer,
                 displayName: pending.displayName,
                 startedAt: pending.startedAt,
                 stoppedAt: nil,
@@ -2193,6 +2203,7 @@ public final class ProcessNode: Identifiable {
             id: pending.id,
             sessionID: sessionID,
             origin: pending.origin,
+            buffer: pending.buffer,
             displayName: pending.displayName,
             startedAt: pending.startedAt,
             stoppedAt: Date(),

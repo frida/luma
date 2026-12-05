@@ -69,8 +69,7 @@ private struct TracerSidebarHookRow: View {
 
     @State private var isShowingITraceConfig = false
     @State private var isShowingDeleteConfirm = false
-    @State private var draftMaxInvocations: Int = ITraceArming.defaultMaxInvocations
-    @State private var draftMaxBytes: Int = ITraceArming.defaultMaxBytesPerInvocation
+    @State private var itraceDraft = ITraceArming()
 
     var body: some View {
         SidebarFeatureRowLabel(
@@ -131,15 +130,9 @@ private struct TracerSidebarHookRow: View {
             ITracePopover(
                 captured: itraceCaptured,
                 isOn: hook.itraceArming != nil,
-                draftMaxInvocations: $draftMaxInvocations,
-                draftMaxBytes: $draftMaxBytes,
+                draft: $itraceDraft,
                 onEnable: {
-                    applyITraceArming(
-                        ITraceArming(
-                            maxInvocations: draftMaxInvocations,
-                            maxBytesPerInvocation: draftMaxBytes
-                        )
-                    )
+                    applyITraceArming(itraceDraft)
                     isShowingITraceConfig = false
                 },
                 onDisable: {
@@ -186,9 +179,7 @@ private struct TracerSidebarHookRow: View {
     }
 
     private func seedITraceDrafts() {
-        let seed = hook.itraceArming ?? ITraceArming()
-        draftMaxInvocations = seed.maxInvocations
-        draftMaxBytes = seed.maxBytesPerInvocation
+        itraceDraft = hook.itraceArming ?? ITraceArming()
     }
 
     private func toggleEnabled() {

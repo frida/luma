@@ -31,8 +31,7 @@ struct TracerConfigView: View {
     @State private var pendingSelectionID: UUID?
 
     @State private var isShowingITraceConfig = false
-    @State private var itraceDraftMaxInvocations: Int = ITraceArming.defaultMaxInvocations
-    @State private var itraceDraftMaxBytes: Int = ITraceArming.defaultMaxBytesPerInvocation
+    @State private var itraceDraft = ITraceArming()
 
     @State private var draftCode: String = ""
     @State private var isDirty: Bool = false
@@ -393,15 +392,9 @@ struct TracerConfigView: View {
                 ITracePopover(
                     captured: selectedHook.map { itraceCaptured(for: $0.id) } ?? 0,
                     isOn: selectedHook?.itraceArming != nil,
-                    draftMaxInvocations: $itraceDraftMaxInvocations,
-                    draftMaxBytes: $itraceDraftMaxBytes,
+                    draft: $itraceDraft,
                     onEnable: {
-                        applyITraceArming(
-                            ITraceArming(
-                                maxInvocations: itraceDraftMaxInvocations,
-                                maxBytesPerInvocation: itraceDraftMaxBytes
-                            )
-                        )
+                        applyITraceArming(itraceDraft)
                         isShowingITraceConfig = false
                     },
                     onDisable: {
@@ -419,9 +412,7 @@ struct TracerConfigView: View {
     }
 
     private func seedITraceDrafts(from hook: TracerConfig.Hook) {
-        let seed = hook.itraceArming ?? ITraceArming()
-        itraceDraftMaxInvocations = seed.maxInvocations
-        itraceDraftMaxBytes = seed.maxBytesPerInvocation
+        itraceDraft = hook.itraceArming ?? ITraceArming()
     }
 
     private func applyITraceArming(_ arming: ITraceArming?) {
@@ -905,22 +896,18 @@ private struct ITracePill: View {
     @Binding var arming: ITraceArming?
 
     @State private var isPresented = false
-    @State private var draftMaxInvocations: Int
-    @State private var draftMaxBytes: Int
+    @State private var draft: ITraceArming
 
     init(captured: Int, arming: Binding<ITraceArming?>) {
         self.captured = captured
         self._arming = arming
-        let seed = arming.wrappedValue ?? ITraceArming()
-        self._draftMaxInvocations = State(initialValue: seed.maxInvocations)
-        self._draftMaxBytes = State(initialValue: seed.maxBytesPerInvocation)
+        self._draft = State(initialValue: arming.wrappedValue ?? ITraceArming())
     }
 
     var body: some View {
         Button {
             if let arming {
-                draftMaxInvocations = arming.maxInvocations
-                draftMaxBytes = arming.maxBytesPerInvocation
+                draft = arming
             }
             isPresented = true
         } label: {
@@ -941,8 +928,7 @@ private struct ITracePill: View {
             ITracePopover(
                 captured: captured,
                 isOn: arming != nil,
-                draftMaxInvocations: $draftMaxInvocations,
-                draftMaxBytes: $draftMaxBytes,
+                draft: $draft,
                 onEnable: enableWithDrafts,
                 onDisable: disableTrace
             )
@@ -963,10 +949,7 @@ private struct ITracePill: View {
     }
 
     private func enableWithDrafts() {
-        arming = ITraceArming(
-            maxInvocations: draftMaxInvocations,
-            maxBytesPerInvocation: draftMaxBytes
-        )
+        arming = draft
         isPresented = false
     }
 
@@ -979,8 +962,7 @@ private struct ITracePill: View {
 struct ITracePopover: View {
     let captured: Int
     let isOn: Bool
-    @Binding var draftMaxInvocations: Int
-    @Binding var draftMaxBytes: Int
+    @Binding var draft: ITraceArming
     let onEnable: () -> Void
     let onDisable: () -> Void
 
@@ -992,24 +974,25 @@ struct ITracePopover: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 8) {
-                Stepper(value: $draftMaxInvocations, in: 1...100) {
+                Stepper(value: $draft.maxInvocations, in: 1...100) {
                     LabeledContent("Max calls") {
-                        Text("\(draftMaxInvocations)").monospacedDigit()
+                        Text("\(draft.maxInvocations)").monospacedDigit()
                     }
                 }
                 Stepper(
-                    value: $draftMaxBytes,
-                    in: (256 * 1024)...(64 * 1024 * 1024),
-                    step: 256 * 1024
+                    value: $draft.maxBytesPerInvocation,
+                    in: (64 * 1024)...(64 * 1024 * 1024),
+                    step: 64 * 1024
                 ) {
-                    LabeledContent("Max per call") {
-                        Text(formatBytes(draftMaxBytes)).monospacedDigit()
+                    LabeledContent(draft.overrun == .dropNewest ? "Max per call" : "Buffer per call") {
+                        Text(TraceBuffer.describe(size: draft.maxBytesPerInvocation)).monospacedDigit()
                     }
                 }
+                TraceOverrunPicker(overrun: $draft.overrun)
             }
 
             if isOn {
-                Text("\(captured) of \(draftMaxInvocations) captured")
+                Text("\(captured) of \(draft.maxInvocations) captured")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -1030,11 +1013,7 @@ struct ITracePopover: View {
             }
         }
         .padding()
-        .frame(width: 280)
-    }
-
-    private func formatBytes(_ count: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .memory)
+        .frame(width: 320)
     }
 }
 

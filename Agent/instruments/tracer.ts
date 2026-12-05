@@ -1,7 +1,8 @@
 import type _Java from "frida-java-bridge";
+import type { OverrunPolicy } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { Trace, type BufferOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
@@ -13,6 +14,7 @@ interface ThreadTraceConfig {
     id: string;
     threadId: number;
     threadName: string | null;
+    buffer: BufferOptions;
 }
 
 type HookState = "enabled" | "disabled";
@@ -29,6 +31,7 @@ interface TracerHookConfig {
 interface ITraceArming {
     maxInvocations: number;
     maxBytesPerInvocation: number;
+    overrun: OverrunPolicy;
 }
 
 type HookID = string;
@@ -275,7 +278,8 @@ class Tracer {
                             origin: { kind: "functionCall", hookId: config.id, callIndex },
                             target: { type: "thread", threadId: this.threadId },
                             post: tracer.#post,
-                            maxBytes: arming.maxBytesPerInvocation,
+                            buffer: { capacity: arming.maxBytesPerInvocation, overrun: arming.overrun },
+                            maxBytes: (arming.overrun === "drop-newest") ? arming.maxBytesPerInvocation : undefined,
                         }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
                         if (started) {
                             (this as any)._itraceSessionId = sessionId;
@@ -386,6 +390,7 @@ class Tracer {
                 origin: { kind: "thread", threadId: config.threadId, threadName: config.threadName },
                 target: { type: "thread", threadId: config.threadId },
                 post: this.#post,
+                buffer: config.buffer,
             }, {});
         }
     }
@@ -402,6 +407,7 @@ class Tracer {
             this.#post("itrace:fail", {
                 sessionId,
                 origin: options.origin,
+                buffer: options.buffer,
                 reason: (e instanceof Error) ? e.message : String(e),
             });
             return false;

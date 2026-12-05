@@ -1754,6 +1754,7 @@ public final class ProjectStore: Sendable {
                 .references("process_session", onDelete: .cascade)
                 .indexed()
             t.column("origin", .blob).notNull()
+            t.column("buffer", .blob).notNull()
             t.column("display_name", .text).notNull()
             t.column("started_at", .datetime).notNull()
             t.column("stopped_at", .datetime)

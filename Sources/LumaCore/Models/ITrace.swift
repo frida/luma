@@ -7,6 +7,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
     public var id: UUID
     public var sessionID: UUID
     public var origin: Origin
+    public var buffer: TraceBuffer
     public var displayName: String
     public var startedAt: Date
     public var stoppedAt: Date?
@@ -67,6 +68,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         case id
         case sessionID = "session_id"
         case origin
+        case buffer
         case displayName = "display_name"
         case startedAt = "started_at"
         case stoppedAt = "stopped_at"
@@ -80,6 +82,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         id: UUID = UUID(),
         sessionID: UUID,
         origin: Origin,
+        buffer: TraceBuffer,
         displayName: String,
         startedAt: Date = Date(),
         stoppedAt: Date? = nil,
@@ -91,6 +94,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         self.id = id
         self.sessionID = sessionID
         self.origin = origin
+        self.buffer = buffer
         self.displayName = displayName
         self.startedAt = startedAt
         self.stoppedAt = stoppedAt
@@ -125,7 +129,13 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
     }
 
     public var lostSummary: String {
-        lost == 1 ? "1 record lost" : "\(lost.formatted(.number.notation(.compactName))) records lost"
+        let count = lost.formatted(.number.notation(.compactName))
+        switch buffer.overrun {
+        case .dropNewest:
+            return lost == 1 ? "1 record lost" : "\(count) records lost"
+        case .keepNewest:
+            return lost == 1 ? "1 older record discarded" : "\(count) older records discarded"
+        }
     }
 
     public func duration(at now: Date) -> TimeInterval {
