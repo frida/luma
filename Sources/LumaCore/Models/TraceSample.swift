@@ -587,7 +587,7 @@ func parseTraceNumber(_ text: String) -> UInt64? {
     return text.hasPrefix("0x") ? UInt64(text.dropFirst(2), radix: 16) : UInt64(text)
 }
 
-private func parseTraceOffset(_ text: String) -> Int64? {
+func parseTraceOffset(_ text: String) -> Int64? {
     let text = text.trimmingCharacters(in: .whitespaces)
     let negative = text.hasPrefix("-")
     let magnitudeText = negative || text.hasPrefix("+") ? String(text.dropFirst()) : text

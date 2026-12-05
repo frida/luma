@@ -2,15 +2,19 @@ import Foundation
 
 public struct TracePatch: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
-    public var address: AddressAnchor
+    public var target: TracePatchTarget
     public var kind: TracePatchKind
     public var label: String?
 
-    public init(id: UUID = UUID(), address: AddressAnchor, kind: TracePatchKind, label: String? = nil) {
+    public init(id: UUID = UUID(), target: TracePatchTarget, kind: TracePatchKind, label: String? = nil) {
         self.id = id
-        self.address = address
+        self.target = target
         self.kind = kind
         self.label = label
+    }
+
+    public init(id: UUID = UUID(), address: AddressAnchor, kind: TracePatchKind, label: String? = nil) {
+        self.init(id: id, target: .at(address), kind: kind, label: label)
     }
 
     public var title: String {
@@ -18,7 +22,7 @@ public struct TracePatch: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var summary: String {
-        "\(address.displayString) \u{00B7} \(kind.effect)"
+        "\(target.displayString) \u{00B7} \(kind.effect)"
     }
 
     public static let explanation = "Changes what the instruction does each time it is about to execute in a trace, without touching the code."
@@ -36,7 +40,7 @@ public struct TracePatch: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id
-        case address
+        case target
         case kind
         case label
     }
@@ -45,7 +49,7 @@ public struct TracePatch: Codable, Equatable, Identifiable, Sendable {
         try decoder.refuseUnknownKeys(CodingKeys.self)
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
-        address = try c.decode(AddressAnchor.self, forKey: .address)
+        target = try c.decode(TracePatchTarget.self, forKey: .target)
         kind = try c.decode(TracePatchKind.self, forKey: .kind)
         label = try c.decodeIfPresent(String.self, forKey: .label)
     }
@@ -53,11 +57,86 @@ public struct TracePatch: Codable, Equatable, Identifiable, Sendable {
     var agentJSON: JSONObject {
         [
             "id": id.uuidString,
-            "address": address.toJSON(),
+            "target": target.agentJSON,
             "label": label ?? NSNull(),
             "title": title,
             "patch": kind.agentJSON,
         ]
+    }
+}
+
+public enum TracePatchTarget: Equatable, Sendable {
+    case at(AddressAnchor)
+    case regionRelative(anchor: AddressAnchor, source: TraceSampleSource, delta: Int64)
+
+    public var anchor: AddressAnchor {
+        switch self {
+        case .at(let anchor), .regionRelative(let anchor, _, _): anchor
+        }
+    }
+
+    public var isDirect: Bool {
+        if case .at = self { return true }
+        return false
+    }
+
+    public var displayString: String {
+        switch self {
+        case .at(let anchor):
+            return anchor.displayString
+        case .regionRelative(let anchor, let source, let delta):
+            let step = delta == 0 ? "" : (delta < 0 ? "-" : "+") + "0x" + String(delta.magnitude, radix: 16)
+            return "\(anchor.displayString)\u{25B8}[\(source.description)]\(step)"
+        }
+    }
+
+    var agentJSON: JSONObject {
+        switch self {
+        case .at(let anchor):
+            return ["type": "at", "anchor": anchor.toJSON()]
+        case .regionRelative(let anchor, let source, let delta):
+            return ["type": "region-relative", "anchor": anchor.toJSON(), "source": source.agentJSON, "delta": delta]
+        }
+    }
+}
+
+extension TracePatchTarget: Codable {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case at
+        case regionRelative = "region_relative"
+    }
+
+    private enum RegionKeys: String, CodingKey {
+        case anchor
+        case source
+        case delta
+    }
+
+    public init(from decoder: Decoder) throws {
+        let (c, kind) = try decoder.soleKey(CodingKeys.self, of: "a patch target")
+        switch kind {
+        case .at:
+            self = .at(try c.decode(AddressAnchor.self, forKey: .at))
+        case .regionRelative:
+            let region = try c.strictlyNested(RegionKeys.self, forKey: .regionRelative)
+            self = .regionRelative(
+                anchor: try region.decode(AddressAnchor.self, forKey: .anchor),
+                source: try region.decode(TraceSampleSource.self, forKey: .source),
+                delta: try region.decode(Int64.self, forKey: .delta))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .at(let anchor):
+            try c.encode(anchor, forKey: .at)
+        case .regionRelative(let anchor, let source, let delta):
+            var region = c.nestedContainer(keyedBy: RegionKeys.self, forKey: .regionRelative)
+            try region.encode(anchor, forKey: .anchor)
+            try region.encode(source, forKey: .source)
+            try region.encode(delta, forKey: .delta)
+        }
     }
 }
 

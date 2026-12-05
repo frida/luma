@@ -2904,15 +2904,15 @@ public enum MissionTools {
     }
 
     private static let patchFieldsSchemaJSON = """
-        "address":{"type":"string","description":"The instruction to patch: a hex address (0x...), anchored to the module it falls in, or module+0xoffset"},"type":{"type":"string","enum":["set_register","skip","branch"]},"register":{"type":"string","description":"For set_register: the register to set, not PC or SP"},"value":{"type":"string","description":"For set_register: the value, hex (0x...) or decimal"},"outcome":{"type":"string","enum":["taken","not_taken"],"description":"For branch: which way the conditional branch goes"},"label":{"type":"string"}
+        "address":{"type":"string","description":"A direct target: the instruction to patch, a hex address (0x...) anchored to the module it falls in, or module+0xoffset"},"anchor":{"type":"string","description":"A region-relative target, for code in an unbacked region (JIT, unpacked, obfuscator VM) whose base moves each run. A stable landmark reached before the target: a hex address or module+0xoffset. Needs 'source' and 'delta'."},"source":{"type":"string","description":"For a region-relative target: where the region pointer is read when the anchor executes, a register or a pointer read from there, e.g. x8, x8+0x10, [x8]"},"delta":{"type":"string","description":"For a region-relative target: a signed offset (hex 0x... or decimal) added to the pointer read at the anchor to reach the instruction to patch"},"type":{"type":"string","enum":["set_register","skip","branch"]},"register":{"type":"string","description":"For set_register: the register to set, not PC or SP"},"value":{"type":"string","description":"For set_register: the value, hex (0x...) or decimal"},"outcome":{"type":"string","enum":["taken","not_taken"],"description":"For branch: which way the conditional branch goes"},"label":{"type":"string"}
         """
 
     private static func registerAddTracePatch(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "add_trace_patch",
-            description: "Add an instruction patch to the tracer's trace setup: each time the instruction at 'address' is about to execute in a trace, it is changed without touching the code. 'type' set_register sets 'register' to 'value' first (not PC or SP); skip leaves the instruction out (not an unconditional branch or a return, which have nowhere to go on to, nor an arm64 BL or BLR); branch forces a conditional branch's 'outcome', taken or not_taken, and the branch itself does not execute. Patches apply before samples at the same instruction, in the order they were added. Running traces apply the patch at once; traces started later include it too. A patch whose module is not loaded when a trace starts, or when it is added, is left out of that trace, and the event log says so. The trace records each time a patch applied, and a set_register patch's register as written before the instruction. Returns the patch with its patch_id. Read where it applied with list_trace_patch_hits or read_trace_function_call.",
+            description: "Add an instruction patch to the tracer's trace setup: each time the target instruction is about to execute in a trace, it is changed without touching the code. The target is either direct ('address', the common case) or region-relative ('anchor' + 'source' + 'delta', for code in an unbacked region whose base moves each run, such as an obfuscator VM): the patch arms itself when the anchor executes, reading 'source' there and adding 'delta' to reach the instruction. 'type' set_register sets 'register' to 'value' first (not PC or SP); skip leaves the instruction out (not an unconditional branch or a return, which have nowhere to go on to, nor an arm64 BL or BLR); branch forces a conditional branch's 'outcome', taken or not_taken, and the branch itself does not execute. Patches apply before samples at the same instruction, in the order they were added. Running traces apply the patch at once; traces started later include it too. A patch whose module is not loaded when a trace starts, or when it is added, is left out of that trace, and the event log says so. The trace records each time a patch applied, and a set_register patch's register as written before the instruction. Returns the patch with its patch_id. Read where it applied with list_trace_patch_hits or read_trace_function_call.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},\(patchFieldsSchemaJSON)},"required":["session_id","address","type"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},\(patchFieldsSchemaJSON)},"required":["session_id","type"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true
@@ -2923,6 +2923,9 @@ public enum MissionTools {
             }
             guard engine.session(id: sessionID)?.processInfo.map({ !TracePatch.registers(forArchitecture: $0.arch).isEmpty }) == true else {
                 return errorResult("patches need an arm64 or x86_64 process", code: .invalidInput)
+            }
+            guard invocation.args["address"] is String || invocation.args["anchor"] is String else {
+                return errorResult("a patch needs a target: 'address' for a direct one, or 'anchor' with 'source' and 'delta' for a region-relative one", code: .invalidInput)
             }
             var patch = TracePatch(address: .absolute(0), kind: .skip)
             if let problem = await applyPatchFields(invocation.args, to: &patch, sessionID: sessionID, engine: engine) {
@@ -2991,11 +2994,23 @@ public enum MissionTools {
     }
 
     private static func applyPatchFields(_ args: JSONObject, to patch: inout TracePatch, sessionID: UUID, engine: Engine) async -> String? {
-        if let text = args["address"] as? String {
-            guard let address = AddressAnchor(parsing: text, modules: engine.modulesSnapshot(forSessionID: sessionID)) else {
+        let modules = engine.modulesSnapshot(forSessionID: sessionID)
+        if let text = args["anchor"] as? String {
+            guard let anchor = AddressAnchor(parsing: text, modules: modules) else {
+                return "anchor is a hex address (0x...) or module+0xoffset"
+            }
+            guard let sourceText = args["source"] as? String, let source = TraceSampleSource(parsing: sourceText) else {
+                return "source is a register, an offset from one, or a pointer read from there, e.g. x8, x8+0x10, [x8]"
+            }
+            guard let deltaText = args["delta"] as? String, let delta = parseTraceOffset(deltaText) else {
+                return "delta is a signed hex (0x...) or decimal offset"
+            }
+            patch.target = .regionRelative(anchor: anchor, source: source, delta: delta)
+        } else if let text = args["address"] as? String {
+            guard let address = AddressAnchor(parsing: text, modules: modules) else {
                 return "address is a hex address (0x...) or module+0xoffset"
             }
-            patch.address = address
+            patch.target = .at(address)
         }
         let choice: TracePatchKind.Choice
         if let text = args["type"] as? String {
@@ -3036,13 +3051,21 @@ public enum MissionTools {
         if let label = args["label"] as? String {
             patch.label = label.isEmpty ? nil : label
         }
-        return await engine.tracePatchSite(sessionID: sessionID, anchor: patch.address).refusal(of: patch.kind)
+        guard case .at(let anchor) = patch.target else { return nil }
+        return await engine.tracePatchSite(sessionID: sessionID, anchor: anchor).refusal(of: patch.kind)
     }
 
     private static func patchToolJSON(_ patch: TracePatch) -> JSONObject {
         var object = patchKindToolJSON(patch.kind)
         object["patch_id"] = patch.id.uuidString
-        object["address"] = patch.address.displayString
+        switch patch.target {
+        case .at(let anchor):
+            object["address"] = anchor.displayString
+        case .regionRelative(let anchor, let source, let delta):
+            object["anchor"] = anchor.displayString
+            object["source"] = source.description
+            object["delta"] = delta
+        }
         if let label = patch.label {
             object["label"] = label
         }

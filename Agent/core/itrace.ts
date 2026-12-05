@@ -75,11 +75,15 @@ export type SampleOrigin =
 
 export interface PatchOptions {
     id: string;
-    address: AnchorJSON;
+    target: PatchTargetOptions;
     label: string | null;
     title: string;
     patch: PatchKindOptions;
 }
+
+export type PatchTargetOptions =
+    | { type: "at"; anchor: AnchorJSON }
+    | { type: "region-relative"; anchor: AnchorJSON; source: SampleSource; delta: number };
 
 export type PatchKindOptions =
     | { type: "set-register"; register: string; value: string }
@@ -110,6 +114,7 @@ export class Trace {
     #session: TraceSession;
     #samples: AppliedProbes<SampleOptions>;
     #patches: AppliedProbes<PatchOptions>;
+    #regionArmings = new Map<number, RegionArming>();
     #initialProbes: ProbeChanges;
     #post: PostMessage;
     #maxBytes: number;
@@ -131,7 +136,7 @@ export class Trace {
             (this.#scope !== null) ? { scope: this.#scope.session } : {});
         const session = this.#session;
         this.#samples = new AppliedProbes(options => session.addSample(resolveSample(options)), id => session.removeSample(id));
-        this.#patches = new AppliedProbes(options => session.addPatch(resolvePatch(options)), id => session.removePatch(id));
+        this.#patches = new AppliedProbes(options => this.#addPatch(options), id => this.#removePatch(id));
         this.#initialProbes = this.#changeProbes(opts.probes);
     }
 
@@ -216,6 +221,52 @@ export class Trace {
             }
         }, DRAIN_INTERVAL_MS);
     }
+
+    #addPatch(options: PatchOptions): number {
+        const { target } = options;
+        const anchor = resolveAnchor(target.anchor);
+        if (anchor === null) {
+            throw new Error(whyUnresolved(target.anchor));
+        }
+        if (target.type === "at") {
+            return this.#session.addPatch(patchSpec(anchor, options.patch));
+        }
+
+        const { source, delta } = target;
+        const { patch } = options;
+        const patchId = options.id;
+        const session = this.#session;
+        const post = this.#post;
+        const sessionId = this.sessionId;
+        const arming: RegionArming = { armedId: null, callout: null };
+        arming.callout = new NativeCallback(context => {
+            if (arming.armedId !== null) {
+                return;
+            }
+            const address = readSourcePointer(context, source).add(delta);
+            arming.armedId = session.addPatch(patchSpec(address, patch));
+            post("itrace:armed", { sessionId, id: arming.armedId, patch: patchId, address: address.toString() });
+        }, "void", ["pointer", "pointer"]);
+        const calloutId = session.addPatch({ type: "callout", address: anchor, callout: arming.callout });
+        this.#regionArmings.set(calloutId, arming);
+        return calloutId;
+    }
+
+    #removePatch(id: number): void {
+        const arming = this.#regionArmings.get(id);
+        if (arming !== undefined) {
+            this.#regionArmings.delete(id);
+            if (arming.armedId !== null) {
+                this.#session.removePatch(arming.armedId);
+            }
+        }
+        this.#session.removePatch(id);
+    }
+}
+
+interface RegionArming {
+    armedId: number | null;
+    callout: NativeCallback<"void", ["pointer", "pointer"]> | null;
 }
 
 class AppliedProbes<T extends { id: string; title: string }> {
@@ -295,12 +346,7 @@ function resolveSample(options: SampleOptions): SampleSpec {
     return { address, ...details };
 }
 
-function resolvePatch(options: PatchOptions): PatchSpec {
-    const address = resolveAnchor(options.address);
-    if (address === null) {
-        throw new Error(whyUnresolved(options.address));
-    }
-    const { patch } = options;
+function patchSpec(address: NativePointer, patch: PatchKindOptions): PatchSpec {
     switch (patch.type) {
         case "set-register":
             return { type: patch.type, address, register: patch.register, value: uint64(patch.value) };
@@ -310,6 +356,40 @@ function resolvePatch(options: PatchOptions): PatchSpec {
             return { type: patch.type, address, outcome: patch.outcome };
     }
 }
+
+function readSourcePointer(context: NativePointer, source: SampleSource): NativePointer {
+    const pointer = context.add(cpuContextRegisterOffset(source.register)).readPointer().add(source.offset ?? 0);
+    return source.indirect ? pointer.readPointer() : pointer;
+}
+
+function cpuContextRegisterOffset(register: string): number {
+    const name = register.toLowerCase();
+    switch (Process.arch) {
+        case "arm64":
+            if (name === "pc") return 0;
+            if (name === "sp") return 8;
+            if (name === "nzcv") return 16;
+            if (name === "fp" || name === "x29") return 256;
+            if (name === "lr" || name === "x30") return 264;
+            if (name.startsWith("x")) {
+                const index = parseInt(name.slice(1), 10);
+                if (index >= 0 && index <= 28) return 24 + 8 * index;
+            }
+            throw new Error(`unknown arm64 register '${register}'`);
+        case "x64": {
+            const index = X64_CONTEXT_ORDER.indexOf(name);
+            if (index !== -1) return 8 * index;
+            throw new Error(`unknown x64 register '${register}'`);
+        }
+        default:
+            throw new Error(`region-relative patches need arm64 or x64, not ${Process.arch}`);
+    }
+}
+
+const X64_CONTEXT_ORDER = [
+    "rip", "r15", "r14", "r13", "r12", "r11", "r10", "r9", "r8",
+    "rdi", "rsi", "rbp", "rsp", "rbx", "rdx", "rcx", "rax",
+];
 
 function whyUnresolved(anchor: AnchorJSON): string {
     const module = anchorModuleName(anchor);

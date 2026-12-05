@@ -173,7 +173,7 @@ private struct TracePatchList: View {
             }
             Spacer()
             Button {
-                Task { editing = TracePatchProposal(patch: patch, site: await site(patch.address)) }
+                Task { editing = TracePatchProposal(patch: patch, site: await site(patch.target.anchor)) }
             } label: {
                 Image(systemName: "pencil")
             }

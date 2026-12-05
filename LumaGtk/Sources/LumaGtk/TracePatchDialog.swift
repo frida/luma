@@ -28,7 +28,7 @@ final class TracePatchDialog {
         self.answer = answer
         form = TracePatchForm(patch, site: site)
 
-        dialog = Adw.AlertDialog(heading: "Patch Instruction at \(patch.address.displayString)", body: TracePatch.explanation)
+        dialog = Adw.AlertDialog(heading: "Patch Instruction at \(patch.target.displayString)", body: TracePatch.explanation)
         dialog.addResponse(id: "cancel", label: "_Cancel")
         dialog.addResponse(id: "save", label: confirmation)
         dialog.setResponseAppearance(response: "save", appearance: .suggested)

@@ -40,7 +40,7 @@ struct TracePatchEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Patch Instruction at \(patch.address.displayString)")
+            Text("Patch Instruction at \(patch.target.displayString)")
                 .font(.headline)
             if let instruction = site.instruction {
                 Text(instruction.text)

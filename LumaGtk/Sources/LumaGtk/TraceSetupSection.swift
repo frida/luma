@@ -346,7 +346,7 @@ private final class TracePatchList {
         guard let patch = patches.first(where: { $0.id == id }) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let site = await self.site(patch.address)
+            let site = await self.site(patch.target.anchor)
             TracePatchDialog.present(patch, at: site, confirmation: "_Save", over: self.widget) { [weak self] edited in
                 guard let self, let edited, let position = self.patches.firstIndex(where: { $0.id == edited.id }) else { return }
                 self.patches[position] = edited
