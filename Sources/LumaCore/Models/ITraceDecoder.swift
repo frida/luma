@@ -66,6 +66,7 @@ public struct ITraceMetadata: Codable, Sendable {
     public let prologueBytes: String?
     public let scope: Scope?
     public let samples: [TraceSampleDefinition]?
+    public let syscallTable: SyscallTable?
     public let regSpecs: [RegisterSpec]
     public let startContext: String?
     public var blocks: [BlockSpec]
@@ -116,7 +117,7 @@ public struct ITraceMetadata: Codable, Sendable {
 }
 
 struct TraceSampleIdentity: Sendable {
-    let sample: UUID
+    let origin: TraceSampleOrigin
     let label: String?
 }
 
@@ -157,7 +158,7 @@ public enum ITraceDecoder {
             sampleIdentities.merge(identities) { _, latest in latest }
         }
 
-        func metadataJSON(hookTarget: String?, prologueBytes: String?) -> Data {
+        func metadataJSON(hookTarget: String?, prologueBytes: String?, syscallTable: SyscallTable?) -> Data {
             var metadata: [String: Any] = [
                 "hookId": "",
                 "callIndex": 0,
@@ -166,6 +167,7 @@ public enum ITraceDecoder {
             if let hookTarget { metadata["hookTarget"] = hookTarget }
             if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
             if let scope { metadata["scope"] = scope }
+            if let syscallTable { metadata["syscallTable"] = syscallTable.rawValue }
             if let startContext { metadata["startContext"] = startContext }
             if !sampleEvents.isEmpty, !regSpecs.isEmpty {
                 metadata["samples"] = sampleDefinitionsJSON()
@@ -302,7 +304,7 @@ public enum ITraceDecoder {
         func definition(identity: TraceSampleIdentity?, registerNames: [String]) -> TraceSampleDefinition {
             TraceSampleDefinition(
                 id: id,
-                sample: identity?.sample,
+                origin: identity?.origin,
                 label: identity?.label,
                 site: site == 0 ? .instruction(address) : .syscalls,
                 source: TraceSampleSource(register: registerNames[register], offset: offset, indirection: indirection),

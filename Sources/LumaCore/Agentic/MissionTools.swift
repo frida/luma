@@ -74,6 +74,7 @@ public enum MissionTools {
         registerRemovePackage(in: catalog, engine: engine)
         registerReadTraceSetup(in: catalog, engine: engine)
         registerSetTraceScope(in: catalog, engine: engine)
+        registerSetTraceSyscallArguments(in: catalog, engine: engine)
         registerAddTraceSample(in: catalog, engine: engine)
         registerUpdateTraceSample(in: catalog, engine: engine)
         registerRemoveTraceSample(in: catalog, engine: engine)
@@ -84,6 +85,7 @@ public enum MissionTools {
         registerListTraceFunctionCalls(in: catalog, engine: engine)
         registerReadTraceFunctionCall(in: catalog, engine: engine)
         registerListTraceSampleHits(in: catalog, engine: engine)
+        registerListTraceSyscalls(in: catalog, engine: engine)
         registerReadTraceRegisterState(in: catalog, engine: engine)
         registerPinAsInsight(in: catalog, engine: engine)
         registerListAddressInsights(in: catalog, engine: engine)
@@ -2610,7 +2612,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2623,8 +2625,14 @@ public enum MissionTools {
             }
             let setup = engine.traceSetup(sessionID: sessionID)
             return makeResult(
-                jsonObject: ["scope": scopeToolJSON(setup.scope), "samples": setup.samples.map(sampleToolJSON)],
-                summary: "Scope: \(setup.scope.summary ?? "everything"), \(setup.samples.count) samples")
+                jsonObject: [
+                    "scope": scopeToolJSON(setup.scope),
+                    "syscall_arguments": setup.syscallArguments.rawValue,
+                    "samples": setup.samples.map(sampleToolJSON),
+                ],
+                summary:
+                    "Scope: \(setup.scope.summary ?? "everything"), syscall arguments \(setup.syscallArguments.rawValue), "
+                    + "\(setup.samples.count) samples")
         }
     }
 
@@ -2663,6 +2671,35 @@ public enum MissionTools {
             }
             await engine.setTraceSetup(setup, sessionID: sessionID)
             return makeResult(jsonObject: ["scope": scopeToolJSON(setup.scope)], summary: "Scope: \(setup.scope.summary ?? "everything")")
+        }
+    }
+
+    private static func registerSetTraceSyscallArguments(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "set_trace_syscall_arguments",
+            description: "Choose whether the tracer's traces read the arguments syscalls are given, thread traces and hooks' per-call traces alike: sampled reads the paths, sysctl MIBs and sysctl names as traced code makes the syscalls, off reads nothing. Syscalls are named, with their return values, either way. Running traces take the change at once. Only for processes on Darwin or Linux, arm64 or x86_64.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"syscall_arguments":{"type":"string","enum":["off","sampled"]}},"required":["session_id","syscall_arguments"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let syscallArguments = (invocation.args["syscall_arguments"] as? String).flatMap(TraceSyscallArguments.init(rawValue:))
+            else {
+                return errorResult("syscall_arguments is off or sampled", code: .invalidInput)
+            }
+            if syscallArguments == .sampled, engine.syscallTable(sessionID: sessionID) == nil {
+                return errorResult(TraceSyscallArguments.unavailable, code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.syscallArguments = syscallArguments
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(
+                jsonObject: ["syscall_arguments": syscallArguments.rawValue], summary: "Syscall arguments \(syscallArguments.rawValue)")
         }
     }
 
@@ -2944,7 +2981,7 @@ public enum MissionTools {
     private static func registerSummarizeTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "summarize_trace",
-            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls. A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call), and the scope the trace was recorded under, with the address ranges it covered (scoped_ranges). Under a scope with followed execution, each callback that code out of scope makes into code in scope is a call of its own, nested under the call that went out of scope. Cheap; doesn't return raw entries.",
+            description: "Summarize a trace: total entries, function-call count, deepest nesting, the top-N functions by entries of their own (excluding callees), and the top-N longest calls, and how many syscalls it made (list_trace_syscalls). A call is one invocation, with its callees nested inside it, including a function it jumps to the start of (a tail call), and the scope the trace was recorded under, with the address ranges it covered (scoped_ranges). Under a scope with followed execution, each callback that code out of scope makes into code in scope is a call of its own, nested under the call that went out of scope. Cheap; doesn't return raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"top_n":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -2985,6 +3022,7 @@ public enum MissionTools {
                 "function_call_count": calls.count,
                 "max_depth": calls.maximumDepth,
                 "register_count": reader.registerNames.count,
+                "syscall_count": reader.syscallCount,
                 "top_functions": Array(topFunctions),
                 "longest_function_calls": longest,
                 "scope": scopeToolJSON(trace.scope),
@@ -3056,7 +3094,7 @@ public enum MissionTools {
     private static func registerReadTraceFunctionCall(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_function_call",
-            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. A block where memory samples were taken lists them under 'samples', as list_trace_sample_hits returns them. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
+            description: "Read what one function call (resolved by index from list_trace_function_calls) executed, in order: its own basic blocks, each with address and size, and a single item for each call it made, with that call's index and entry count rather than its blocks. A block where memory samples were taken lists them under 'samples', as list_trace_sample_hits returns them, and one that made syscalls lists them under 'syscalls', as list_trace_syscalls returns them. Capped to max_blocks items. Pair with the disassemble tool for instruction text.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"call_index":{"type":"integer","minimum":0},"max_blocks":{"type":"integer","minimum":1,"maximum":1000,"default":200}},"required":["session_id","trace_id","call_index"],"additionalProperties":false}
                 """,
@@ -3094,9 +3132,14 @@ public enum MissionTools {
                         "size": entry.blockSize,
                         "name": entry.blockName,
                     ]
-                    let hits = reader.sampleHits(in: entryIndex..<(entryIndex + 1))
+                    let entries = entryIndex..<(entryIndex + 1)
+                    let hits = reader.sampleHits(in: entries).filter { $0.definition.instructionAddress != nil }
                     if !hits.isEmpty {
-                        block["samples"] = hits.map { sampleHitToolJSON($0, block: entry.blockAddress) }
+                        block["samples"] = hits.map { sampleHitToolJSON($0, block: entry.blockAddress, syscalls: []) }
+                    }
+                    let syscalls = reader.syscalls(in: entries)
+                    if !syscalls.isEmpty {
+                        block["syscalls"] = syscalls.map(syscallToolJSON)
                     }
                     return block
                 case .call(let position):
@@ -3128,7 +3171,7 @@ public enum MissionTools {
     private static func registerListTraceSampleHits(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_trace_sample_hits",
-            description: "Page through the memory samples a trace recorded, in the order they were taken, optionally only those of one sample_id (from read_trace_setup). Each hit has the entry_index of the block it was taken in, that block's address, the instruction it was taken before, the sample_id and label, the address read, the status (complete; truncated, when the read ran into memory that is not there or a C string did not end in time; fault, when nothing could be read at address; pointer_fault, when the pointer to read from could not be), the length read, the data as hex, and as text for a C string. 'samples' lists how the trace took each sample.",
+            description: "Page through the memory samples a trace recorded, in the order they were taken, optionally only those of one sample_id (from read_trace_setup). Each hit has the entry_index of the block it was taken in, that block's address, the instruction it was taken before, the sample_id and label, the address read, the status (complete; truncated, when the read ran into memory that is not there or a C string did not end in time; fault, when nothing could be read at address; pointer_fault, when the pointer to read from could not be), the length read, the data as hex, and as text for a C string. A hit taken at a syscall, of an argument the trace setup's syscall_arguments sampled, has no sample_id but the syscall's name and the argument's index and decoded text. 'samples' lists how the trace took each sample.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"sample_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
                 """,
@@ -3156,7 +3199,8 @@ public enum MissionTools {
             let limit = (invocation.args["limit"] as? Int) ?? 50
             let page = reader.sampleHits(of: sampleID, offset: offset, limit: limit)
             let hits = page.hits.map { hit in
-                sampleHitToolJSON(hit, block: reader.entry(at: hit.entryIndex).blockAddress)
+                let syscalls = hit.definition.instructionAddress == nil ? reader.syscalls(in: hit.entryIndex..<(hit.entryIndex + 1)) : []
+                return sampleHitToolJSON(hit, block: reader.entry(at: hit.entryIndex).blockAddress, syscalls: syscalls)
             }
             let payload: [String: Any] = [
                 "trace_id": traceID.uuidString,
@@ -3169,7 +3213,64 @@ public enum MissionTools {
         }
     }
 
-    private static func sampleHitToolJSON(_ hit: TraceSampleHit, block: UInt64) -> JSONObject {
+    private static func registerListTraceSyscalls(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "list_trace_syscalls",
+            description: "Page through the syscalls a trace made, in the order they were made. Each has the entry_index of the block it was made in, the SVC or SYSCALL instruction, the syscall's name (or syscall 0x… when the number is not known), its form (direct, or indirect through syscall(2)), the arguments the trace setup's syscall_arguments sampled, each with its index, status and decoded text, 'call' showing it as a call, and its result: the value returned, or the errno and its name when it failed. A syscall with no result did not return within the trace.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":200,"default":50}},"required":["session_id","trace_id"],"additionalProperties":false}
+                """,
+            isObserve: true,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let traceID = (invocation.args["trace_id"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return errorResult("missing or invalid trace_id", code: .invalidInput)
+            }
+            guard let reader = await openTrace(traceID, sessionID: sessionID, in: engine) else {
+                return errorResult("could not decode trace \(traceID)")
+            }
+            let offset = (invocation.args["offset"] as? Int) ?? 0
+            let limit = (invocation.args["limit"] as? Int) ?? 50
+            let syscalls = reader.syscalls(offset: offset, limit: limit)
+            let payload: [String: Any] = [
+                "trace_id": traceID.uuidString,
+                "total": reader.syscallCount,
+                "offset": offset,
+                "syscalls": syscalls.map(syscallToolJSON),
+            ]
+            return makeResult(jsonObject: payload, summary: "\(syscalls.count) of \(reader.syscallCount) syscalls")
+        }
+    }
+
+    private static func syscallToolJSON(_ syscall: TraceSyscall) -> JSONObject {
+        var object: JSONObject = [
+            "entry_index": syscall.entryIndex,
+            "instruction": HexAddress.string(syscall.instruction),
+            "name": syscall.name,
+            "form": syscall.form.rawValue,
+            "call": syscall.call,
+            "arguments": syscall.arguments.map { argument -> JSONObject in
+                ["index": argument.index, "status": argument.hit.status.toolName, "text": argument.text]
+            },
+        ]
+        switch syscall.result {
+        case .returned(let value):
+            object["result"] = ["value": HexAddress.string(value)] as JSONObject
+        case .failed(let errno, let name):
+            var failure: JSONObject = ["errno": errno]
+            failure["errno_name"] = name
+            object["result"] = failure
+        case nil:
+            break
+        }
+        return object
+    }
+
+    private static func sampleHitToolJSON(_ hit: TraceSampleHit, block: UInt64, syscalls: [TraceSyscall]) -> JSONObject {
         var object: JSONObject = [
             "entry_index": hit.entryIndex,
             "block": HexAddress.string(block),
@@ -3190,7 +3291,23 @@ public enum MissionTools {
         if let text = hit.text {
             object["text"] = text
         }
+        if case .syscallArgument(let index) = hit.definition.origin {
+            object["syscall_argument"] = index
+            if let (syscall, argument) = syscallArgument(hit, among: syscalls) {
+                object["syscall"] = syscall.name
+                object["decoded"] = argument.text
+            }
+        }
         return object
+    }
+
+    private static func syscallArgument(_ hit: TraceSampleHit, among syscalls: [TraceSyscall]) -> (TraceSyscall, TraceSyscallArgument)? {
+        for syscall in syscalls {
+            if let argument = syscall.arguments.first(where: { $0.hit.definition.id == hit.definition.id }) {
+                return (syscall, argument)
+            }
+        }
+        return nil
     }
 
     private static func sampleDefinitionToolJSON(_ definition: TraceSampleDefinition) -> JSONObject {
@@ -3202,6 +3319,9 @@ public enum MissionTools {
         }
         if let sample = definition.sample {
             object["sample_id"] = sample.uuidString
+        }
+        if case .syscallArgument(let index) = definition.origin {
+            object["syscall_argument"] = index
         }
         if let label = definition.label {
             object["label"] = label

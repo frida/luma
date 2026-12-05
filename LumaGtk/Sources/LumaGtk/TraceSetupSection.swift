@@ -9,15 +9,17 @@ final class TraceSetupSection {
     private var setup: TraceSetup
     private let onChange: (TraceSetup) -> Void
     private let scopeEditor: TraceScopeEditor
+    private let syscallArgumentsToggle: TraceSyscallArgumentsToggle
     private let sampleList: TraceSampleList
 
     init(
         setup: TraceSetup, modules: @escaping () -> [ProcessModule], registers: @escaping () -> [String],
-        onChange: @escaping (TraceSetup) -> Void
+        syscallTable: SyscallTable?, onChange: @escaping (TraceSetup) -> Void
     ) {
         self.setup = setup
         self.onChange = onChange
         scopeEditor = TraceScopeEditor(scope: setup.scope, modules: modules)
+        syscallArgumentsToggle = TraceSyscallArgumentsToggle(syscallArguments: setup.syscallArguments, isAvailable: syscallTable != nil)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
 
         widget = Box(orientation: .vertical, spacing: 8)
@@ -45,6 +47,13 @@ final class TraceSetupSection {
             self.onChange(self.setup)
         }
 
+        widget.append(child: syscallArgumentsToggle.widget)
+        syscallArgumentsToggle.onChange = { [weak self] syscallArguments in
+            guard let self else { return }
+            self.setup.syscallArguments = syscallArguments
+            self.onChange(self.setup)
+        }
+
         widget.append(child: sampleList.widget)
         sampleList.onChange = { [weak self] samples in
             guard let self else { return }
@@ -56,7 +65,46 @@ final class TraceSetupSection {
     func update(setup newSetup: TraceSetup) {
         setup = newSetup
         scopeEditor.update(scope: newSetup.scope)
+        syscallArgumentsToggle.update(syscallArguments: newSetup.syscallArguments)
         sampleList.update(samples: newSetup.samples)
+    }
+}
+
+@MainActor
+private final class TraceSyscallArgumentsToggle {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (TraceSyscallArguments) -> Void = { _ in }
+
+    private let toggle = Switch()
+
+    init(syscallArguments: TraceSyscallArguments, isAvailable: Bool) {
+        widget.marginTop = 8
+        toggle.active = syscallArguments == .sampled
+        toggle.valign = .center
+        toggle.sensitive = isAvailable
+        toggle.onStateSet { [weak self] _, state in
+            MainActor.assumeIsolated {
+                self?.onChange(state ? .sampled : .off)
+                return false
+            }
+        }
+        widget.append(child: makeTraceSettingRow("Sample syscall arguments", toggle))
+
+        let note = Label(str: isAvailable ? TraceSyscallArguments.explanation : TraceSyscallArguments.unavailable)
+        note.halign = .start
+        note.xalign = 0
+        note.wrap = true
+        note.add(cssClass: "dim-label")
+        note.add(cssClass: "caption")
+        widget.append(child: note)
+    }
+
+    func update(syscallArguments: TraceSyscallArguments) {
+        let isSampled = syscallArguments == .sampled
+        if toggle.active != isSampled {
+            toggle.active = isSampled
+        }
     }
 }
 

@@ -286,7 +286,7 @@ enum StyleSheet {
         min-height: 0;
     }
     .luma-cfg-reg-changed { color: var(--accent-color); font-weight: bold; }
-    .luma-cfg-sample {
+    .luma-cfg-mark {
         font-family: monospace;
         font-size: 8pt;
         color: var(--warning-color);

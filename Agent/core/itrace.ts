@@ -48,15 +48,23 @@ export type ScopeTargetOptions =
     | { type: "module"; name: string }
     | { type: "range"; start: AnchorJSON; size: number };
 
-export interface SampleOptions {
+export type SampleOptions = SampleSiteOptions & {
     id: string;
-    address: AnchorJSON;
+    origin: SampleOrigin;
     label: string | null;
     title: string;
     source: SampleSource;
     read: SampleRead;
     when: { register: string; equals: string }[];
-}
+};
+
+export type SampleSiteOptions =
+    | { address: AnchorJSON }
+    | { site: "syscalls" };
+
+export type SampleOrigin =
+    | { setup: string }
+    | { syscallArgument: number };
 
 export interface StartDetails {
     hookTarget?: string | null;
@@ -180,7 +188,7 @@ export class Trace {
             try {
                 const sessionId = this.#session.addSample(resolveSample(options));
                 this.#samples.set(id, { key, sessionId });
-                changes.samples.push({ id: sessionId, sample: id, label: options.label });
+                changes.samples.push({ id: sessionId, origin: options.origin, label: options.label });
             } catch (e) {
                 this.#samples.set(id, { key, sessionId: null });
                 changes.skippedSamples.push({ title: options.title, reason: (e instanceof Error) ? e.message : String(e) });
@@ -209,21 +217,24 @@ interface AppliedSample {
 }
 
 interface SampleChanges {
-    samples: { id: number; sample: string; label: string | null }[];
+    samples: { id: number; origin: SampleOrigin; label: string | null }[];
     skippedSamples: { title: string; reason: string }[];
 }
 
 function resolveSample(options: SampleOptions): SampleSpec {
-    const address = resolveAnchor(options.address);
-    if (address === null) {
-        throw new Error(whyUnresolved(options.address));
-    }
-    return {
-        address,
+    const details = {
         source: options.source,
         read: options.read,
         when: options.when.map(({ register, equals }) => ({ register, equals: uint64(equals) })),
     };
+    if ("site" in options) {
+        return { site: options.site, ...details };
+    }
+    const address = resolveAnchor(options.address);
+    if (address === null) {
+        throw new Error(whyUnresolved(options.address));
+    }
+    return { address, ...details };
 }
 
 function whyUnresolved(anchor: AnchorJSON): string {

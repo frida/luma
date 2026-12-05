@@ -16,7 +16,7 @@ final class ITraceEntryList {
     private var reader: ITraceReader
     private var selectedIndex: Int?
     private var followedCall: Swift.Range<Int> = 0..<0
-    private var page = EntryPage(range: 0..<0, entries: [], sampleHits: [:])
+    private var page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], syscalls: [:])
     private let canvas = ScrollableCanvas(accessibleRole: .list)
     private let font: UnsafeMutablePointer<PangoFontDescription>
     private let layout: UnsafeMutablePointer<PangoLayout>
@@ -68,7 +68,7 @@ final class ITraceEntryList {
     func update(reader: ITraceReader, followedCall: Swift.Range<Int>) {
         self.reader = reader
         self.followedCall = followedCall
-        page = EntryPage(range: 0..<0, entries: [], sampleHits: [:])
+        page = EntryPage(range: 0..<0, entries: [], sampleHits: [:], syscalls: [:])
         sizeToEntries()
         canvas.queueDraw()
     }
@@ -150,7 +150,8 @@ final class ITraceEntryList {
             let fetched = max(0, range.lowerBound - margin)..<min(reader.entryCount, range.upperBound + margin)
             page = EntryPage(
                 range: fetched, entries: reader.entries(in: fetched),
-                sampleHits: Dictionary(grouping: reader.sampleHits(in: fetched), by: \.entryIndex))
+                sampleHits: Dictionary(grouping: reader.sampleHits(in: fetched), by: \.entryIndex),
+                syscalls: Dictionary(grouping: reader.syscalls(in: fetched), by: \.entryIndex))
         }
         let start = range.lowerBound - page.range.lowerBound
         return page.entries[start..<(start + range.count)]
@@ -191,12 +192,12 @@ final class ITraceEntryList {
             entry.blockName.compactSymbolName,
             entry.registerWrites.count
         )
-        let marks = sampleMarks(at: index)
+        let marks = entryMarks(at: index)
         return ([text] + marks.instructions.compactMap(marks.marker(at:))).joined(separator: "  ")
     }
 
-    private func sampleMarks(at index: Int) -> TraceSampleMarks {
-        TraceSampleMarks(hits: page.sampleHits[index] ?? [], scope: .block)
+    private func entryMarks(at index: Int) -> TraceMarks {
+        TraceMarks(hits: page.sampleHits[index] ?? [], syscalls: page.syscalls[index] ?? [], scope: .block)
     }
 
     private func installPointerSelection() {
@@ -234,7 +235,7 @@ final class ITraceEntryList {
                 let index = Int((self.canvas.viewport.y + Double(y)) / self.rowHeight)
                 guard index < self.reader.entryCount else { return false }
                 let name = self.entries(in: index..<(index + 1)).first!.blockName
-                let marks = self.sampleMarks(at: index)
+                let marks = self.entryMarks(at: index)
                 tooltip.set(text: ([name] + marks.instructions.compactMap(marks.details(at:))).joined(separator: "\n\n"))
                 return true
             }
@@ -266,4 +267,5 @@ private struct EntryPage {
     let range: Swift.Range<Int>
     let entries: [TraceEntry]
     let sampleHits: [Int: [TraceSampleHit]]
+    let syscalls: [Int: [TraceSyscall]]
 }

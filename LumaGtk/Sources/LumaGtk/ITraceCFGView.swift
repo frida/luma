@@ -33,7 +33,7 @@ final class ITraceCFGView {
     private var graph: CFGGraph = .empty
     private var blockEntries: [CFGGraph.NodeKey: NodeEntries] = [:]
     private var callSites: [CFGGraph.NodeKey: CallSite] = [:]
-    private var sampleMarks = TraceSampleMarks.empty
+    private var traceMarks = TraceMarks.empty
     private var shownEntries: Swift.Range<Int>?
     private var selectedCallIndex: Int
     private var buildTask: Task<Void, Never>?
@@ -71,10 +71,10 @@ final class ITraceCFGView {
 
     private static let instructionFont = "monospace 9"
     private static let instructionColumns = 64
-    private static let sampledLineColumns = 120
+    private static let markedLineColumns = 120
     private static let nodeChrome: Double = 40
     private static let narrowestNodeWidth = measuredNodeWidth(columns: instructionColumns)
-    private static let widestNodeWidth = measuredNodeWidth(columns: sampledLineColumns)
+    private static let widestNodeWidth = measuredNodeWidth(columns: markedLineColumns)
 
     private nonisolated static let ownEntryLimit = 100_000
     private nonisolated static let ownStretchLimit = 4_096
@@ -216,7 +216,7 @@ final class ITraceCFGView {
         graph = built.graph
         blockEntries = built.blockEntries
         callSites = built.callSites
-        sampleMarks = built.sampleMarks
+        traceMarks = built.traceMarks
         shownEntries = built.entries
         showCoverage(built.coverage)
         buildNodeWidgets()
@@ -292,7 +292,7 @@ final class ITraceCFGView {
         }
         return InvocationGraph(
             graph: builder.graph(), blockEntries: builder.blockEntries, callSites: builder.callSites,
-            sampleMarks: reader.sampleMarks(ofCallAt: position), coverage: coverage, entries: call.startIndex..<call.endIndex)
+            traceMarks: reader.marks(ofCallAt: position), coverage: coverage, entries: call.startIndex..<call.endIndex)
     }
 
     private nonisolated static func limitedRanges(_ ranges: [Swift.Range<Int>]) -> [Swift.Range<Int>] {
@@ -367,7 +367,7 @@ final class ITraceCFGView {
                 guard let self, !self.suppressRowSelection, let row else { return }
                 let line = Int(row.index)
                 self.selectLine(key: listKey, line: line, notify: true)
-                if self.registerPopover == nil, self.selectedSampleDetails(of: listKey) != nil {
+                if self.registerPopover == nil, self.selectedMarkDetails(of: listKey) != nil {
                     self.showRegisterPopover()
                 }
                 _ = self.container.grabFocus()
@@ -519,7 +519,7 @@ final class ITraceCFGView {
 
         let lines = splitLines(styled)
         let lineAddresses = graph.nodes[key].flatMap { disasmAddresses[$0.address] } ?? []
-        var sampledLines: [Box] = []
+        var markedLines: [Box] = []
         var rows: [ListBoxRow] = []
         rows.reserveCapacity(lines.count)
         for (index, line) in lines.enumerated() {
@@ -534,11 +534,11 @@ final class ITraceCFGView {
             if index < lineAddresses.count {
                 let address = lineAddresses[index]
                 var anchor: Widget = label
-                if let marker = sampleMarks.marker(at: address) {
-                    let sampledLine = sampledLine(line, marker: marker, details: sampleMarks.details(at: address))
-                    row.set(child: sampledLine)
-                    sampledLines.append(sampledLine)
-                    anchor = sampledLine
+                if let marker = traceMarks.marker(at: address) {
+                    let markedLine = markedLine(line, marker: marker, details: traceMarks.details(at: address))
+                    row.set(child: markedLine)
+                    markedLines.append(markedLine)
+                    anchor = markedLine
                 }
                 AddressActionMenu.attach(
                     to: anchor,
@@ -552,7 +552,7 @@ final class ITraceCFGView {
             }
         }
         nodeInstructionRows[key] = rows
-        widenNodes(toFit: sampledLines)
+        widenNodes(toFit: markedLines)
 
         if selectedKey == key {
             applyLineHighlight(key: key)
@@ -578,7 +578,7 @@ final class ITraceCFGView {
         return label
     }
 
-    private func sampledLine(_ line: StyledText, marker: String, details: String?) -> Box {
+    private func markedLine(_ line: StyledText, marker: String, details: String?) -> Box {
         let box = Box(orientation: .horizontal, spacing: 4)
         box.marginStart = 4
         let (instruction, comment) = Self.splitComment(of: line)
@@ -590,7 +590,7 @@ final class ITraceCFGView {
             box.append(child: instructionLabel(comment))
         }
         let markerLabel = Label(str: marker)
-        markerLabel.add(cssClass: "luma-cfg-sample")
+        markerLabel.add(cssClass: "luma-cfg-mark")
         markerLabel.ellipsize = .end
         markerLabel.marginEnd = 4
         markerLabel.tooltipText = details
@@ -609,8 +609,8 @@ final class ITraceCFGView {
         return (StyledText(spans: Array(instruction)), StyledText(spans: Array(comment)))
     }
 
-    private func widenNodes(toFit sampledLines: [Box]) {
-        let widest = sampledLines.map { line -> Double in
+    private func widenNodes(toFit markedLines: [Box]) {
+        let widest = markedLines.map { line -> Double in
             var natural: gint = 0
             line.measure(orientation: .horizontal, for: -1, natural: &natural)
             return Double(natural) + Self.nodeChrome
@@ -1182,7 +1182,7 @@ final class ITraceCFGView {
             outer.append(child: separator)
             appendRegisterRows(layout.vec, into: outer, changed: changed)
         }
-        if let details = selectedSampleDetails(of: key) {
+        if let details = selectedMarkDetails(of: key) {
             let separator = Separator(orientation: .horizontal)
             separator.marginTop = 4
             separator.marginBottom = 4
@@ -1196,10 +1196,10 @@ final class ITraceCFGView {
         return outer
     }
 
-    private func selectedSampleDetails(of key: CFGGraph.NodeKey) -> String? {
+    private func selectedMarkDetails(of key: CFGGraph.NodeKey) -> String? {
         guard let node = graph.nodes[key], let addresses = disasmAddresses[node.address], selectedInstructionLine < addresses.count
         else { return nil }
-        return sampleMarks.details(at: addresses[selectedInstructionLine])
+        return traceMarks.details(at: addresses[selectedInstructionLine])
     }
 
     private func registerInfo(of key: CFGGraph.NodeKey) -> NodeRegisterInfo {
@@ -1299,7 +1299,7 @@ private struct InvocationGraph: @unchecked Sendable {
     let graph: CFGGraph
     let blockEntries: [CFGGraph.NodeKey: NodeEntries]
     let callSites: [CFGGraph.NodeKey: CallSite]
-    let sampleMarks: TraceSampleMarks
+    let traceMarks: TraceMarks
     let coverage: GraphCoverage
     let entries: Swift.Range<Int>
 }

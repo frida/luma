@@ -10,6 +10,7 @@ public struct ITraceReader: Sendable {
     public var scope: ITraceMetadata.Scope? { layout.scope }
     public var sampleDefinitions: [TraceSampleDefinition] { layout.sampleDefinitions }
     public var sampleHitCount: Int { index.samples.count }
+    public var syscallCount: Int { index.syscalls.count }
     public var entryCount: Int { index.entryCount }
 
     @concurrent
@@ -59,11 +60,9 @@ public struct ITraceReader: Sendable {
     }
 
     public func registerState(at entryIndex: Int) -> RegisterState {
-        let checkpoint = entryIndex / TraceIndex.checkpointInterval
-        let registerCount = layout.registerNames.count
-        let first = checkpoint * registerCount
-        var values = Array(index.checkpointValues[first..<(first + registerCount)])
-        var written = Array(index.checkpointWritten[first..<(first + registerCount)])
+        let registers = checkpointRegisters(of: entryIndex)
+        var values = Array(index.checkpointValues[registers])
+        var written = Array(index.checkpointWritten[registers])
         var changed = Set<Int>()
         walk(from: entryIndex, through: entryIndex) { walkedIndex, block, record in
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
@@ -103,9 +102,18 @@ public struct ITraceReader: Sendable {
         return (positions.map(sampleHit(at:)), total)
     }
 
-    public func sampleMarks(ofCallAt position: Int) -> TraceSampleMarks {
-        guard index.samples.count > 0 else { return .empty }
-        return TraceSampleMarks(hits: functionCalls.ownEntryRanges(ofCallAt: position).flatMap(sampleHits(in:)), scope: .call)
+    public func syscalls(in entries: Range<Int>) -> [TraceSyscall] {
+        syscalls(at: index.syscalls.positions(in: entries))
+    }
+
+    public func syscalls(offset: Int, limit: Int) -> [TraceSyscall] {
+        syscalls(at: Swift.min(offset, syscallCount)..<Swift.min(offset + limit, syscallCount))
+    }
+
+    public func marks(ofCallAt position: Int) -> TraceMarks {
+        guard index.samples.count > 0 || index.syscalls.count > 0 else { return .empty }
+        let ranges = functionCalls.ownEntryRanges(ofCallAt: position)
+        return TraceMarks(hits: ranges.flatMap(sampleHits(in:)), syscalls: ranges.flatMap(syscalls(in:)), scope: .call)
     }
 
     public func blockBytes(at address: UInt64) -> Data? {
@@ -146,6 +154,72 @@ public struct ITraceReader: Sendable {
             cursor.advance(by: length)
             entryIndex += 1
         }
+    }
+
+    private func syscalls(at positions: Range<Int>) -> [TraceSyscall] {
+        guard !positions.isEmpty, let table = layout.syscallTable, let registers = layout.syscallRegisters else { return [] }
+        let firstEntry = Int(index.syscalls.entries[positions.lowerBound])
+        let lastEntry = Int(index.syscalls.entries[positions.upperBound - 1])
+        var values = Array(index.checkpointValues[checkpointRegisters(of: firstEntry)])
+        var found: [TraceSyscall] = []
+        walk(from: firstEntry, through: lastEntry) { entryIndex, block, record in
+            if entryIndex >= firstEntry, !layout.blockSyscalls[block].isEmpty {
+                found += syscalls(of: block, at: entryIndex, record: record, valuesBefore: values, table: table, registers: registers)
+            }
+            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
+                values[layout.stepRegisters[step]] = layout.value(of: step, in: record)
+            }
+        }
+        let leading = positions.lowerBound - index.syscalls.positions(in: firstEntry..<firstEntry).lowerBound
+        return Array(found.dropFirst(leading).prefix(positions.count))
+    }
+
+    private func syscalls(
+        of block: Int, at entryIndex: Int, record: UnsafeRawPointer, valuesBefore: [UInt64], table: SyscallTable,
+        registers: SyscallRegisters
+    ) -> [TraceSyscall] {
+        let argumentHits = sampleHits(in: entryIndex..<(entryIndex + 1)).filter { $0.definition.instructionAddress == nil }
+        return layout.blockSyscalls[block].map { site in
+            var values = valuesBefore
+            var result: UInt64?
+            var flags: UInt64?
+            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
+                let register = layout.stepRegisters[step]
+                let offset = layout.stepBlockOffsets[step]
+                if offset <= site.offset {
+                    values[register] = layout.value(of: step, in: record)
+                } else if offset == site.end, register == registers.result {
+                    result = layout.value(of: step, in: record)
+                } else if offset == site.end, register == registers.flags {
+                    flags = layout.value(of: step, in: record)
+                }
+            }
+            let resolved = table.resolve(number: values[registers.number], firstArgument: values[registers.firstArgument])
+            let arguments = argumentHits.filter { hit in
+                hit.definition.conditions.allSatisfy { condition in
+                    layout.registerNames.firstIndex(of: condition.register).map { values[$0] == condition.value } ?? false
+                }
+            }.compactMap { hit -> TraceSyscallArgument? in
+                guard case .syscallArgument(let index) = hit.definition.origin, let argument = table.argument(index, of: resolved) else {
+                    return nil
+                }
+                return TraceSyscallArgument(index: index, hit: hit, text: argument.read.describe(hit))
+            }
+            return TraceSyscall(
+                entryIndex: entryIndex,
+                instruction: layout.blockAddresses[block] + UInt64(site.offset),
+                name: resolved.title,
+                form: resolved.form,
+                arguments: arguments.sorted { $0.index < $1.index },
+                result: result.map { table.result(value: $0, flags: flags) }
+            )
+        }
+    }
+
+    private func checkpointRegisters(of entryIndex: Int) -> Range<Int> {
+        let registerCount = layout.registerNames.count
+        let first = entryIndex / TraceIndex.checkpointInterval * registerCount
+        return first..<(first + registerCount)
     }
 
     private func sampleHit(at position: Int) -> TraceSampleHit {
@@ -361,6 +435,8 @@ private struct TraceLayout: Sendable {
     let scope: ITraceMetadata.Scope?
     let sampleDefinitions: [TraceSampleDefinition]
     let samplesByID: [UInt32: TraceSampleDefinition]
+    let syscallTable: SyscallTable?
+    let syscallRegisters: SyscallRegisters?
     let registerNames: [String]
     let startValues: [UInt64]?
     let blockAddresses: [UInt64]
@@ -369,6 +445,7 @@ private struct TraceLayout: Sendable {
     let blockCode: [String?]
     let blockCallNameIDs: [UInt32]
     let blockRoles: [BlockRole]
+    let blockSyscalls: [[SyscallSite]]
     let blockExits: [BlockExit]
     let recordLengths: [Int]
     let stepRanges: [Range<Int>]
@@ -388,6 +465,11 @@ private struct TraceLayout: Sendable {
         sampleDefinitions = metadata.samples ?? []
         samplesByID = Dictionary(sampleDefinitions.map { ($0.id, $0) }) { _, latest in latest }
         registerNames = metadata.regSpecs.map(\.name)
+        syscallTable = metadata.syscallTable
+        let syscallRegisters = metadata.syscallTable.flatMap { [registerNames] in
+            SyscallRegisters(table: $0, registerNames: registerNames)
+        }
+        self.syscallRegisters = syscallRegisters
         stackPointer = StackPointerRegister(registerNames: registerNames)
         let registerSizes = metadata.regSpecs.map(\.size)
         startValues = metadata.startContext.flatMap(ITraceDecoder.hexToData).map { Self.values(in: $0, sizes: registerSizes) }
@@ -400,6 +482,7 @@ private struct TraceLayout: Sendable {
         var blockCode: [String?] = []
         var blockCallNameIDs: [UInt32] = []
         var blockRoles: [BlockRole] = []
+        var blockSyscalls: [[SyscallSite]] = []
         var blockExits: [BlockExit] = []
         var recordLengths: [Int] = []
         var stepRanges: [Range<Int>] = []
@@ -418,6 +501,7 @@ private struct TraceLayout: Sendable {
             blockNames.append(spec.name)
             blockCode.append(spec.bytes)
             blockRoles.append(BlockRole(of: spec, at: address))
+            blockSyscalls.append(syscallRegisters.map { SyscallSite.sites(in: spec, registers: $0) } ?? [])
             blockExits.append(BlockExit(terminator: spec.terminator, returnAddress: address + UInt64(spec.size)))
             if blockIndicesByAddress[address] == nil {
                 blockIndicesByAddress[address] = block
@@ -457,6 +541,7 @@ private struct TraceLayout: Sendable {
         self.blockCode = blockCode
         self.blockCallNameIDs = blockCallNameIDs
         self.blockRoles = blockRoles
+        self.blockSyscalls = blockSyscalls
         self.blockExits = blockExits
         self.recordLengths = recordLengths
         self.stepRanges = stepRanges
@@ -527,6 +612,7 @@ private struct TraceIndex: Sendable {
     private(set) var checkpointWritten: [Bool] = []
     private(set) var calls = CallTreeBuilder()
     private(set) var samples = SampleRecordIndex()
+    private(set) var syscalls = SyscallSiteIndex()
     private var values: [UInt64] = []
     private var written: [Bool] = []
 
@@ -565,6 +651,7 @@ private struct TraceIndex: Sendable {
                 samples.attach(pendingSamples, to: entryCount, block: block, layout: layout)
                 pendingSamples.removeAll(keepingCapacity: true)
             }
+            syscalls.record(layout.blockSyscalls[block].count, at: entryCount)
             cursor.advance(by: layout.recordLengths[block])
             entryCount += 1
             if cursor.offset >= nextProgress {
@@ -611,22 +698,42 @@ private struct SampleRecordIndex: Sendable {
     }
 
     func positions(in range: Range<Int>) -> Range<Int> {
-        firstPosition(atOrAfter: range.lowerBound)..<firstPosition(atOrAfter: range.upperBound)
+        positionsOfEntries(in: range, among: entries)
+    }
+}
+
+private struct SyscallSiteIndex: Sendable {
+    private(set) var entries: [UInt32] = []
+
+    var count: Int { entries.count }
+
+    mutating func record(_ sites: Int, at entry: Int) {
+        for _ in 0..<sites {
+            entries.append(UInt32(entry))
+        }
     }
 
-    private func firstPosition(atOrAfter entry: Int) -> Int {
-        var low = 0
-        var high = entries.count
-        while low < high {
-            let mid = (low + high) / 2
-            if Int(entries[mid]) < entry {
-                low = mid + 1
-            } else {
-                high = mid
-            }
-        }
-        return low
+    func positions(in range: Range<Int>) -> Range<Int> {
+        positionsOfEntries(in: range, among: entries)
     }
+}
+
+private func positionsOfEntries(in range: Range<Int>, among entries: [UInt32]) -> Range<Int> {
+    firstPosition(atOrAfter: range.lowerBound, among: entries)..<firstPosition(atOrAfter: range.upperBound, among: entries)
+}
+
+private func firstPosition(atOrAfter entry: Int, among entries: [UInt32]) -> Int {
+    var low = 0
+    var high = entries.count
+    while low < high {
+        let mid = (low + high) / 2
+        if Int(entries[mid]) < entry {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    return low
 }
 
 private struct CallTreeBuilder: Sendable {
@@ -844,6 +951,54 @@ private enum BlockRole: Sendable {
             self = .body
         }
     }
+}
+
+private struct SyscallRegisters: Sendable {
+    let instruction: SyscallInstruction
+    let number: Int
+    let firstArgument: Int
+    let result: Int
+    let secondResult: Int
+    let flags: Int?
+
+    init?(table: SyscallTable, registerNames: [String]) {
+        let index = { (name: String) in registerNames.firstIndex(of: name) }
+        guard let number = index(table.numberRegister), let firstArgument = index(table.argumentRegisters[0]),
+            let result = index(table.resultRegisters.0), let secondResult = index(table.resultRegisters.1)
+        else { return nil }
+        instruction = table.instruction
+        self.number = number
+        self.firstArgument = firstArgument
+        self.result = result
+        self.secondResult = secondResult
+        flags = table.flagsRegister.flatMap(index)
+    }
+}
+
+private struct SyscallSite: Sendable {
+    let offset: Int
+    let end: Int
+
+    static func sites(in spec: ITraceMetadata.BlockSpec, registers: SyscallRegisters) -> [SyscallSite] {
+        guard let code = spec.bytes.flatMap(ITraceDecoder.hexToData).map(Array.init) else { return [] }
+        switch registers.instruction {
+        case .svc:
+            return stride(from: 0, to: code.count - 3, by: 4).filter { offset in
+                let word = code[offset..<(offset + 4)].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+                return word & svcMask == svcPattern
+            }.map { SyscallSite(offset: $0, end: $0 + 4) }
+        case .syscall:
+            let writes = spec.writes.filter { $0.count == 2 }
+            let resultEnds = Set(writes.filter { $0[1] == registers.result }.map { $0[0] })
+                .intersection(writes.filter { $0[1] == registers.secondResult }.map { $0[0] })
+            return (0..<Swift.max(0, code.count - 1)).filter { offset in
+                code[offset] == 0x0f && code[offset + 1] == 0x05 && resultEnds.contains(offset + 2)
+            }.map { SyscallSite(offset: $0, end: $0 + 2) }
+        }
+    }
+
+    private static let svcMask: UInt32 = 0xffe0_001f
+    private static let svcPattern: UInt32 = 0xd400_0001
 }
 
 private struct BlockExit: Sendable {

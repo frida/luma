@@ -31,7 +31,7 @@ struct ITraceCFGView: NSViewRepresentable {
     let sessionID: UUID
     let functionEntries: Set<UInt64>
     let callees: [CFGGraph.NodeKey: CFGCallee]
-    let sampleMarks: TraceSampleMarks
+    let traceMarks: TraceMarks
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?
@@ -85,7 +85,7 @@ struct ITraceCFGView: NSViewRepresentable {
         coordinator.onNavigate = onNavigate
         coordinator.functionEntries = functionEntries
         coordinator.callees = callees
-        coordinator.sampleMarks = sampleMarks
+        coordinator.traceMarks = traceMarks
         coordinator.blockBytes = blockBytes
         coordinator.registerInfo = registerInfo
         coordinator.registerNames = registerNames
@@ -303,10 +303,10 @@ class CFGTextOverlayView: NSView {
         let cachedDisasm: NSAttributedString?
         let isSelected: Bool
         let selectedLine: Int?  // instruction line within this node, if selected
-        let sampleMarkers: [SampleMarker]
+        let traceMarkers: [TraceMarker]
     }
 
-    struct SampleMarker {
+    struct TraceMarker {
         let line: Int
         let text: String
     }
@@ -400,8 +400,8 @@ class CFGTextOverlayView: NSView {
                     width: 10000,
                     height: label.worldRect.height - nameHeight - 4
                 )
-                let instructionEnds = label.sampleMarkers.isEmpty ? [] : Self.instructionWidths(of: disasm).map { disasmRect.minX + $0 }
-                let pills = label.sampleMarkers.compactMap { marker -> (SampleMarker, CGRect)? in
+                let instructionEnds = label.traceMarkers.isEmpty ? [] : Self.instructionWidths(of: disasm).map { disasmRect.minX + $0 }
+                let pills = label.traceMarkers.compactMap { marker -> (TraceMarker, CGRect)? in
                     let instructionEnd = marker.line < instructionEnds.count ? instructionEnds[marker.line] : disasmRect.minX
                     let top = disasmY + CGFloat(marker.line) * lineH
                     return markerPill(for: marker, in: label.worldRect, after: instructionEnd, top: top, lineHeight: lineH).map { (marker, $0) }
@@ -413,7 +413,7 @@ class CFGTextOverlayView: NSView {
                 ctx.restoreGState()
 
                 for (marker, pill) in pills {
-                    drawSampleMarker(marker, in: pill)
+                    drawTraceMarker(marker, in: pill)
                 }
             }
 
@@ -423,7 +423,7 @@ class CFGTextOverlayView: NSView {
         ctx.restoreGState()
     }
 
-    static func widthNeeded(by markers: [SampleMarker], in disasm: NSAttributedString) -> CGFloat {
+    static func widthNeeded(by markers: [TraceMarker], in disasm: NSAttributedString) -> CGFloat {
         let lineWidths = lineWidths(of: disasm, upTo: { $0.length })
         return markers.map { marker in
             let lineWidth = marker.line < lineWidths.count ? lineWidths[marker.line] : 0
@@ -466,7 +466,7 @@ class CFGTextOverlayView: NSView {
         return area
     }
 
-    private func markerPill(for marker: SampleMarker, in nodeRect: CGRect, after instructionEnd: CGFloat, top: CGFloat, lineHeight: CGFloat)
+    private func markerPill(for marker: TraceMarker, in nodeRect: CGRect, after instructionEnd: CGFloat, top: CGFloat, lineHeight: CGFloat)
         -> CGRect?
     {
         let room = nodeRect.maxX - Self.markerInset - (instructionEnd + Self.markerGap)
@@ -475,7 +475,7 @@ class CFGTextOverlayView: NSView {
         return CGRect(x: nodeRect.maxX - Self.markerInset - width, y: top + 0.5, width: width, height: lineHeight - 1)
     }
 
-    private func drawSampleMarker(_ marker: SampleMarker, in pill: CGRect) {
+    private func drawTraceMarker(_ marker: TraceMarker, in pill: CGRect) {
         let truncation = NSMutableParagraphStyle()
         truncation.lineBreakMode = .byTruncatingTail
         let tint = isDarkMode ? Self.darkMarkerTint : Self.lightMarkerTint
@@ -512,7 +512,7 @@ extension ITraceCFGView {
         var onNavigate: ((SidebarItemID) -> Void)?
         var functionEntries: Set<UInt64> = []
         var callees: [CFGGraph.NodeKey: CFGCallee] = [:]
-        var sampleMarks = TraceSampleMarks.empty
+        var traceMarks = TraceMarks.empty
         private var disasmAddresses: [UInt64: [UInt64]] = [:]
         var blockBytes: (UInt64) -> Data? = { _ in nil }
         var registerInfo: (CFGGraph.NodeKey) -> NodeRegisterInfo? = { _ in nil }
@@ -622,7 +622,7 @@ extension ITraceCFGView {
 
         func fitNodeWidth() -> Bool {
             let widest = graph.nodes.values.map { node -> CGFloat in
-                let markers = sampleMarkers(of: node)
+                let markers = traceMarkers(of: node)
                 guard !markers.isEmpty, callees[node.key] == nil, let disasm = disasmRendered[node.address] else { return 0 }
                 return CFGTextOverlayView.widthNeeded(by: markers, in: disasm)
             }.max() ?? 0
@@ -685,7 +685,7 @@ extension ITraceCFGView {
                         self.fitToView()
                     }
                 }
-                if !self.sampleMarks.isEmpty {
+                if !self.traceMarks.isEmpty {
                     self.container?.metalView.needsDisplay = true
                 }
             }
@@ -844,7 +844,7 @@ extension ITraceCFGView {
                     cachedDisasm: callee.map(calleeSummary) ?? disasmRendered[node.address],
                     isSelected: isSelected,
                     selectedLine: isSelected ? selectedInstructionLine : nil,
-                    sampleMarkers: sampleMarkers(of: node)
+                    traceMarkers: traceMarkers(of: node)
                 ))
             }
 
@@ -923,7 +923,7 @@ extension ITraceCFGView {
 
             if NSApp.currentEvent?.clickCount == 2 {
                 openSelectedCallee()
-            } else if selectedSampleDetails != nil {
+            } else if selectedMarkDetails != nil {
                 showRegisterPopover()
             }
 
@@ -968,18 +968,18 @@ extension ITraceCFGView {
             onOpenCallee?(callee.firstCall)
         }
 
-        private func sampleMarkers(of node: CFGGraph.Node) -> [CFGTextOverlayView.SampleMarker] {
-            guard !sampleMarks.isEmpty, let addresses = disasmAddresses[node.address] else { return [] }
+        private func traceMarkers(of node: CFGGraph.Node) -> [CFGTextOverlayView.TraceMarker] {
+            guard !traceMarks.isEmpty, let addresses = disasmAddresses[node.address] else { return [] }
             return addresses.enumerated().compactMap { line, address in
-                sampleMarks.marker(at: address).map { CFGTextOverlayView.SampleMarker(line: line, text: $0) }
+                traceMarks.marker(at: address).map { CFGTextOverlayView.TraceMarker(line: line, text: $0) }
             }
         }
 
-        private var selectedSampleDetails: String? {
+        private var selectedMarkDetails: String? {
             guard let key = selectedKey, let node = graph.nodes[key], let addresses = disasmAddresses[node.address],
                 selectedInstructionLine < addresses.count
             else { return nil }
-            return sampleMarks.details(at: addresses[selectedInstructionLine])
+            return traceMarks.details(at: addresses[selectedInstructionLine])
         }
 
         private func calleeSummary(_ callee: CFGCallee) -> NSAttributedString {
@@ -1220,7 +1220,7 @@ extension ITraceCFGView {
                 }
             }
 
-            if let details = selectedSampleDetails {
+            if let details = selectedMarkDetails {
                 content.append(NSAttributedString(string: "\n\n" + details, attributes: normalAttrs))
             }
 
@@ -1570,7 +1570,7 @@ struct ITraceCFGView: View {
     let sessionID: UUID
     let functionEntries: Set<UInt64>
     let callees: [CFGGraph.NodeKey: CFGCallee]
-    let sampleMarks: TraceSampleMarks
+    let traceMarks: TraceMarks
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?

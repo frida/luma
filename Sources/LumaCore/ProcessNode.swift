@@ -2083,7 +2083,8 @@ public final class ProcessNode: Identifiable {
     ) async {
         let traceID = UUID(uuidString: sessionId) ?? UUID()
         let recorder = TraceRecorder(
-            sessionId: sessionId, hookTarget: hookTarget, prologueBytes: prologueBytes, file: traceFile(id: traceID))
+            sessionId: sessionId, hookTarget: hookTarget, prologueBytes: prologueBytes,
+            syscallTable: processInfo.flatMap { SyscallTable(platform: $0.platform, arch: $0.arch) }, file: traceFile(id: traceID))
         let pending = PendingTrace(
             id: traceID,
             origin: origin,
@@ -2161,10 +2162,8 @@ public final class ProcessNode: Identifiable {
         let objects = raw as? [[String: Any]] ?? []
         return Dictionary(
             objects.compactMap { object -> (UInt32, TraceSampleIdentity)? in
-                guard let id = object["id"] as? Int, let sample = (object["sample"] as? String).flatMap(UUID.init(uuidString:)) else {
-                    return nil
-                }
-                return (UInt32(id), TraceSampleIdentity(sample: sample, label: object["label"] as? String))
+                guard let id = object["id"] as? Int, let origin = TraceSampleOrigin(agentJSON: object["origin"]) else { return nil }
+                return (UInt32(id), TraceSampleIdentity(origin: origin, label: object["label"] as? String))
             }
         ) { _, latest in latest }
     }

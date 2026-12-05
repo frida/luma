@@ -89,6 +89,11 @@ struct ITraceDetailView: View {
                         Text("\(reader.entryCount) blocks")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if reader.syscallCount > 0 {
+                            Text(reader.syscallCount == 1 ? "1 syscall" : "\(reader.syscallCount) syscalls")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if reader.sampleHitCount > 0 {
                             Text(reader.sampleHitCount == 1 ? "1 sample hit" : "\(reader.sampleHitCount) sample hits")
                                 .font(.caption)
@@ -276,7 +281,7 @@ struct ITraceDetailView: View {
             sessionID: session.id,
             functionEntries: invocation.functionEntries,
             callees: invocation.callees,
-            sampleMarks: invocation.sampleMarks,
+            traceMarks: invocation.traceMarks,
             selectedNodeKey: $cfgSelectedNodeKey,
             onNavigateFunction: { direction in
                 navigate(direction < 0 ? .previousSibling : .nextSibling, in: reader)
@@ -627,7 +632,7 @@ nonisolated private struct InvocationGraph {
     let graph: CFGGraph
     let readerOpening: Int
     let callees: [CFGGraph.NodeKey: CFGCallee]
-    let sampleMarks: TraceSampleMarks
+    let traceMarks: TraceMarks
     let coverage: InvocationCoverage
     let ownEntryCount: Int
     let functionEntries: Set<UInt64>
@@ -651,7 +656,7 @@ nonisolated private struct InvocationGraph {
             graph: builder.graph(),
             readerOpening: readerOpening,
             callees: builder.callees,
-            sampleMarks: reader.sampleMarks(ofCallAt: callIndex),
+            traceMarks: reader.marks(ofCallAt: callIndex),
             coverage: coverage,
             ownEntryCount: calls.ownEntryCount(ofCallAt: callIndex),
             functionEntries: builder.firstBlockAddress.map { [$0] } ?? [],

@@ -197,6 +197,7 @@ final class TracerConfigEditor {
                 setup: config.traceSetup,
                 modules: { [weak engine] in engine?.modulesSnapshot(forSessionID: sessionID) ?? [] },
                 registers: { [weak engine] in engine?.traceSampleRegisters(sessionID: sessionID) ?? [] },
+                syscallTable: engine?.syscallTable(sessionID: sessionID),
                 onChange: { [weak self] setup in
                     guard let self else { return }
                     self.config.traceSetup = setup

@@ -5,6 +5,7 @@ struct TraceSetupSection: View {
     @Binding var setup: TraceSetup
     let modules: [ProcessModule]
     let registers: [String]
+    let syscallTable: SyscallTable?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -14,8 +15,32 @@ struct TraceSetupSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TraceScopeEditor(scope: $setup.scope, modules: modules)
+            TraceSyscallArgumentsToggle(syscallArguments: $setup.syscallArguments, isAvailable: syscallTable != nil)
             TraceSampleList(samples: $setup.samples, registers: registers)
         }
+    }
+}
+
+private struct TraceSyscallArgumentsToggle: View {
+    @Binding var syscallArguments: TraceSyscallArguments
+    let isAvailable: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Sample syscall arguments", isOn: isSampled)
+                .disabled(!isAvailable)
+            Text(isAvailable ? TraceSyscallArguments.explanation : TraceSyscallArguments.unavailable)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var isSampled: Binding<Bool> {
+        Binding(
+            get: { syscallArguments == .sampled },
+            set: { syscallArguments = $0 ? .sampled : .off }
+        )
     }
 }
 

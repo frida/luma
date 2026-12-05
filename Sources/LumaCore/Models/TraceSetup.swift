@@ -2,15 +2,18 @@ import Foundation
 
 public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
+    public var syscallArguments: TraceSyscallArguments
     public var samples: [TraceSample]
 
-    public init(scope: TraceScope = TraceScope(), samples: [TraceSample] = []) {
+    public init(scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, samples: [TraceSample] = []) {
         self.scope = scope
+        self.syscallArguments = syscallArguments
         self.samples = samples
     }
 
     private enum CodingKeys: String, CodingKey {
         case scope
+        case syscallArguments = "syscall_arguments"
         case samples
     }
 
@@ -18,12 +21,23 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         try decoder.refuseUnknownKeys(CodingKeys.self)
         let c = try decoder.container(keyedBy: CodingKeys.self)
         scope = try c.decode(TraceScope.self, forKey: .scope)
+        syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
         samples = try c.decode([TraceSample].self, forKey: .samples)
     }
 
-    var agentJSON: JSONObject {
-        ["scope": scope.agentJSON, "samples": samples.map(\.agentJSON)]
+    func agentJSON(syscallTable: SyscallTable?) -> JSONObject {
+        let syscallSamples = syscallArguments == .sampled ? syscallTable?.argumentSamplesAgentJSON ?? [] : []
+        return ["scope": scope.agentJSON, "samples": samples.map(\.agentJSON) + syscallSamples]
     }
+}
+
+public enum TraceSyscallArguments: String, Codable, CaseIterable, Sendable {
+    case off
+    case sampled
+
+    public static let explanation =
+        "Reads the paths, sysctl MIBs and sysctl names that syscalls are given, as traced code makes them. Syscalls are named either way."
+    public static let unavailable = "Not available for this process\u{2019}s OS and architecture."
 }
 
 public struct TraceScope: Codable, Equatable, Sendable {

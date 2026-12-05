@@ -3780,7 +3780,7 @@ public final class Engine {
             let config = (try? TracerConfig.decode(from: configJSON)) ?? TracerConfig()
             do {
                 let paths = try compilerWorkspacePaths()
-                configObject = try await compileTracerConfig(config, paths: paths)
+                configObject = try await compileTracerConfig(config, syscallTable: syscallTable(sessionID: node.sessionID), paths: paths)
                 node.replaceComponentStatuses(instrumentID: inst.id, [:])
                 broadcastInstrumentStatus(instanceID: inst.id, sessionID: node.sessionID)
             } catch let failures as TracerHookCompileFailures {
@@ -4087,6 +4087,10 @@ public final class Engine {
 
     public func traceSampleRegisters(sessionID: UUID) -> [String] {
         session(id: sessionID)?.processInfo.map { TraceSample.registers(forArchitecture: $0.arch) } ?? []
+    }
+
+    public func syscallTable(sessionID: UUID) -> SyscallTable? {
+        session(id: sessionID)?.processInfo.flatMap { SyscallTable(platform: $0.platform, arch: $0.arch) }
     }
 
     private struct ProtectionRegion {
@@ -4479,6 +4483,7 @@ public final class Engine {
 
     public func compileTracerConfig(
         _ config: TracerConfig,
+        syscallTable: SyscallTable?,
         paths: CompilerWorkspacePaths
     ) async throws -> JSONObject {
         _ = try await compilerWorkspace.ensureReady(paths: paths)
@@ -4539,7 +4544,7 @@ public final class Engine {
         return [
             "hooks": hooksJSON,
             "threadTraces": config.threadTraces.map(threadTraceJSON),
-            "traceSetup": config.traceSetup.agentJSON,
+            "traceSetup": config.traceSetup.agentJSON(syscallTable: syscallTable),
         ]
     }
 
@@ -4600,7 +4605,7 @@ public final class Engine {
     ) async throws {
         guard let node = node(forSessionID: sessionID) else { return }
 
-        var compiled = try await compileTracerConfig(config, paths: paths)
+        var compiled = try await compileTracerConfig(config, syscallTable: syscallTable(sessionID: sessionID), paths: paths)
 
         var counters: [String: Int] = [:]
         let traces = currentTraces(sessionID: sessionID)

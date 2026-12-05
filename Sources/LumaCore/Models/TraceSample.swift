@@ -76,14 +76,14 @@ public struct TraceSample: Codable, Equatable, Identifiable, Sendable {
     }
 
     var agentJSON: JSONObject {
-        let length = size.agentJSON
-        return [
+        [
             "id": id.uuidString,
             "address": address.toJSON(),
+            "origin": TraceSampleOrigin.setup(id).agentJSON,
             "label": label ?? NSNull(),
             "title": title,
             "source": source.agentJSON,
-            "read": read == .bytes ? ["type": "bytes", "size": length] : ["type": "cstring", "maxSize": length],
+            "read": read.agentJSON(size: size),
             "when": conditions.map(\.agentJSON),
         ]
     }
@@ -171,6 +171,13 @@ public enum TraceSampleRead: String, Codable, CaseIterable, Sendable {
         switch self {
         case .bytes: "Bytes"
         case .cString: "C string"
+        }
+    }
+
+    func agentJSON(size: TraceSampleSize) -> JSONObject {
+        switch self {
+        case .bytes: ["type": "bytes", "size": size.agentJSON]
+        case .cString: ["type": "cstring", "maxSize": size.agentJSON]
         }
     }
 }
@@ -385,7 +392,7 @@ public struct TraceSampleForm: Equatable, Sendable {
 
 public struct TraceSampleDefinition: Codable, Sendable {
     public let id: UInt32
-    public let sample: UUID?
+    public let origin: TraceSampleOrigin?
     public let label: String?
     public let site: TraceSampleSite
     public let source: TraceSampleSource
@@ -404,6 +411,55 @@ public struct TraceSampleDefinition: Codable, Sendable {
     public var instructionAddress: UInt64? {
         guard case .instruction(let address) = site else { return nil }
         return address
+    }
+
+    public var sample: UUID? {
+        guard case .setup(let sample) = origin else { return nil }
+        return sample
+    }
+}
+
+public enum TraceSampleOrigin: Codable, Equatable, Sendable {
+    case setup(UUID)
+    case syscallArgument(Int)
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case setup
+        case syscallArgument = "syscall_argument"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let (c, kind) = try decoder.soleKey(CodingKeys.self, of: "a sample origin")
+        switch kind {
+        case .setup: self = .setup(try c.decode(UUID.self, forKey: .setup))
+        case .syscallArgument: self = .syscallArgument(try c.decode(Int.self, forKey: .syscallArgument))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .setup(let sample): try c.encode(sample, forKey: .setup)
+        case .syscallArgument(let index): try c.encode(index, forKey: .syscallArgument)
+        }
+    }
+
+    init?(agentJSON: Any?) {
+        let object = agentJSON as? JSONObject
+        if let sample = (object?["setup"] as? String).flatMap(UUID.init(uuidString:)) {
+            self = .setup(sample)
+        } else if let index = object?["syscallArgument"] as? Int {
+            self = .syscallArgument(index)
+        } else {
+            return nil
+        }
+    }
+
+    var agentJSON: JSONObject {
+        switch self {
+        case .setup(let sample): ["setup": sample.uuidString]
+        case .syscallArgument(let index): ["syscallArgument": index]
+        }
     }
 }
 
@@ -503,69 +559,6 @@ public enum TraceSampleStatus: UInt32, Sendable {
     }
 }
 
-public struct TraceSampleMarks: Sendable {
-    public static let empty = TraceSampleMarks(hits: [], scope: .call)
-
-    private let hitsByInstruction: [UInt64: [TraceSampleHit]]
-    private let scope: Scope
-
-    public enum Scope: Sendable {
-        case call
-        case block
-
-        var title: String {
-            switch self {
-            case .call: "call"
-            case .block: "block"
-            }
-        }
-    }
-
-    public init(hits: [TraceSampleHit], scope: Scope) {
-        let instructionHits = hits.filter { $0.definition.instructionAddress != nil }
-        hitsByInstruction = Dictionary(grouping: instructionHits) { $0.definition.instructionAddress! }
-        self.scope = scope
-    }
-
-    public var isEmpty: Bool {
-        hitsByInstruction.isEmpty
-    }
-
-    public var instructions: [UInt64] {
-        hitsByInstruction.keys.sorted()
-    }
-
-    public func hits(at instruction: UInt64) -> [TraceSampleHit] {
-        hitsByInstruction[instruction] ?? []
-    }
-
-    public func marker(at instruction: UInt64) -> String? {
-        guard let hits = hitsByInstruction[instruction], let last = hits.last else { return nil }
-        let count = hits.count > 1 ? " ×\(hits.count)" : ""
-        return "\u{25C6} \(last.preview)\(count)"
-    }
-
-    public func details(at instruction: UInt64) -> String? {
-        guard let hits = hitsByInstruction[instruction] else { return nil }
-        let bySample = Dictionary(grouping: hits, by: \.definition.id)
-        return bySample.keys.sorted().map { id in
-            let sampleHits = bySample[id]!
-            let definition = sampleHits[0].definition
-            let count = sampleHits.count == 1 ? "1 hit" : "\(sampleHits.count) hits"
-            var lines = ["\(definition.title) · \(definition.summary) · \(count) in this \(scope.title)"]
-            for (number, hit) in sampleHits.prefix(Self.detailedHits).enumerated() {
-                lines.append("#\(number + 1)  \(hit.details)")
-            }
-            if sampleHits.count > Self.detailedHits {
-                lines.append("\(sampleHits.count - Self.detailedHits) more not shown")
-            }
-            return lines.joined(separator: "\n")
-        }.joined(separator: "\n\n")
-    }
-
-    private static let detailedHits = 16
-}
-
 private func traceSampleSummary(
     read: TraceSampleRead, size: TraceSampleSize, source: TraceSampleSource, conditions: [TraceSampleCondition]
 ) -> String {
@@ -574,7 +567,7 @@ private func traceSampleSummary(
     return "\(what) at \(source.description)\(when)"
 }
 
-private func quotedTraceText(_ text: String, limit: Int?) -> String {
+func quotedTraceText(_ text: String, limit: Int?) -> String {
     let escaped = text.unicodeScalars.map { scalar -> String in
         switch scalar {
         case "\n": "\\n"
