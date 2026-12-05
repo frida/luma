@@ -103,6 +103,10 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         return "\(Self.formatElapsed(duration(at: now))) \u{00B7} \(size)"
     }
 
+    public var lostSummary: String {
+        lost == 1 ? "1 record lost" : "\(lost.formatted(.number.notation(.compactName))) records lost"
+    }
+
     public func duration(at now: Date) -> TimeInterval {
         (stoppedAt ?? now).timeIntervalSince(startedAt)
     }

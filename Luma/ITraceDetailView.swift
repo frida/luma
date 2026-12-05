@@ -95,11 +95,6 @@ struct ITraceDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                    if live.lost > 0 {
-                        Text("\(live.lost) records lost")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
                     if case .open = reading, following == .catchingUp, let progress {
                         Text(progressDescription(progress))
                             .font(.caption)
@@ -147,9 +142,16 @@ struct ITraceDetailView: View {
     }
 
     private func recordingStatus(_ live: LumaCore.ITrace) -> some View {
-        TraceRecordingSummary(trace: live)
-            .foregroundStyle(.secondary)
-            .font(.caption)
+        HStack(spacing: 4) {
+            TraceRecordingSummary(trace: live)
+            if live.lost > 0 {
+                Text("\u{00B7}")
+                Text(live.lostSummary)
+                    .foregroundStyle(.red)
+            }
+        }
+        .foregroundStyle(.secondary)
+        .font(.caption)
     }
 
     private func emptyCFGState(isRecording: Bool) -> some View {

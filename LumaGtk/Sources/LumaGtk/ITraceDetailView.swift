@@ -18,6 +18,8 @@ final class ITraceDetailView {
     private let baseCaption: String
     private let startFormatter: DateFormatter
     private let recordingSummary: TraceRecordingSummaryLabel
+    private let lostSeparator: Label
+    private let lostLabel: Label
     private let stopButton: Button
     private let compareButton: Button
     private var reader: ITraceReader?
@@ -94,7 +96,7 @@ final class ITraceDetailView {
         self.engine = engine
         self.sessionID = sessionID
         self.startFormatter = formatter
-        self.baseCaption = "started \(formatter.string(from: trace.startedAt)) · lost \(trace.lost)"
+        self.baseCaption = "started \(formatter.string(from: trace.startedAt))"
 
         widget = Box(orientation: .vertical, spacing: 0)
         widget.hexpand = true
@@ -132,7 +134,16 @@ final class ITraceDetailView {
         recordingSummary.widget.add(cssClass: "dim-label")
         recordingSummary.widget.add(cssClass: "caption")
         statusRow.append(child: recordingSummary.widget)
+        lostSeparator = Label(str: "\u{00B7}")
+        lostSeparator.add(cssClass: "dim-label")
+        lostSeparator.add(cssClass: "caption")
+        statusRow.append(child: lostSeparator)
+        lostLabel = Label(str: "")
+        lostLabel.add(cssClass: "error")
+        lostLabel.add(cssClass: "caption")
+        statusRow.append(child: lostLabel)
         headerRow.append(child: statusRow)
+        Self.show(lostOf: trace, in: lostLabel, after: lostSeparator)
 
         stopButton = Button(label: "Stop")
         stopButton.valign = .center
@@ -203,6 +214,7 @@ final class ITraceDetailView {
     func update(with trace: ITrace) {
         self.trace = trace
         recordingSummary.show(trace)
+        Self.show(lostOf: trace, in: lostLabel, after: lostSeparator)
         stopButton.visible = trace.isRunning && Self.isThreadOrigin(trace.origin)
         refreshReader()
     }
@@ -553,6 +565,12 @@ final class ITraceDetailView {
         empty.append(child: detail)
 
         bodyContainer.append(child: empty)
+    }
+
+    private static func show(lostOf trace: ITrace, in label: Label, after separator: Label) {
+        label.label = trace.lostSummary
+        separator.visible = trace.lost > 0
+        label.visible = trace.lost > 0
     }
 
     private static func isThreadOrigin(_ origin: ITrace.Origin) -> Bool {
