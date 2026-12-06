@@ -22,6 +22,8 @@ struct MissionsListView: View {
                         Label("New Mission", systemImage: "plus.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("mission.new")
+                    .accessibilityLabel("New Mission")
                 }
             }
             .padding(.horizontal)
@@ -43,6 +45,8 @@ struct MissionsListView: View {
                         Label("New Mission", systemImage: "plus.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("mission.new")
+                    .accessibilityLabel("New Mission")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

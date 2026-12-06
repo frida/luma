@@ -24,12 +24,16 @@ struct ExternalMCPSection: View {
                         Task { await disable() }
                     }
                     .disabled(isToggling)
+                    .accessibilityIdentifier("externalMCP.disable")
+                    .accessibilityLabel("Disable")
                 } else {
                     Button("Enable") {
                         Task { await enable() }
                     }
                     .disabled(isToggling)
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("externalMCP.enable")
+                    .accessibilityLabel("Enable")
                 }
             }
 
@@ -49,6 +53,7 @@ struct ExternalMCPSection: View {
                 }
                 .help("Turn on when your MCP client (e.g. Claude Code) already prompts for each tool call, to avoid approving twice.")
                 .font(.caption)
+                .accessibilityIdentifier("externalMCP.trustClient")
 
             if let lastError {
                 Text(lastError)
@@ -70,13 +75,19 @@ struct ExternalMCPSection: View {
                 Button("Copy `claude mcp add` command") {
                     copy(claudeMcpAddCommand(url: url, token: token))
                 }
+                .accessibilityIdentifier("externalMCP.copyCommand")
+                .accessibilityLabel("Copy claude mcp add command")
                 Button("Copy MCP config JSON") {
                     copy(mcpConfigJSON(url: url, token: token))
                 }
+                .accessibilityIdentifier("externalMCP.copyConfig")
+                .accessibilityLabel("Copy MCP config JSON")
                 Button("Rotate token") {
                     Task { await rotate() }
                 }
                 .disabled(isToggling)
+                .accessibilityIdentifier("externalMCP.rotateToken")
+                .accessibilityLabel("Rotate token")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
