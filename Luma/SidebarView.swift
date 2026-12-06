@@ -659,7 +659,7 @@ private struct SidebarSessionHeaderRow: View {
     @State private var isShowingArmPrompt = false
     @State private var armPatternDraft: String = ""
 
-    @State private var isShowingSpawnOptions = false
+    @State private var isShowingSessionOptions = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -718,7 +718,7 @@ private struct SidebarSessionHeaderRow: View {
                         Label("Run on My Device…", systemImage: "rectangle.connected.to.line.below")
                     }
 
-                    spawnOptionsMenuButton
+                    sessionOptionsMenuButton
                 }
             } else if let node {
                 Button(role: .destructive) {
@@ -739,7 +739,7 @@ private struct SidebarSessionHeaderRow: View {
 
                 Divider()
 
-                spawnOptionsMenuButton
+                sessionOptionsMenuButton
                 armingMenuButton
                 syscallTraceMenuButton
 
@@ -755,7 +755,7 @@ private struct SidebarSessionHeaderRow: View {
                     }
                 }
 
-                spawnOptionsMenuButton
+                sessionOptionsMenuButton
                 armingMenuButton
 
                 Divider()
@@ -787,10 +787,8 @@ private struct SidebarSessionHeaderRow: View {
         } message: {
             Text("Match the next spawn whose identifier matches this regex on \(session.deviceName).")
         }
-        .sheet(isPresented: $isShowingSpawnOptions) {
-            if case .spawn(let config) = session.kind {
-                SpawnOptionsSheet(engine: engine, sessionID: session.id, config: config)
-            }
+        .sheet(isPresented: $isShowingSessionOptions) {
+            SessionSettingsSheet(engine: engine, session: session)
         }
     }
 
@@ -814,12 +812,12 @@ private struct SidebarSessionHeaderRow: View {
     }
 
     @ViewBuilder
-    private var spawnOptionsMenuButton: some View {
-        if case .spawn = session.kind, engine.canTakeHosting(session) {
+    private var sessionOptionsMenuButton: some View {
+        if engine.canTakeHosting(session) {
             Button {
-                isShowingSpawnOptions = true
+                isShowingSessionOptions = true
             } label: {
-                Label("Spawn Options…", systemImage: "slider.horizontal.3")
+                Label("Session Options…", systemImage: "slider.horizontal.3")
             }
         }
     }

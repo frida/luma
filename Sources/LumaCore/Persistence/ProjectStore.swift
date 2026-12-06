@@ -22,7 +22,7 @@ public enum ProjectStoreError: Error, LocalizedError {
 public final class ProjectStore: Sendable {
     public static let didEditNotification = Notification.Name("LumaCore.ProjectStore.didEdit")
     public static let didRecordNotification = Notification.Name("LumaCore.ProjectStore.didRecord")
-    private static let formatVersion = 9
+    private static let formatVersion = 10
 
     public let instanceID = UUID()
     private let db: DatabaseQueue
@@ -1685,6 +1685,7 @@ public final class ProjectStore: Sendable {
         try db.create(table: "process_session") { t in
             t.primaryKey("id", .blob).notNull()
             t.column("kind", .blob).notNull()
+            t.column("session_options", .blob)
             t.column("host", .blob)
             t.column("device_id", .text).notNull()
             t.column("device_name", .text).notNull()

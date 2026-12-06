@@ -978,23 +978,24 @@ final class MainWindow: InstrumentUIHost {
             parent: window,
             engine: engine,
             reason: reason,
-            onAttach: { [weak self] device, process in
-                self?.attach(device: device, process: process, reusing: existing)
+            onAttach: { [weak self] device, process, options in
+                self?.attach(device: device, process: process, options: options, reusing: existing)
             },
-            onSpawn: { [weak self] device, config in
-                self?.spawn(device: device, config: config, reusing: existing)
+            onSpawn: { [weak self] device, config, options in
+                self?.spawn(device: device, config: config, options: options, reusing: existing)
             },
-            onArm: { [weak self] device, config, regex in
-                self?.armForLaunch(device: device, config: config, regex: regex)
-            }
+            onArm: { [weak self] device, config, regex, options in
+                self?.armForLaunch(device: device, config: config, regex: regex, options: options)
+            },
+            initialOptions: existing?.options ?? SessionOptions()
         )
         picker.present()
     }
 
-    private func armForLaunch(device: Frida.Device, config: SpawnConfig, regex: String) {
+    private func armForLaunch(device: Frida.Device, config: SpawnConfig, regex: String, options: SessionOptions) {
         guard let engine else { return }
         Task { @MainActor in
-            let session = await engine.armNewSession(device: device, config: config, matchPattern: regex)
+            let session = await engine.armNewSession(device: device, config: config, matchPattern: regex, options: options)
             self.select(.session(session.id))
         }
     }
@@ -1002,10 +1003,11 @@ final class MainWindow: InstrumentUIHost {
     private func spawn(
         device: Frida.Device,
         config: SpawnConfig,
+        options: SessionOptions,
         reusing existing: LumaCore.ProcessSession? = nil
     ) {
         guard let engine else { return }
-        let session = engine.prepareSpawnSession(device: device, config: config, reusing: existing)
+        let session = engine.prepareSpawnSession(device: device, config: config, options: options, reusing: existing)
         select(.session(session.id))
         Task { @MainActor in
             _ = try? await engine.spawnAndAttach(device: device, session: session)
@@ -1016,10 +1018,11 @@ final class MainWindow: InstrumentUIHost {
     private func attach(
         device: Frida.Device,
         process: ProcessDetails,
+        options: SessionOptions,
         reusing existing: LumaCore.ProcessSession? = nil
     ) {
         guard let engine else { return }
-        let session = engine.prepareAttachSession(device: device, process: process, reusing: existing)
+        let session = engine.prepareAttachSession(device: device, process: process, options: options, reusing: existing)
         select(.session(session.id))
         Task { @MainActor in
             _ = try? await engine.attach(device: device, process: process, session: session)
@@ -4483,8 +4486,8 @@ final class MainWindow: InstrumentUIHost {
                     self?.rehost(sessionID: session.id)
                 })
             }
-            if let spawnOptions = spawnOptionsItem(for: session) {
-                hosting.append(spawnOptions)
+            if let sessionOptions = sessionOptionsItem(for: session) {
+                hosting.append(sessionOptions)
             }
             ContextMenu.present([
                 hosting,
@@ -4509,8 +4512,8 @@ final class MainWindow: InstrumentUIHost {
                 self?.reestablishSession(id: session.id)
             })
         }
-        if let spawnOptions = spawnOptionsItem(for: session) {
-            topSection.append(spawnOptions)
+        if let sessionOptions = sessionOptionsItem(for: session) {
+            topSection.append(sessionOptions)
         }
 
         var armingSection: [ContextMenu.Item] = []
@@ -4527,11 +4530,11 @@ final class MainWindow: InstrumentUIHost {
         ], at: anchor, x: x, y: y)
     }
 
-    private func spawnOptionsItem(for session: LumaCore.ProcessSession) -> ContextMenu.Item? {
-        guard let engine, case .spawn(let config) = session.kind, engine.canTakeHosting(session) else { return nil }
-        return .init("Spawn Options…") { [weak self] in
+    private func sessionOptionsItem(for session: LumaCore.ProcessSession) -> ContextMenu.Item? {
+        guard let engine, engine.canTakeHosting(session) else { return nil }
+        return .init("Session Options…") { [weak self] in
             guard let self else { return }
-            SpawnOptionsDialog(engine: engine, sessionID: session.id, config: config).present(parent: window)
+            SessionSettingsDialog(engine: engine, session: session).present(parent: window)
         }
     }
 

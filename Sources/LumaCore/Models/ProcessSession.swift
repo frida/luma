@@ -7,6 +7,7 @@ public struct ProcessSession: Codable, Identifiable, Sendable, FetchableRecord, 
 
     public var id: UUID
     public var kind: Kind
+    public var options: SessionOptions = SessionOptions()
     public var host: CollaborationSession.UserInfo?
     public var deviceID: String
     public var deviceName: String
@@ -31,6 +32,7 @@ public struct ProcessSession: Codable, Identifiable, Sendable, FetchableRecord, 
     enum CodingKeys: String, CodingKey {
         case id
         case kind
+        case options = "session_options"
         case host
         case deviceID = "device_id"
         case deviceName = "device_name"
@@ -77,6 +79,7 @@ public struct ProcessSession: Codable, Identifiable, Sendable, FetchableRecord, 
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         kind = try container.decode(Kind.self, forKey: .kind)
+        options = try container.decodeIfPresent(SessionOptions.self, forKey: .options) ?? SessionOptions()
         host = try container.decodeIfPresent(CollaborationSession.UserInfo.self, forKey: .host)
         deviceID = try container.decode(String.self, forKey: .deviceID)
         deviceName = try container.decode(String.self, forKey: .deviceName)

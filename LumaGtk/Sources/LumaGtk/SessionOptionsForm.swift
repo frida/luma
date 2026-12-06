@@ -1,0 +1,140 @@
+import Frida
+import Gtk
+import LumaCore
+
+/// The one editor for a session's Frida attach options, shared by the target
+/// picker (new session) and the session-settings dialog (existing session) so
+/// the choices and their wording live in a single place.
+@MainActor
+final class SessionOptionsForm {
+    let widget: Box
+
+    private let realmDropdown: DropDown
+    private let exceptorDropdown: DropDown
+    private let exitMonitorSwitch: Switch
+    private let threadSuspendMonitorSwitch: Switch
+    private let unwindBrokerSwitch: Switch
+    private let persistTimeoutSpin: SpinButton
+
+    private let realms: [Realm] = [.native, .emulated]
+    private let exceptors: [Exceptor] = [.full, .handlerOnly, .off]
+
+    init() {
+        widget = Box(orientation: .vertical, spacing: 0)
+        realmDropdown = DropDown.listing(["Native", "Emulated"])
+        realmDropdown.hexpand = true
+        exceptorDropdown = DropDown.listing(["Full", "Handler only", "Off"])
+        exceptorDropdown.hexpand = true
+        exitMonitorSwitch = Self.makeSwitch()
+        threadSuspendMonitorSwitch = Self.makeSwitch()
+        unwindBrokerSwitch = Self.makeSwitch()
+        persistTimeoutSpin = SpinButton(range: 0, max: 3600, step: 1)
+        persistTimeoutSpin.valign = .center
+
+        layOut()
+    }
+
+    func prefill(from options: SessionOptions) {
+        realmDropdown.selected = realms.firstIndex(of: options.realm) ?? 0
+        exceptorDropdown.selected = exceptors.firstIndex(of: options.exceptor) ?? 0
+        exitMonitorSwitch.active = options.exitMonitor
+        threadSuspendMonitorSwitch.active = options.threadSuspendMonitor
+        unwindBrokerSwitch.active = options.unwindBroker
+        persistTimeoutSpin.value = Double(options.persistTimeout)
+    }
+
+    var options: SessionOptions {
+        let realmIndex = Int(realmDropdown.selected)
+        let exceptorIndex = Int(exceptorDropdown.selected)
+        return SessionOptions(
+            realm: realms.indices.contains(realmIndex) ? realms[realmIndex] : .native,
+            exceptor: exceptors.indices.contains(exceptorIndex) ? exceptors[exceptorIndex] : .full,
+            exitMonitor: exitMonitorSwitch.active,
+            threadSuspendMonitor: threadSuspendMonitorSwitch.active,
+            unwindBroker: unwindBrokerSwitch.active,
+            persistTimeout: UInt(persistTimeoutSpin.value)
+        )
+    }
+
+    private func layOut() {
+        widget.append(child: SpawnOptionsForm.section(
+            title: "Realm",
+            content: { $0.append(child: self.labeledControl("Realm", self.realmDropdown)) },
+            hint: "Emulated attaches into a target running under an emulator rather than natively."
+        ))
+
+        widget.append(child: SpawnOptionsForm.section(
+            title: "Exception Handling",
+            content: { $0.append(child: self.labeledControl("Exceptor", self.exceptorDropdown)) },
+            hint: "Frida installs its own exception handler; turn it down to leave the target's handlers untouched."
+        ))
+
+        widget.append(child: SpawnOptionsForm.section(
+            title: "Monitors",
+            content: { $0.append(child: self.makeMonitorsBody()) }
+        ))
+
+        widget.append(child: SpawnOptionsForm.section(
+            title: "Persistence",
+            content: { $0.append(child: self.labeledControl("Persist timeout (s)", self.persistTimeoutSpin)) },
+            hint: "How long the session survives a dropped connection before it is torn down. Zero detaches immediately."
+        ))
+    }
+
+    private func makeMonitorsBody() -> Box {
+        let body = Box(orientation: .vertical, spacing: 10)
+        body.marginStart = 12
+        body.marginEnd = 12
+        body.marginTop = 8
+        body.marginBottom = 8
+        body.append(child: switchColumn(
+            exitMonitorSwitch, title: "Exit monitor",
+            hint: "Hooks the process-exit functions so Luma can act before the target exits. Turn off to avoid patching libSystem — e.g. against anti-tamper that checksums it."))
+        body.append(child: switchColumn(
+            threadSuspendMonitorSwitch, title: "Thread-suspend monitor",
+            hint: "Watches for the target suspending Frida's own threads. Turn off to leave that path unhooked."))
+        body.append(child: switchColumn(
+            unwindBrokerSwitch, title: "Unwind broker",
+            hint: "Brokers stack unwinding for the agent. Turn off to leave unwinding to the target."))
+        return body
+    }
+
+    private func switchColumn(_ control: Switch, title: String, hint: String) -> Box {
+        let column = Box(orientation: .vertical, spacing: 4)
+        let row = Box(orientation: .horizontal, spacing: 8)
+        row.append(child: control)
+        let label = Label(str: title)
+        label.halign = .start
+        row.append(child: label)
+        column.append(child: row)
+        let hintLabel = Label(str: hint)
+        hintLabel.halign = .start
+        hintLabel.add(cssClass: "caption")
+        hintLabel.add(cssClass: "dim-label")
+        hintLabel.wrap = true
+        column.append(child: hintLabel)
+        return column
+    }
+
+    private func labeledControl(_ title: String, _ control: Widget) -> Box {
+        let row = Box(orientation: .horizontal, spacing: 8)
+        row.marginStart = 12
+        row.marginEnd = 12
+        row.marginTop = 8
+        row.marginBottom = 8
+        let label = Label(str: title)
+        label.halign = .start
+        label.valign = .center
+        label.setSizeRequest(width: 120, height: -1)
+        row.append(child: label)
+        row.append(child: control)
+        return row
+    }
+
+    private static func makeSwitch() -> Switch {
+        let toggle = Switch()
+        toggle.active = true
+        toggle.valign = .center
+        return toggle
+    }
+}

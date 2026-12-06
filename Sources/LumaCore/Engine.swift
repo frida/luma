@@ -2024,10 +2024,12 @@ public final class Engine {
     public func prepareSpawnSession(
         device: Device,
         config: SpawnConfig,
+        options: SessionOptions = SessionOptions(),
         reusing existing: ProcessSession? = nil
     ) -> ProcessSession {
         var session = existing ?? ProcessSession(kind: .spawn(config), deviceID: device.id, deviceName: device.name, processName: config.defaultDisplayName, lastKnownPID: 0)
         session.kind = .spawn(config)
+        session.options = options
         session.deviceID = device.id
         session.deviceName = device.name
         session.processName = config.defaultDisplayName
@@ -2042,9 +2044,11 @@ public final class Engine {
     public func prepareAttachSession(
         device: Device,
         process: ProcessDetails,
+        options: SessionOptions = SessionOptions(),
         reusing existing: ProcessSession? = nil
     ) -> ProcessSession {
         var session = existing ?? ProcessSession(kind: .attach, deviceID: device.id, deviceName: device.name, processName: process.name, lastKnownPID: process.pid)
+        session.options = options
         session.deviceID = device.id
         session.deviceName = device.name
         session.processName = process.name
@@ -2146,7 +2150,16 @@ public final class Engine {
         do {
             ensureDeviceEventsHooked(for: device)
 
-            let fridaSession = try await device.attach(pid: process.pid, gadgetPath: gadgetPath(for: device))
+            let options = s.options
+            let fridaSession = try await device.attach(
+                pid: process.pid,
+                realm: options.realm,
+                persistTimeout: options.persistTimeout,
+                gadgetPath: gadgetPath(for: device),
+                exceptor: options.exceptor,
+                unwindBroker: options.unwindBroker,
+                exitMonitor: options.exitMonitor,
+                threadSuspendMonitor: options.threadSuspendMonitor)
 
             updateSession(id: s.id) { $0.lastAttachedAt = Date() }
 
@@ -2448,7 +2461,8 @@ public final class Engine {
     public func armNewSession(
         device: Device,
         config: SpawnConfig,
-        matchPattern: String
+        matchPattern: String,
+        options: SessionOptions = SessionOptions()
     ) async -> ProcessSession {
         var session = ProcessSession(
             kind: .spawn(config),
@@ -2458,6 +2472,7 @@ public final class Engine {
             lastKnownPID: 0,
             armingState: .armed(matchPattern: matchPattern, armedAt: Date())
         )
+        session.options = options
         session.lastArmPattern = matchPattern
         createSession(session)
         announceArmedSessionIfCollaborative(session)
@@ -3279,6 +3294,10 @@ public final class Engine {
 
     public func updateSpawnConfig(ofSessionID id: UUID, to config: SpawnConfig) {
         updateSession(id: id) { $0.kind = .spawn(config) }
+    }
+
+    public func updateSessionOptions(ofSessionID id: UUID, to options: SessionOptions) {
+        updateSession(id: id) { $0.options = options }
     }
 
     public func updateSession(id: UUID, _ mutate: (inout ProcessSession) -> Void) {

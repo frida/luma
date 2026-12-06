@@ -1,20 +1,27 @@
 import LumaCore
 import SwiftUI
 
-struct SpawnOptionsSheet: View {
+/// Edits a session's settings after it exists: for a spawn session its spawn
+/// options, and for every session the Frida attach options. Both apply the next
+/// time the session is (re)established, as spawn options always have.
+struct SessionSettingsSheet: View {
     let engine: Engine
-    let sessionID: UUID
-    let config: SpawnConfig
+    let session: ProcessSession
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var options: SpawnOptions
+    @State private var spawnOptions: SpawnOptions
+    @State private var sessionOptions: SessionOptions
 
-    init(engine: Engine, sessionID: UUID, config: SpawnConfig) {
+    init(engine: Engine, session: ProcessSession) {
         self.engine = engine
-        self.sessionID = sessionID
-        self.config = config
-        self._options = State(initialValue: SpawnOptions(config))
+        self.session = session
+        if case .spawn(let config) = session.kind {
+            _spawnOptions = State(initialValue: SpawnOptions(config))
+        } else {
+            _spawnOptions = State(initialValue: SpawnOptions())
+        }
+        _sessionOptions = State(initialValue: session.options)
     }
 
     var body: some View {
@@ -27,7 +34,7 @@ struct SpawnOptionsSheet: View {
 
     private var desktopLayout: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Spawn Options")
+            Text("Session Options")
                 .font(.title2.bold())
                 .padding(.horizontal)
                 .padding(.top)
@@ -50,7 +57,7 @@ struct SpawnOptionsSheet: View {
     #if !os(macOS)
         private var compactLayout: some View {
             formContent
-                .navigationTitle("Spawn Options")
+                .navigationTitle("Session Options")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -65,18 +72,22 @@ struct SpawnOptionsSheet: View {
 
     private var formContent: some View {
         Form {
-            Section("Target") {
-                targetRow
+            if case .spawn(let config) = session.kind {
+                Section("Target") {
+                    targetRow(config.target)
+                }
+                SpawnOptionsSections(
+                    options: $spawnOptions, target: TargetPickerView.SpawnSubmode(config.target), style: .fixed)
             }
 
-            SpawnOptionsSections(options: $options, target: TargetPickerView.SpawnSubmode(config.target), style: .fixed)
+            SessionOptionsSections(options: $sessionOptions)
         }
         .formStyle(.grouped)
     }
 
     @ViewBuilder
-    private var targetRow: some View {
-        switch config.target {
+    private func targetRow(_ target: SpawnConfig.Target) -> some View {
+        switch target {
         case .application(let identifier, let name, _):
             LabeledContent("Application") {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -96,7 +107,10 @@ struct SpawnOptionsSheet: View {
     }
 
     private func save() {
-        engine.updateSpawnConfig(ofSessionID: sessionID, to: options.config(launching: config.target))
+        if case .spawn(let config) = session.kind {
+            engine.updateSpawnConfig(ofSessionID: session.id, to: spawnOptions.config(launching: config.target))
+        }
+        engine.updateSessionOptions(ofSessionID: session.id, to: sessionOptions)
         dismiss()
     }
 }

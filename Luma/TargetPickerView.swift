@@ -27,9 +27,9 @@ struct TargetPickerView: View {
     #endif
 
     let reason: String?
-    let onSpawn: (Device, SpawnConfig) -> Void
-    let onAttach: (Device, ProcessDetails) -> Void
-    let onArm: (Device, SpawnConfig, String) -> Void
+    let onSpawn: (Device, SpawnConfig, SessionOptions) -> Void
+    let onAttach: (Device, ProcessDetails, SessionOptions) -> Void
+    let onArm: (Device, SpawnConfig, String, SessionOptions) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -47,6 +47,9 @@ struct TargetPickerView: View {
 
     @State private var mode: Mode = .attach
     @State private var spawnSubmode: SpawnSubmode = .application
+
+    @State private var sessionOptions: SessionOptions
+    @State private var sessionOptionsExpanded = false
 
     @State private var gadgetFlavor: GadgetFlavor?
     @State private var commitTask: Task<Void, Never>?
@@ -92,9 +95,10 @@ struct TargetPickerView: View {
         engine: Engine,
         deviceManager: DeviceManager,
         reason: String? = nil,
-        onSpawn: @escaping (Device, SpawnConfig) -> Void,
-        onAttach: @escaping (Device, ProcessDetails) -> Void,
-        onArm: @escaping (Device, SpawnConfig, String) -> Void
+        onSpawn: @escaping (Device, SpawnConfig, SessionOptions) -> Void,
+        onAttach: @escaping (Device, ProcessDetails, SessionOptions) -> Void,
+        onArm: @escaping (Device, SpawnConfig, String, SessionOptions) -> Void,
+        initialSessionOptions: SessionOptions = SessionOptions()
     ) {
         self.engine = engine
         self.deviceManager = deviceManager
@@ -102,6 +106,7 @@ struct TargetPickerView: View {
         self.onSpawn = onSpawn
         self.onAttach = onAttach
         self.onArm = onArm
+        self._sessionOptions = State(initialValue: initialSessionOptions)
         self._store = StateObject(wrappedValue: DeviceListModel(manager: deviceManager))
     }
 
@@ -336,9 +341,42 @@ struct TargetPickerView: View {
             case .attach:
                 processDetailPane(for: device)
             }
+
+            sessionOptionsBar
         }
         .task(id: device.id) {
             await loadGadget(for: device)
+        }
+    }
+
+    @ViewBuilder
+    private var sessionOptionsBar: some View {
+        Divider()
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) { sessionOptionsExpanded.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(sessionOptionsExpanded ? 90 : 0))
+                Text("Session Options")
+                Spacer()
+                Text(sessionOptions.summary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+        }
+        .buttonStyle(.plain)
+
+        if sessionOptionsExpanded {
+            Form {
+                SessionOptionsSections(options: $sessionOptions)
+            }
+            .frame(maxHeight: 320)
         }
     }
 
@@ -977,7 +1015,7 @@ struct TargetPickerView: View {
     private func triggerSpawn() {
         guard let device = selectedDevice, let config = currentSpawnConfig() else { return }
         commit(on: device) {
-            onSpawn(device, config)
+            onSpawn(device, config, sessionOptions)
         }
     }
 
@@ -995,7 +1033,7 @@ struct TargetPickerView: View {
             stdio: .pipe,
             autoResume: armAutoResume
         )
-        onArm(device, config, pattern)
+        onArm(device, config, pattern, sessionOptions)
         dismiss()
     }
 
@@ -1043,7 +1081,7 @@ struct TargetPickerView: View {
     private func attach(to device: Device, process: ProcessDetails) {
         commit(on: device) {
             pickerState?.lastSelectedProcessName = process.name
-            onAttach(device, process)
+            onAttach(device, process, sessionOptions)
         }
     }
 

@@ -3,25 +3,35 @@ import Foundation
 import Gtk
 import LumaCore
 
+/// Edits a session's settings after it exists: for a spawn session its spawn
+/// options, and for every session the Frida attach options. Both apply the next
+/// time the session is (re)established, as spawn options always have.
 @MainActor
-final class SpawnOptionsDialog {
+final class SessionSettingsDialog {
     private let engine: Engine
-    private let sessionID: UUID
-    private let target: SpawnConfig.Target
+    private let session: ProcessSession
     private let dialog: Adw.Dialog
-    private let form: SpawnOptionsForm
+    private let spawnForm: SpawnOptionsForm?
+    private let sessionForm: SessionOptionsForm
 
-    init(engine: Engine, sessionID: UUID, config: SpawnConfig) {
+    init(engine: Engine, session: ProcessSession) {
         self.engine = engine
-        self.sessionID = sessionID
-        self.target = config.target
+        self.session = session
 
         dialog = Adw.Dialog()
-        dialog.set(title: "Spawn Options")
+        dialog.set(title: "Session Options")
         dialog.set(followsContentSize: true)
 
-        form = SpawnOptionsForm(target: TargetPicker.SpawnSubmode(config.target))
-        form.prefill(from: config)
+        if case .spawn(let config) = session.kind {
+            let form = SpawnOptionsForm(target: TargetPicker.SpawnSubmode(config.target))
+            form.prefill(from: config)
+            spawnForm = form
+        } else {
+            spawnForm = nil
+        }
+
+        sessionForm = SessionOptionsForm()
+        sessionForm.prefill(from: session.options)
 
         layOut()
     }
@@ -38,11 +48,15 @@ final class SpawnOptionsDialog {
         content.marginTop = 12
         content.marginBottom = 12
         content.setSizeRequest(width: 520, height: -1)
-        content.append(child: SpawnOptionsForm.section(
-            title: "Target",
-            content: { $0.append(child: makeTargetSummary()) }
-        ))
-        content.append(child: form.widget)
+
+        if case .spawn(let config) = session.kind, let spawnForm {
+            content.append(child: SpawnOptionsForm.section(
+                title: "Target",
+                content: { $0.append(child: self.makeTargetSummary(config.target)) }
+            ))
+            content.append(child: spawnForm.widget)
+        }
+        content.append(child: sessionForm.widget)
 
         let scroll = ScrolledWindow()
         scroll.set(child: content)
@@ -57,7 +71,7 @@ final class SpawnOptionsDialog {
         dialog.set(child: toolbarView)
     }
 
-    private func makeTargetSummary() -> Box {
+    private func makeTargetSummary(_ target: SpawnConfig.Target) -> Box {
         let summary = Box(orientation: .vertical, spacing: 2)
         summary.marginStart = 12
         summary.marginEnd = 12
@@ -109,7 +123,10 @@ final class SpawnOptionsDialog {
     }
 
     private func save() {
-        engine.updateSpawnConfig(ofSessionID: sessionID, to: form.config(launching: target))
+        if case .spawn(let config) = session.kind, let spawnForm {
+            engine.updateSpawnConfig(ofSessionID: session.id, to: spawnForm.config(launching: config.target))
+        }
+        engine.updateSessionOptions(ofSessionID: session.id, to: sessionForm.options)
         close()
     }
 

@@ -16,7 +16,7 @@ struct PhoneSessionsListView: View {
 
     @State private var pendingKillSession: LumaCore.ProcessSession?
     @State private var pendingDeleteSession: LumaCore.ProcessSession?
-    @State private var spawnOptionsSession: LumaCore.ProcessSession?
+    @State private var sessionOptionsSession: LumaCore.ProcessSession?
     @State private var isShowingNotebook = false
     @State private var isShowingPlayground = false
     @State private var isShowingMissions = false
@@ -141,10 +141,8 @@ struct PhoneSessionsListView: View {
         .sheet(isPresented: $isShowingCustomInstruments) {
             PhoneCustomInstrumentsSheet(engine: engine)
         }
-        .sheet(item: $spawnOptionsSession) { session in
-            if case .spawn(let config) = session.kind {
-                SpawnOptionsSheet(engine: engine, sessionID: session.id, config: config)
-            }
+        .sheet(item: $sessionOptionsSession) { session in
+            SessionSettingsSheet(engine: engine, session: session)
         }
         .sheet(
                 item: Binding(
@@ -162,7 +160,10 @@ struct PhoneSessionsListView: View {
                     }(),
                     onSpawn: handleSpawn,
                     onAttach: handleAttach,
-                    onArm: handleArm
+                    onArm: handleArm,
+                    initialSessionOptions: {
+                        if case .reestablish(let session, _) = ctx { session.options } else { SessionOptions() }
+                    }()
                 )
             }
             .confirmationDialog(
@@ -249,9 +250,9 @@ struct PhoneSessionsListView: View {
                             .tint(.blue)
                         }
 
-                        if case .spawn = session.kind, engine.canTakeHosting(session) {
+                        if engine.canTakeHosting(session) {
                             Button {
-                                spawnOptionsSession = session
+                                sessionOptionsSession = session
                             } label: {
                                 Label("Options", systemImage: "slider.horizontal.3")
                             }
@@ -311,25 +312,26 @@ struct PhoneSessionsListView: View {
         }
     }
 
-    private func handleSpawn(device: Device, config: SpawnConfig) {
+    private func handleSpawn(device: Device, config: SpawnConfig, options: SessionOptions) {
         Task { @MainActor in
-            let session = engine.prepareSpawnSession(device: device, config: config)
+            let session = engine.prepareSpawnSession(device: device, config: config, options: options)
             _ = try? await engine.spawnAndAttach(device: device, session: session)
         }
     }
 
-    private func handleArm(device: Device, config: SpawnConfig, regex: String) {
+    private func handleArm(device: Device, config: SpawnConfig, regex: String, options: SessionOptions) {
         Task { @MainActor in
             let session = await engine.armNewSession(
                 device: device,
                 config: config,
-                matchPattern: regex
+                matchPattern: regex,
+                options: options
             )
             path.append(.session(session.id))
         }
     }
 
-    private func handleAttach(device: Device, proc: ProcessDetails) {
+    private func handleAttach(device: Device, proc: ProcessDetails, options: SessionOptions) {
         let ctx = picker.context
 
         Task { @MainActor in
@@ -346,7 +348,7 @@ struct PhoneSessionsListView: View {
                 return nil
             }()
 
-            let session = engine.prepareAttachSession(device: device, process: proc, reusing: reused)
+            let session = engine.prepareAttachSession(device: device, process: proc, options: options, reusing: reused)
             _ = try? await engine.attach(device: device, process: proc, session: session)
 
             path.append(.session(session.id))

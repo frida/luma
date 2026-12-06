@@ -9,9 +9,9 @@ import Pango
 
 @MainActor
 final class TargetPicker {
-    typealias OnAttach = (_ device: Frida.Device, _ process: ProcessDetails) -> Void
-    typealias OnSpawn = (_ device: Frida.Device, _ config: SpawnConfig) -> Void
-    typealias OnArm = (_ device: Frida.Device, _ config: SpawnConfig, _ regex: String) -> Void
+    typealias OnAttach = (_ device: Frida.Device, _ process: ProcessDetails, _ options: SessionOptions) -> Void
+    typealias OnSpawn = (_ device: Frida.Device, _ config: SpawnConfig, _ options: SessionOptions) -> Void
+    typealias OnArm = (_ device: Frida.Device, _ config: SpawnConfig, _ regex: String, _ options: SessionOptions) -> Void
 
     private let parent: Gtk.Window
     private let engine: Engine
@@ -75,6 +75,8 @@ final class TargetPicker {
     private let appFormBox: Box
     private let programFormBox: Box
 
+    private let sessionOptionsForm: SessionOptionsForm
+
     private let armPane: Box
     private let armRegexEntry: Entry
     private let armDisplayNameEntry: Entry
@@ -125,7 +127,8 @@ final class TargetPicker {
         reason: String? = nil,
         onAttach: @escaping OnAttach,
         onSpawn: @escaping OnSpawn,
-        onArm: @escaping OnArm
+        onArm: @escaping OnArm,
+        initialOptions: SessionOptions = SessionOptions()
     ) {
         self.parent = parent
         self.engine = engine
@@ -205,6 +208,9 @@ final class TargetPicker {
 
         appSpawnOptionsForm = SpawnOptionsForm(target: .application)
         programSpawnOptionsForm = SpawnOptionsForm(target: .program)
+
+        sessionOptionsForm = SessionOptionsForm()
+        sessionOptionsForm.prefill(from: initialOptions)
 
         modeStack = Box(orientation: .vertical, spacing: 0)
         attachPane = Box(orientation: .vertical, spacing: 0)
@@ -307,6 +313,7 @@ final class TargetPicker {
         rightPane.append(child: modeHeader)
         rightPane.append(child: Separator(orientation: .horizontal))
         rightPane.append(child: modeStack)
+        rightPane.append(child: buildSessionOptionsBar())
         paned.endChild = WidgetRef(rightPane)
         paned.shrinkEndChild = false
         paned.hexpand = true
@@ -842,6 +849,28 @@ final class TargetPicker {
             ))
             container.append(child: form.widget)
         }
+
+        return container
+    }
+
+    private func buildSessionOptionsBar() -> Box {
+        let container = Box(orientation: .vertical, spacing: 0)
+        container.append(child: Separator(orientation: .horizontal))
+
+        let scroll = ScrolledWindow()
+        scroll.set(child: sessionOptionsForm.widget)
+        scroll.propagateNaturalHeight = true
+        scroll.maxContentHeight = 300
+        scroll.setPolicy(hscrollbarPolicy: .never, vscrollbarPolicy: .automatic)
+
+        let expander = Expander(label: "Session Options")
+        expander.add(cssClass: "luma-spawn-expander")
+        expander.marginStart = 12
+        expander.marginEnd = 12
+        expander.marginTop = 8
+        expander.marginBottom = 8
+        expander.set(child: scroll)
+        container.append(child: expander)
 
         return container
     }
@@ -1504,13 +1533,15 @@ final class TargetPicker {
         guard commitTask == nil, let device = currentDevice(), let process = selectedProcess else { return }
         pickerState.lastSelectedProcessName = process.name
         persistState()
-        commit(on: device) { [onAttach] in onAttach(device, process) }
+        let options = sessionOptionsForm.options
+        commit(on: device) { [onAttach] in onAttach(device, process, options) }
     }
 
     private func commitSpawn() {
         guard commitTask == nil, let device = currentDevice(), let config = currentSpawnConfig() else { return }
         persistState()
-        commit(on: device) { [onSpawn] in onSpawn(device, config) }
+        let options = sessionOptionsForm.options
+        commit(on: device) { [onSpawn] in onSpawn(device, config, options) }
     }
 
     private func commitArm() {
@@ -1528,7 +1559,7 @@ final class TargetPicker {
             autoResume: armAutoResumeSwitch.active
         )
         persistState()
-        onArm(device, config, pattern)
+        onArm(device, config, pattern, sessionOptionsForm.options)
         cancelLoadingTasks()
         _ = dialog.close()
     }

@@ -336,32 +336,36 @@ private struct ProjectContentView: View {
                     nil
                 }
             }(),
-            onSpawn: handleSpawn(device:config:),
-            onAttach: handleAttach(device:proc:),
-            onArm: handleArm(device:config:regex:)
+            onSpawn: handleSpawn(device:config:options:),
+            onAttach: handleAttach(device:proc:options:),
+            onArm: handleArm(device:config:regex:options:),
+            initialSessionOptions: {
+                if case .reestablish(let session, _) = context { session.options } else { SessionOptions() }
+            }()
         )
     }
 
-    private func handleSpawn(device: Device, config: SpawnConfig) {
+    private func handleSpawn(device: Device, config: SpawnConfig, options: SessionOptions) {
         Task { @MainActor in
-            let session = engine.prepareSpawnSession(device: device, config: config)
+            let session = engine.prepareSpawnSession(device: device, config: config, options: options)
             engine.selectedSidebarItem = .session(session.id)
             _ = try? await engine.spawnAndAttach(device: device, session: session)
         }
     }
 
-    private func handleArm(device: Device, config: SpawnConfig, regex: String) {
+    private func handleArm(device: Device, config: SpawnConfig, regex: String, options: SessionOptions) {
         Task { @MainActor in
             let session = await engine.armNewSession(
                 device: device,
                 config: config,
-                matchPattern: regex
+                matchPattern: regex,
+                options: options
             )
             engine.selectedSidebarItem = .session(session.id)
         }
     }
 
-    private func handleAttach(device: Device, proc: ProcessDetails) {
+    private func handleAttach(device: Device, proc: ProcessDetails, options: SessionOptions) {
         let pickerContext = picker.context
 
         Task { @MainActor in
@@ -375,7 +379,7 @@ private struct ProjectContentView: View {
             let reusedFromReestablish: LumaCore.ProcessSession? =
                 if case .reestablish(let session, _) = pickerContext { session } else { nil }
 
-            let session = engine.prepareAttachSession(device: device, process: proc, reusing: reusedFromReestablish)
+            let session = engine.prepareAttachSession(device: device, process: proc, options: options, reusing: reusedFromReestablish)
             engine.selectedSidebarItem = .session(session.id)
 
             _ = try? await engine.attach(device: device, process: proc, session: session)
