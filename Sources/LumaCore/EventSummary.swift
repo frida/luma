@@ -174,6 +174,7 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
     case instrument
     case spawnGating
     case engine
+    case syscall
 
     public init(_ source: RuntimeEvent.Source) {
         switch source {
@@ -183,7 +184,7 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
         case .repl: self = .repl
         case .instrument: self = .instrument
         case .spawnGating: self = .spawnGating
-        case .engine: self = .engine
+        case .engine(let subsystem): self = subsystem == "kernel-syscalls" ? .syscall : .engine
         }
     }
 
@@ -196,6 +197,7 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
         case .instrument: return "Instruments"
         case .spawnGating: return "Spawn Gating"
         case .engine: return "Engine"
+        case .syscall: return "Syscalls"
         }
     }
 }

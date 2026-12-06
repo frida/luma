@@ -529,6 +529,9 @@ public struct RuntimeEvent: Identifiable, Sendable {
 
     public static func text(ofRawMessage message: Any) -> String {
         let envelope = message as? [String: Any]
+        if let envelope, envelope["type"] as? String == "syscall" {
+            return syscallSummary(envelope)
+        }
         let sent = envelope?["type"] as? String == "send" ? envelope?["payload"] ?? message : message
         if let text = sent as? String {
             return text
@@ -539,6 +542,17 @@ public struct RuntimeEvent: Identifiable, Sendable {
             return String(describing: sent)
         }
         return String(decoding: json, as: UTF8.self)
+    }
+
+    private static func syscallSummary(_ message: [String: Any]) -> String {
+        let name = message["name"] as? String ?? "syscall"
+        let paths = (message["paths"] as? [String]).map { " " + $0.joined(separator: " ") } ?? ""
+        if message["phase"] as? String == "exit" {
+            let ret = message["ret"].map { "\($0)" } ?? "?"
+            return "← \(name) = \(ret)\(paths)"
+        }
+        let args = (message["args"] as? [String]) ?? []
+        return "→ \(name)(\(args.joined(separator: ", ")))\(paths)"
     }
 
     private static func serializableMessage(_ message: Any) -> Any {

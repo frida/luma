@@ -26,6 +26,7 @@ public final class Engine {
 
     public private(set) var processNodes: [ProcessNode] = []
     private var drainServices: [String: SystemDrainService] = [:]
+    private var syscallTraces: [String: KernelSyscallTrace] = [:]
     public private(set) var descriptors: [InstrumentDescriptor] = []
     private var descriptorsByID: [String: InstrumentDescriptor] = [:]
 
@@ -1705,6 +1706,9 @@ public final class Engine {
         for service in drainServices.values { await service.shutdown() }
         drainServices.removeAll()
 
+        for trace in syscallTraces.values { await trace.shutdown() }
+        syscallTraces.removeAll()
+
         await collaboration.stop()
         await storefront.stop()
     }
@@ -2319,6 +2323,7 @@ public final class Engine {
                 dropTransientChildren(of: instance.id)
             }
             retireDrainService(deviceID: node.deviceID)
+            retireSyscallTrace(deviceID: node.deviceID)
             updateSession(id: sid) { $0.phase = .idle }
             rebuildAddressAnnotations(sessionID: sid)
         }
@@ -2337,6 +2342,77 @@ public final class Engine {
         guard !processNodes.contains(where: { $0.deviceID == deviceID }) else { return }
         guard let service = drainServices.removeValue(forKey: deviceID) else { return }
         Task { await service.shutdown() }
+    }
+
+    public func startSyscallTrace(sessionID: UUID) async throws {
+        guard let node = node(forSessionID: sessionID) else {
+            throw LumaCoreError.invalidOperation("No attached process for this session")
+        }
+        try await syscallTrace(for: node.device).addTarget(pid: UInt32(truncatingIfNeeded: node.pid))
+    }
+
+    public func stopSyscallTrace(sessionID: UUID) async {
+        guard let node = node(forSessionID: sessionID), let trace = syscallTraces[node.deviceID] else { return }
+        await trace.removeTarget(pid: UInt32(truncatingIfNeeded: node.pid))
+        retireSyscallTrace(deviceID: node.deviceID)
+    }
+
+    public func isSyscallTracing(sessionID: UUID) -> Bool {
+        guard let node = node(forSessionID: sessionID), let trace = syscallTraces[node.deviceID] else { return false }
+        return trace.isTracing
+    }
+
+    public func canTraceSyscalls(sessionID: UUID) -> Bool {
+        node(forSessionID: sessionID)?.device.type == .usb
+    }
+
+    private func syscallTrace(for device: Device) -> KernelSyscallTrace {
+        if let existing = syscallTraces[device.id] {
+            return existing
+        }
+        let deviceID = device.id
+        let trace = KernelSyscallTrace(device: device)
+        trace.onRecord = { [weak self] record in
+            self?.routeSyscallRecord(record, deviceID: deviceID)
+        }
+        syscallTraces[deviceID] = trace
+        return trace
+    }
+
+    private func retireSyscallTrace(deviceID: String) {
+        guard !processNodes.contains(where: { $0.deviceID == deviceID }) else { return }
+        guard let trace = syscallTraces.removeValue(forKey: deviceID) else { return }
+        Task { await trace.shutdown() }
+    }
+
+    private func routeSyscallRecord(_ record: KernelSyscallTrace.Record, deviceID: String) {
+        guard let node = processNodes.first(where: { $0.deviceID == deviceID && UInt64($0.pid) == UInt64(record.pid) }) else { return }
+        var event = RuntimeEvent(
+            source: .engine(subsystem: "kernel-syscalls"),
+            payload: .raw(message: Self.syscallMessage(record), data: nil))
+        event.sessionID = node.sessionID
+        _events.yield(event)
+    }
+
+    private static func syscallMessage(_ record: KernelSyscallTrace.Record) -> [String: Any] {
+        var message: [String: Any] = [
+            "type": "syscall",
+            "phase": record.phase.rawValue,
+            "name": record.name,
+            "nr": Int(record.number),
+            "tid": record.tid,
+            "pid": record.pid,
+        ]
+        switch record.phase {
+        case .enter:
+            message["args"] = record.arguments.map { String(format: "0x%llx", $0) }
+        case .exit:
+            if let ret = record.returnValue { message["ret"] = ret }
+        }
+        if !record.paths.isEmpty {
+            message["paths"] = record.paths
+        }
+        return message
     }
 
     public func armSession(id: UUID, matchPattern: String) async {

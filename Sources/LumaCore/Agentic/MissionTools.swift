@@ -24,6 +24,7 @@ public enum MissionTools {
         registerSummarizeRecentEvents(in: catalog, engine: engine)
         registerWaitForEvent(in: catalog, engine: engine)
         registerReadEvent(in: catalog, engine: engine)
+        registerSyscallTrace(in: catalog, engine: engine)
         registerResolveSymbol(in: catalog, engine: engine)
         registerDisassemble(in: catalog, engine: engine)
         registerR2Cmd(in: catalog, engine: engine)
@@ -624,6 +625,49 @@ public enum MissionTools {
             await engine.disarmSession(id: sessionID)
             let payload: [String: Any] = ["session_id": sessionID.uuidString]
             return makeResult(jsonObject: payload, summary: "Disarmed session")
+        }
+    }
+
+    private static func registerSyscallTrace(in catalog: ToolCatalog, engine: Engine) {
+        let startSpec = ActionSpec(
+            name: "start_syscall_trace",
+            description:
+                "Start passive kernel syscall tracing for a session's process (iOS/Darwin, via the Fruity syscall-trace service). It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), and paths for path-valued arguments. Stop it with stop_syscall_trace.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: startSpec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            do {
+                try await engine.startSyscallTrace(sessionID: sessionID)
+            } catch {
+                return errorResult("could not start syscall trace: \(error.localizedDescription)")
+            }
+            let payload: [String: Any] = ["session_id": sessionID.uuidString, "tracing": true]
+            return makeResult(jsonObject: payload, summary: "Started kernel syscall trace")
+        }
+
+        let stopSpec = ActionSpec(
+            name: "stop_syscall_trace",
+            description: "Stop kernel syscall tracing for a session's process. Already-logged syscall events stay in the event log.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: stopSpec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            await engine.stopSyscallTrace(sessionID: sessionID)
+            let payload: [String: Any] = ["session_id": sessionID.uuidString, "tracing": false]
+            return makeResult(jsonObject: payload, summary: "Stopped kernel syscall trace")
         }
     }
 
