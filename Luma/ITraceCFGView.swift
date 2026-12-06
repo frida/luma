@@ -1560,6 +1560,7 @@ private final class MenuActionBox {
 
 struct ITraceCFGView: View {
     let graph: CFGGraph
+    let readerOpening: Int
     let currentSection: Int
     let blockBytes: (UInt64) -> Data?
     let registerInfo: (CFGGraph.NodeKey) -> NodeRegisterInfo?
