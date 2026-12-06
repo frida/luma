@@ -2106,10 +2106,11 @@ public final class ProcessNode: Identifiable {
         script.post(["type": "itrace:ack:\(token)", "drain": drain.agentMode])
     }
 
-    // The agent is blocked awaiting this ack before it arms Stalker, so the
+    // A negotiated trace blocks awaiting this ack before it arms Stalker, so the
     // out-of-process remap (which may crash the target) is established here,
-    // while the buffer is still intact. task_for_pid capability is fixed per
-    // target, so a single denial disqualifies system draining for good.
+    // while the target is held and the buffer is intact. A deferred trace cannot
+    // block, so its buffer is mapped while the target runs, which can fail; the
+    // agent is told the fallback in the ack and drains in-agent instead.
     private func negotiateDrain(sessionId: String, bufferLocation: String) async -> Drain {
         guard let drainService,
             await drainService.openBuffer(sessionId: sessionId, location: bufferLocation)

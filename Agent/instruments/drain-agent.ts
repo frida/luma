@@ -2,12 +2,14 @@ import { TraceBuffer, TraceBufferReader } from "frida-itrace";
 import { ProcessSymbolicator } from "../core/process-symbolicator.js";
 
 const readers = new Map<string, TraceBufferReader>();
+const trackedTargets = new Set<number>();
 const symbolicators = new Map<number, ProcessSymbolicator>();
 let cachedSharedCache: SharedCache | null = null;
 
 rpc.exports = {
     openBuffer(sessionId: string, location: string) {
         const buffer = TraceBuffer.open(location);
+        trackedTargets.add(JSON.parse(location).pid);
         readers.set(sessionId, new TraceBufferReader(buffer));
     },
 
@@ -71,6 +73,10 @@ rpc.exports = {
             symbolicator.dispose();
         }
         symbolicators.clear();
+        for (const pid of trackedTargets) {
+            TraceBuffer.forgetTarget(pid);
+        }
+        trackedTargets.clear();
     },
 };
 

@@ -121,6 +121,8 @@ export class Trace {
 
     #drainMode: DrainMode = "in-agent";
     #reader: TraceBufferReader | null = null;
+    #requestStop: (() => void) | null = null;
+    #stopped = false;
     #drainTimer: ReturnType<typeof setInterval> | null = null;
     #bytesDrained = 0;
 
@@ -141,14 +143,20 @@ export class Trace {
     }
 
     start(details: StartDetails, requestStop: () => void, negotiate = true): void {
+        this.#requestStop = requestStop;
         this.#drainMode = negotiate ? this.#negotiateDrain(details) : this.#announceDeferred(details);
         if (this.#drainMode === "in-agent") {
-            this.#reader = new TraceBufferReader(this.#buffer);
+            this.#enableInAgentDrain();
         }
         this.#session.open();
-        if (this.#reader !== null) {
-            this.#startDrainTimer(this.#reader, requestStop);
+    }
+
+    #enableInAgentDrain(): void {
+        if (this.#reader !== null || this.#requestStop === null || this.#stopped) {
+            return;
         }
+        this.#reader = new TraceBufferReader(this.#buffer);
+        this.#startDrainTimer(this.#reader, this.#requestStop);
     }
 
     applyProbes(next: ProbeOptions): void {
@@ -159,6 +167,7 @@ export class Trace {
     }
 
     stop(): void {
+        this.#stopped = true;
         if (this.#drainTimer !== null) {
             clearInterval(this.#drainTimer);
             this.#drainTimer = null;
@@ -187,14 +196,22 @@ export class Trace {
         return drain;
     }
 
-    // Arms the trace without waiting for the host's drain decision, for a trace
+    // Arms the trace without blocking on the host's drain decision, for a trace
     // started off the message loop — a thread the observer caught at an
-    // early-launch moment the target cannot answer the agent in. The host still
-    // drains the buffer out-of-process, which reads the trace whether or not the
-    // target's own thread ever runs again, so the agent takes no reader of its
-    // own and leaves the whole buffer to the host.
+    // early-launch moment the target cannot answer the agent in. The host
+    // usually drains the buffer out-of-process, so the agent takes no reader and
+    // leaves the whole buffer to the host. But mapping the buffer out-of-process
+    // can fail for a buffer armed while the target runs, and then the host falls
+    // back to in-agent draining: its ack says so, and the agent starts reading,
+    // so a deferred trace is captured either way.
     #announceDeferred(details: StartDetails): DrainMode {
-        this.#announce(details);
+        const token = this.#announce(details);
+        recv("itrace:ack:" + token, message => {
+            if (message.drain === "in-agent") {
+                this.#drainMode = "in-agent";
+                this.#enableInAgentDrain();
+            }
+        });
         return "system";
     }
 

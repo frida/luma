@@ -23,7 +23,6 @@ public final class SystemDrainService {
             try await script.exports.openBuffer(sessionId, location)
             return true
         } catch {
-            capable = false
             return false
         }
     }
