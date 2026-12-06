@@ -15,6 +15,7 @@ struct TraceSetupSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TraceNewThreadsToggle(followsNewThreads: $setup.followsNewThreads)
+            TraceFromModuleLoadField(module: $setup.tracesFromModuleLoad)
             TraceSampleList(samples: $setup.samples, registers: registers)
             TracePatchList(patches: $setup.patches, site: patchSite)
         }
@@ -28,6 +29,30 @@ private struct TraceNewThreadsToggle: View {
         VStack(alignment: .leading, spacing: 2) {
             Toggle("Trace new threads as they start", isOn: $followsNewThreads)
             Text("Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct TraceFromModuleLoadField: View {
+    @Binding var module: String?
+
+    private var text: Binding<String> {
+        Binding(
+            get: { module ?? "" },
+            set: { newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                module = trimmed.isEmpty ? nil : trimmed
+            })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            TextField("Trace from the load of module…", text: text)
+                .textFieldStyle(.roundedBorder)
+            Text("Arms a thread trace the moment the named module loads, before its initializers run, so a module that inspects the process from a static initializer at launch is caught.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

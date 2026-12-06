@@ -4,16 +4,18 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
     public var syscallArguments: TraceSyscallArguments
     public var followsNewThreads: Bool
+    public var tracesFromModuleLoad: String?
     public var samples: [TraceSample]
     public var patches: [TracePatch]
 
     public init(
         scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, followsNewThreads: Bool = false,
-        samples: [TraceSample] = [], patches: [TracePatch] = []
+        tracesFromModuleLoad: String? = nil, samples: [TraceSample] = [], patches: [TracePatch] = []
     ) {
         self.scope = scope
         self.syscallArguments = syscallArguments
         self.followsNewThreads = followsNewThreads
+        self.tracesFromModuleLoad = tracesFromModuleLoad
         self.samples = samples
         self.patches = patches
     }
@@ -22,6 +24,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         case scope
         case syscallArguments = "syscall_arguments"
         case followsNewThreads = "follows_new_threads"
+        case tracesFromModuleLoad = "traces_from_module_load"
         case samples
         case patches
     }
@@ -32,6 +35,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         scope = try c.decode(TraceScope.self, forKey: .scope)
         syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
         followsNewThreads = try c.decodeIfPresent(Bool.self, forKey: .followsNewThreads) ?? false
+        tracesFromModuleLoad = try c.decodeIfPresent(String.self, forKey: .tracesFromModuleLoad)
         samples = try c.decode([TraceSample].self, forKey: .samples)
         patches = try c.decode([TracePatch].self, forKey: .patches)
     }

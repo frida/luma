@@ -4598,6 +4598,9 @@ public final class Engine {
         if config.traceSetup.followsNewThreads {
             dict["newThreadTrace"] = ["buffer": (config.lastThreadTraceBuffer ?? TraceBuffer()).agentJSON]
         }
+        if let module = config.traceSetup.tracesFromModuleLoad {
+            dict["fromModuleLoad"] = ["module": module, "buffer": (config.lastThreadTraceBuffer ?? TraceBuffer()).agentJSON]
+        }
         return dict
     }
 

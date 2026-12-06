@@ -9,11 +9,17 @@ interface TracerConfig {
     hooks: TracerHookConfig[];
     threadTraces?: ThreadTraceConfig[];
     newThreadTrace?: NewThreadTraceConfig | null;
+    fromModuleLoad?: FromModuleLoadConfig | null;
     traceSetup: TraceSetupConfig;
     callCounters?: Record<string, number>;
 }
 
 interface NewThreadTraceConfig {
+    buffer: BufferOptions;
+}
+
+interface FromModuleLoadConfig {
+    module: string;
     buffer: BufferOptions;
 }
 
@@ -85,6 +91,9 @@ class Tracer {
     #autoThreadTraces = new Set<string>();
     #newThreadTrace: NewThreadTraceConfig | null = null;
     #unfollowNewThreads: (() => void) | null = null;
+    #moduleLoadTraces = new Set<string>();
+    #fromModuleLoad: FromModuleLoadConfig | null = null;
+    #moduleObserver: ModuleObserver | null = null;
     #post: (type: string, payload: object, data?: ArrayBuffer | null) => void;
     #started = Date.now();
 
@@ -104,6 +113,7 @@ class Tracer {
 
     async dispose() {
         this.#applyNewThreadTrace(null);
+        this.#applyFromModuleLoad(null);
 
         for (const [, hook] of this.#hooks) {
             hook[0]();
@@ -178,6 +188,7 @@ class Tracer {
         }
         this.#applyThreadTraces(next.threadTraces ?? []);
         this.#applyNewThreadTrace(next.newThreadTrace ?? null);
+        this.#applyFromModuleLoad(next.fromModuleLoad ?? null);
     }
 
     async #attachHook(hookConfig: TracerHookConfig): Promise<Hook> {
@@ -398,7 +409,7 @@ class Tracer {
         const desired = new Set(next.map(t => t.id));
 
         for (const [sessionId, trace] of this.#activeTraces) {
-            if (trace.origin.kind === "thread" && !desired.has(sessionId) && !this.#autoThreadTraces.has(sessionId)) {
+            if (trace.origin.kind === "thread" && !desired.has(sessionId) && !this.#autoThreadTraces.has(sessionId) && !this.#moduleLoadTraces.has(sessionId)) {
                 this.#stopTrace(sessionId);
             }
         }
@@ -438,22 +449,52 @@ class Tracer {
 
     #traceNewThread(threadId: number, threadName: string | null) {
         const config = this.#newThreadTrace;
-        if (config === null) {
+        if (config !== null) {
+            this.#startAutoThreadTrace(threadId, threadName, config.buffer, this.#autoThreadTraces);
+        }
+    }
+
+    #applyFromModuleLoad(next: FromModuleLoadConfig | null) {
+        this.#fromModuleLoad = next;
+
+        if (next === null) {
+            this.#moduleObserver?.detach();
+            this.#moduleObserver = null;
+            for (const sessionId of [...this.#moduleLoadTraces]) {
+                this.#stopTrace(sessionId);
+            }
             return;
         }
+
+        if (this.#moduleObserver === null) {
+            this.#moduleObserver = Process.attachModuleObserver({
+                onAdded: module => this.#onModuleAdded(module),
+            });
+        }
+    }
+
+    #onModuleAdded(module: Module) {
+        const config = this.#fromModuleLoad;
+        if (config === null || module.name !== config.module) {
+            return;
+        }
+        this.#startAutoThreadTrace(Process.getCurrentThreadId(), null, config.buffer, this.#moduleLoadTraces);
+    }
+
+    #startAutoThreadTrace(threadId: number, threadName: string | null, buffer: BufferOptions, bucket: Set<string>) {
         for (const trace of this.#activeTraces.values()) {
             if (trace.origin.kind === "thread" && trace.origin.threadId === threadId) {
                 return;
             }
         }
         const sessionId = mintSessionId();
-        this.#autoThreadTraces.add(sessionId);
+        bucket.add(sessionId);
         this.#startTrace({
             sessionId,
             origin: { kind: "thread", threadId, threadName },
             target: { type: "thread", threadId },
             post: this.#post,
-            buffer: config.buffer,
+            buffer,
             scope: this.#config.traceSetup.scope,
             probes: this.#config.traceSetup,
         }, {}, false);
@@ -486,6 +527,7 @@ class Tracer {
         }
         this.#activeTraces.delete(sessionId);
         this.#autoThreadTraces.delete(sessionId);
+        this.#moduleLoadTraces.delete(sessionId);
         trace.stop();
     }
 }
