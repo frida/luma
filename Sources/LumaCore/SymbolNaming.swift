@@ -39,7 +39,7 @@ struct SymbolNaming: Sendable {
 
     private func display(of address: UInt64, live: SymbolicateResult?, layout: ModuleLayout, index: ModuleSymbolIndex) -> SymbolDisplay {
         let module = layout.module(containing: address)
-        let startsFunction = module.map { startsFunction(at: address, in: $0, index: index) } ?? false
+        let startsFunction = module.map { self.startsFunction(at: address, in: $0, index: index) } ?? false
         if let overlay = overlay(of: address, module: module, index: index) {
             return SymbolDisplay(
                 primary: overlay.title + offsetSuffix(overlay.offset),
