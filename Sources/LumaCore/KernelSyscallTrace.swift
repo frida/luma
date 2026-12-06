@@ -205,12 +205,13 @@ public final class KernelSyscallTrace {
 
         let symbols: [String: Any]
         do {
-            let reply = try await service.request(parameters: [
+            nonisolated(unsafe) let parameters: [String: Any] = [
                 "type": "resolve-symbols",
                 "pid": Int(pid),
                 "gen": mapGen,
                 "addresses": addresses.map { $0 as Any },
-            ])
+            ]
+            let reply = try await service.request(parameters: parameters)
             guard let dict = reply as? [String: Any] else {
                 return addresses.map { Frame(address: $0, module: nil, offset: nil) }
             }
