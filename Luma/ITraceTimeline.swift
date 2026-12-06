@@ -113,7 +113,7 @@ final class FlameChartView: PlatformView {
         context.saveGState()
         context.addPath(CGPath(roundedRect: area, cornerWidth: 3, cornerHeight: 3, transform: nil))
         context.clip()
-        context.setFillColor(backgroundColor)
+        context.setFillColor(backdropColor)
         context.fill(area)
 
         overview.update(for: reader, width: Int(area.width))
@@ -158,7 +158,7 @@ final class FlameChartView: PlatformView {
 
         context.saveGState()
         context.clip(to: area)
-        context.setFillColor(backgroundColor)
+        context.setFillColor(backdropColor)
         context.fill(area)
 
         let visibleEntries = Int(window.lowerBound)..<Int((window.lowerBound + window.count).rounded(.up))
@@ -340,7 +340,7 @@ final class FlameChartView: PlatformView {
         return CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
     }
 
-    private var backgroundColor: CGColor {
+    private var backdropColor: CGColor {
         colorScheme == .dark ? CGColor(gray: 0, alpha: 0.7) : CGColor(gray: 0.9, alpha: 1)
     }
 
