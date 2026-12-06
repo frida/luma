@@ -154,7 +154,14 @@ public final class BlobReader: Sendable {
     public func read(into buffer: UnsafeMutableRawBufferPointer, at offset: Int) -> Int {
         var total = 0
         while total < buffer.count {
-            let count = pread(descriptor, buffer.baseAddress! + total, buffer.count - total, off_t(offset + total))
+            let destination = buffer.baseAddress! + total
+            let length = buffer.count - total
+            #if os(Windows)
+            _ = lseek(descriptor, off_t(offset + total), SEEK_SET)
+            let count = Int(_read(descriptor, destination, UInt32(length)))
+            #else
+            let count = pread(descriptor, destination, length, off_t(offset + total))
+            #endif
             guard count > 0 else { break }
             total += count
         }
