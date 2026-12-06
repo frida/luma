@@ -24,6 +24,14 @@ public final class KernelSyscallTrace {
         public let arguments: [UInt64]
         public let returnValue: Int64?
         public let paths: [String]
+        public let stackID: Int
+        public let mapGen: Int
+    }
+
+    public struct Frame: Sendable {
+        public let address: UInt64
+        public let module: String?
+        public let offset: UInt64?
     }
 
     public var onRecord: (@MainActor (Record) -> Void)?
@@ -167,9 +175,64 @@ public final class KernelSyscallTrace {
         let abi = abiByPID[pid] ?? "native"
         let name = signatureName(number: number, abi: abi)
 
+        let stackID = i64(row[5]).map { Int($0) } ?? -1
+        let mapGen = i64(row[6]).map { Int($0) } ?? -1
+
         return Record(
             phase: phase, pid: pid, tid: tid, number: number, name: name,
-            arguments: arguments, returnValue: returnValue, paths: paths)
+            arguments: arguments, returnValue: returnValue, paths: paths,
+            stackID: stackID, mapGen: mapGen)
+    }
+
+    /// Resolve the user-space backtrace for a captured syscall, through the
+    /// service's own cached stacks and module map (`mapGen`), so it answers
+    /// even after the target exits -- which these targets tend to do fast.
+    public func resolveBacktrace(stackID: Int, mapGen: Int, pid: UInt32) async -> [Frame] {
+        guard stackID >= 0, let service else { return [] }
+
+        let addresses: [UInt64]
+        do {
+            let reply = try await service.request(parameters: ["type": "resolve-stacks", "ids": [stackID]])
+            guard let dict = reply as? [String: Any],
+                let stacks = dict["stacks"] as? [Any],
+                let first = stacks.first as? [Any]
+            else { return [] }
+            addresses = first.compactMap(Self.u64)
+        } catch {
+            return []
+        }
+        guard !addresses.isEmpty else { return [] }
+
+        let symbols: [String: Any]
+        do {
+            let reply = try await service.request(parameters: [
+                "type": "resolve-symbols",
+                "pid": Int(pid),
+                "gen": mapGen,
+                "addresses": addresses.map { $0 as Any },
+            ])
+            guard let dict = reply as? [String: Any] else {
+                return addresses.map { Frame(address: $0, module: nil, offset: nil) }
+            }
+            symbols = dict
+        } catch {
+            return addresses.map { Frame(address: $0, module: nil, offset: nil) }
+        }
+
+        let modules = symbols["modules"] as? [Any] ?? []
+        let entries = symbols["symbols"] as? [Any] ?? []
+
+        return addresses.enumerated().map { index, address in
+            guard index < entries.count, let pair = entries[index] as? [Any], pair.count >= 2,
+                let moduleIndex = Self.u32(pair[0]), moduleIndex != 0xFFFF_FFFF, Int(moduleIndex) < modules.count,
+                let moduleEntry = modules[Int(moduleIndex)] as? [Any], let path = moduleEntry.first as? String,
+                let offset = Self.u64(pair[1])
+            else {
+                return Frame(address: address, module: nil, offset: nil)
+            }
+            let base = path.split(separator: "/").last.map(String.init) ?? path
+            return Frame(address: address, module: base, offset: offset)
+        }
     }
 
     private static func signatureName(number: Int32, abi: String) -> String {

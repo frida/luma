@@ -632,7 +632,7 @@ public enum MissionTools {
         let startSpec = ActionSpec(
             name: "start_syscall_trace",
             description:
-                "Start passive kernel syscall tracing for a session's process (iOS/Darwin, via the Fruity syscall-trace service). It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), and paths for path-valued arguments. Stop it with stop_syscall_trace.",
+                "Start passive kernel syscall tracing for a session's process (iOS/Darwin, via the Fruity syscall-trace service). It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -668,6 +668,40 @@ public enum MissionTools {
             await engine.stopSyscallTrace(sessionID: sessionID)
             let payload: [String: Any] = ["session_id": sessionID.uuidString, "tracing": false]
             return makeResult(jsonObject: payload, summary: "Stopped kernel syscall trace")
+        }
+
+        let resolveSpec = ActionSpec(
+            name: "resolve_syscall_backtrace",
+            description:
+                "Resolve the user-space backtrace of one kernel-syscall event captured by start_syscall_trace. Pass the session_id and the stack_id and map_gen from the event's payload (events without stack_id captured no stack). Returns the calling stack innermost-first as frames of module + offset, so you can see which module and code made a syscall — including a direct SVC that bypasses libsystem_kernel. Resolve while the trace is still running: the capture is released when it stops.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"stack_id":{"type":"integer"},"map_gen":{"type":"integer"}},"required":["session_id","stack_id","map_gen"],"additionalProperties":false}
+                """,
+            isObserve: true,
+            requiresSession: true
+        )
+        catalog.register(spec: resolveSpec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let stackID = invocation.args["stack_id"] as? Int, let mapGen = invocation.args["map_gen"] as? Int else {
+                return errorResult("missing or invalid stack_id/map_gen", code: .invalidInput)
+            }
+            guard let frames = await engine.resolveSyscallBacktrace(sessionID: sessionID, stackID: stackID, mapGen: mapGen) else {
+                return errorResult("no active syscall trace for this session", code: .notFound)
+            }
+            let array: [[String: Any]] = frames.map { frame in
+                var obj: [String: Any] = ["address": String(format: "0x%llx", frame.address)]
+                if let module = frame.module {
+                    obj["module"] = module
+                    if let offset = frame.offset {
+                        obj["offset"] = String(format: "0x%llx", offset)
+                        obj["symbol"] = "\(module)+0x\(String(offset, radix: 16))"
+                    }
+                }
+                return obj
+            }
+            return makeResult(jsonObject: array, summary: "Resolved \(array.count) backtrace frame\(array.count == 1 ? "" : "s")")
         }
     }
 
@@ -959,9 +993,29 @@ public enum MissionTools {
                 return decoded
             }
             return value.toAgentJSON(options: jsonOptions)
-        case .raw:
+        case .raw(let message, _):
+            if isSyscallEvent(event), let dict = message as? [String: Any] {
+                return dict
+            }
             return nil
         }
+    }
+
+    private static func isSyscallEvent(_ event: RuntimeEvent) -> Bool {
+        if case .engine(let subsystem) = event.source, subsystem == "kernel-syscalls" { return true }
+        return false
+    }
+
+    private static func syscallSummary(_ dict: [String: Any]) -> String {
+        let name = (dict["name"] as? String) ?? "syscall"
+        if (dict["phase"] as? String) == "exit" {
+            if let ret = dict["ret"] { return "\(name) = \(ret)" }
+            return "\(name) exit"
+        }
+        let args = (dict["args"] as? [String]) ?? []
+        let paths = (dict["paths"] as? [String]) ?? []
+        let suffix = paths.isEmpty ? "" : "  " + paths.joined(separator: ", ")
+        return "\(name)(\(args.prefix(6).joined(separator: ", ")))\(suffix)"
     }
 
     private static func isTracerEvent(_ event: RuntimeEvent) -> Bool {
@@ -5413,7 +5467,10 @@ public enum MissionTools {
                 return tracer.message.agentSummary()
             }
             return value.agentSummary()
-        case .raw:
+        case .raw(let message, _):
+            if isSyscallEvent(event), let dict = message as? [String: Any] {
+                return syscallSummary(dict)
+            }
             return "[raw payload]"
         }
     }

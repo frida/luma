@@ -27,6 +27,7 @@ public final class Engine {
     public private(set) var processNodes: [ProcessNode] = []
     private var drainServices: [String: SystemDrainService] = [:]
     private var syscallTraces: [String: KernelSyscallTrace] = [:]
+    private var syscallContexts: [UUID: (deviceID: String, pid: UInt32)] = [:]
     public private(set) var descriptors: [InstrumentDescriptor] = []
     private var descriptorsByID: [String: InstrumentDescriptor] = [:]
 
@@ -1708,6 +1709,7 @@ public final class Engine {
 
         for trace in syscallTraces.values { await trace.shutdown() }
         syscallTraces.removeAll()
+        syscallContexts.removeAll()
 
         await collaboration.stop()
         await storefront.stop()
@@ -2336,7 +2338,6 @@ public final class Engine {
                 dropTransientChildren(of: instance.id)
             }
             retireDrainService(deviceID: node.deviceID)
-            retireSyscallTrace(deviceID: node.deviceID)
             updateSession(id: sid) { $0.phase = .idle }
             rebuildAddressAnnotations(sessionID: sid)
         }
@@ -2361,17 +2362,20 @@ public final class Engine {
         guard let node = node(forSessionID: sessionID) else {
             throw LumaCoreError.invalidOperation("No attached process for this session")
         }
-        try await syscallTrace(for: node.device).addTarget(pid: UInt32(truncatingIfNeeded: node.pid))
+        let pid = UInt32(truncatingIfNeeded: node.pid)
+        try await syscallTrace(for: node.device).addTarget(pid: pid)
+        syscallContexts[sessionID] = (node.deviceID, pid)
     }
 
     public func stopSyscallTrace(sessionID: UUID) async {
-        guard let node = node(forSessionID: sessionID), let trace = syscallTraces[node.deviceID] else { return }
-        await trace.removeTarget(pid: UInt32(truncatingIfNeeded: node.pid))
-        retireSyscallTrace(deviceID: node.deviceID)
+        guard let context = syscallContexts.removeValue(forKey: sessionID) else { return }
+        guard let trace = syscallTraces[context.deviceID] else { return }
+        await trace.removeTarget(pid: context.pid)
+        retireSyscallTrace(deviceID: context.deviceID)
     }
 
     public func isSyscallTracing(sessionID: UUID) -> Bool {
-        guard let node = node(forSessionID: sessionID), let trace = syscallTraces[node.deviceID] else { return false }
+        guard let context = syscallContexts[sessionID], let trace = syscallTraces[context.deviceID] else { return false }
         return trace.isTracing
     }
 
@@ -2425,7 +2429,27 @@ public final class Engine {
         if !record.paths.isEmpty {
             message["paths"] = record.paths
         }
+        if record.stackID >= 0 {
+            message["stack_id"] = record.stackID
+            message["map_gen"] = record.mapGen
+        }
         return message
+    }
+
+    public func resolveSyscallBacktrace(sessionID: UUID, stackID: Int, mapGen: Int) async -> [KernelSyscallTrace.Frame]? {
+        let deviceID: String
+        let pid: UInt32
+        if let node = node(forSessionID: sessionID) {
+            deviceID = node.deviceID
+            pid = UInt32(truncatingIfNeeded: node.pid)
+        } else if let context = syscallContexts[sessionID] {
+            deviceID = context.deviceID
+            pid = context.pid
+        } else {
+            return nil
+        }
+        guard let trace = syscallTraces[deviceID] else { return nil }
+        return await trace.resolveBacktrace(stackID: stackID, mapGen: mapGen, pid: pid)
     }
 
     public func armSession(id: UUID, matchPattern: String) async {
