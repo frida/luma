@@ -4590,11 +4590,15 @@ public final class Engine {
             hooksJSON.append(dict)
         }
 
-        return [
+        var dict: JSONObject = [
             "hooks": hooksJSON,
             "threadTraces": config.threadTraces.map(threadTraceJSON),
             "traceSetup": config.traceSetup.agentJSON(syscallTable: syscallTable),
         ]
+        if config.traceSetup.followsNewThreads {
+            dict["newThreadTrace"] = ["buffer": (config.lastThreadTraceBuffer ?? TraceBuffer()).agentJSON]
+        }
+        return dict
     }
 
     private func threadTraceJSON(_ trace: TracerConfig.ThreadTrace) -> JSONObject {

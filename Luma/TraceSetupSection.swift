@@ -14,8 +14,23 @@ struct TraceSetupSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            TraceNewThreadsToggle(followsNewThreads: $setup.followsNewThreads)
             TraceSampleList(samples: $setup.samples, registers: registers)
             TracePatchList(patches: $setup.patches, site: patchSite)
+        }
+    }
+}
+
+private struct TraceNewThreadsToggle: View {
+    @Binding var followsNewThreads: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Trace new threads as they start", isOn: $followsNewThreads)
+            Text("Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

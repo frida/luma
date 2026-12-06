@@ -3,12 +3,18 @@ import type { OverrunPolicy } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
 import { Trace, type BufferOptions, type ProbeOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { onThreadAdded } from '../core/threads.js';
 
 interface TracerConfig {
     hooks: TracerHookConfig[];
     threadTraces?: ThreadTraceConfig[];
+    newThreadTrace?: NewThreadTraceConfig | null;
     traceSetup: TraceSetupConfig;
     callCounters?: Record<string, number>;
+}
+
+interface NewThreadTraceConfig {
+    buffer: BufferOptions;
 }
 
 interface TraceSetupConfig extends ProbeOptions {
@@ -76,6 +82,9 @@ class Tracer {
     #stackDepth = new Map<ThreadId, number>();
     #callCounters = new Map<string, number>();
     #activeTraces = new Map<string, Trace>();
+    #autoThreadTraces = new Set<string>();
+    #newThreadTrace: NewThreadTraceConfig | null = null;
+    #unfollowNewThreads: (() => void) | null = null;
     #post: (type: string, payload: object, data?: ArrayBuffer | null) => void;
     #started = Date.now();
 
@@ -94,6 +103,8 @@ class Tracer {
     }
 
     async dispose() {
+        this.#applyNewThreadTrace(null);
+
         for (const [, hook] of this.#hooks) {
             hook[0]();
         }
@@ -166,6 +177,7 @@ class Tracer {
             trace.applyProbes(next.traceSetup);
         }
         this.#applyThreadTraces(next.threadTraces ?? []);
+        this.#applyNewThreadTrace(next.newThreadTrace ?? null);
     }
 
     async #attachHook(hookConfig: TracerHookConfig): Promise<Hook> {
@@ -386,7 +398,7 @@ class Tracer {
         const desired = new Set(next.map(t => t.id));
 
         for (const [sessionId, trace] of this.#activeTraces) {
-            if (trace.origin.kind === "thread" && !desired.has(sessionId)) {
+            if (trace.origin.kind === "thread" && !desired.has(sessionId) && !this.#autoThreadTraces.has(sessionId)) {
                 this.#stopTrace(sessionId);
             }
         }
@@ -407,12 +419,52 @@ class Tracer {
         }
     }
 
-    #startTrace(options: TraceOptions, details: StartDetails): boolean {
+    #applyNewThreadTrace(next: NewThreadTraceConfig | null) {
+        this.#newThreadTrace = next;
+
+        if (next === null) {
+            this.#unfollowNewThreads?.();
+            this.#unfollowNewThreads = null;
+            for (const sessionId of [...this.#autoThreadTraces]) {
+                this.#stopTrace(sessionId);
+            }
+            return;
+        }
+
+        if (this.#unfollowNewThreads === null) {
+            this.#unfollowNewThreads = onThreadAdded(thread => this.#traceNewThread(thread.id, thread.name ?? null));
+        }
+    }
+
+    #traceNewThread(threadId: number, threadName: string | null) {
+        const config = this.#newThreadTrace;
+        if (config === null) {
+            return;
+        }
+        for (const trace of this.#activeTraces.values()) {
+            if (trace.origin.kind === "thread" && trace.origin.threadId === threadId) {
+                return;
+            }
+        }
+        const sessionId = mintSessionId();
+        this.#autoThreadTraces.add(sessionId);
+        this.#startTrace({
+            sessionId,
+            origin: { kind: "thread", threadId, threadName },
+            target: { type: "thread", threadId },
+            post: this.#post,
+            buffer: config.buffer,
+            scope: this.#config.traceSetup.scope,
+            probes: this.#config.traceSetup,
+        }, {}, false);
+    }
+
+    #startTrace(options: TraceOptions, details: StartDetails, negotiate = true): boolean {
         const { sessionId } = options;
         try {
             const trace = new Trace(options);
             this.#activeTraces.set(sessionId, trace);
-            trace.start(details, () => this.#stopTrace(sessionId));
+            trace.start(details, () => this.#stopTrace(sessionId), negotiate);
             return true;
         } catch (e) {
             this.#activeTraces.delete(sessionId);
@@ -433,8 +485,26 @@ class Tracer {
             return;
         }
         this.#activeTraces.delete(sessionId);
+        this.#autoThreadTraces.delete(sessionId);
         trace.stop();
     }
+}
+
+function mintSessionId(): string {
+    const bytes = new Uint8Array(16);
+    for (let i = 0; i !== 16; i++) {
+        bytes[i] = (Math.random() * 256) & 0xff;
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0"));
+    return [
+        hex.slice(0, 4).join(""),
+        hex.slice(4, 6).join(""),
+        hex.slice(6, 8).join(""),
+        hex.slice(8, 10).join(""),
+        hex.slice(10, 16).join(""),
+    ].join("-").toUpperCase();
 }
 
 function compileHandler(code: string): Handler {

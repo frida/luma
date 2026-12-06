@@ -75,6 +75,7 @@ public enum MissionTools {
         registerReadTraceSetup(in: catalog, engine: engine)
         registerSetTraceScope(in: catalog, engine: engine)
         registerSetTraceSyscallArguments(in: catalog, engine: engine)
+        registerSetTraceNewThreads(in: catalog, engine: engine)
         registerAddTraceSample(in: catalog, engine: engine)
         registerUpdateTraceSample(in: catalog, engine: engine)
         registerRemoveTraceSample(in: catalog, engine: engine)
@@ -2616,7 +2617,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2632,11 +2633,13 @@ public enum MissionTools {
                 jsonObject: [
                     "scope": scopeToolJSON(setup.scope),
                     "syscall_arguments": setup.syscallArguments.rawValue,
+                    "follows_new_threads": setup.followsNewThreads,
                     "samples": setup.samples.map(sampleToolJSON),
                     "patches": setup.patches.map(patchToolJSON),
                 ],
                 summary:
                     "Scope: \(setup.scope.summary ?? "everything"), syscall arguments \(setup.syscallArguments.rawValue), "
+                    + "new threads \(setup.followsNewThreads ? "followed" : "not followed"), "
                     + "\(setup.samples.count) samples, \(setup.patches.count) patches")
         }
     }
@@ -2705,6 +2708,32 @@ public enum MissionTools {
             await engine.setTraceSetup(setup, sessionID: sessionID)
             return makeResult(
                 jsonObject: ["syscall_arguments": syscallArguments.rawValue], summary: "Syscall arguments \(syscallArguments.rawValue)")
+        }
+    }
+
+    private static func registerSetTraceNewThreads(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "set_trace_new_threads",
+            description: "Choose whether the tracer follows threads that start from now on: when on, every new thread gets its own thread trace, under the current scope, syscall-argument and sample/patch setup, armed on the thread-creation path before the thread runs its first instruction. This catches a thread that inspects the process and acts within its first instants — too fast to attach to by listing threads and starting a trace, which the target can starve during launch. The traces appear in list_sessions like any other; read them with summarize_trace and the trace readers. Threads already traced are left alone. Turning it off stops following; traces already started keep running until stopped.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"enabled":{"type":"boolean"}},"required":["session_id","enabled"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let enabled = invocation.args["enabled"] as? Bool else {
+                return errorResult("enabled is a boolean", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.followsNewThreads = enabled
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(
+                jsonObject: ["follows_new_threads": enabled],
+                summary: enabled ? "Following new threads" : "Not following new threads")
         }
     }
 

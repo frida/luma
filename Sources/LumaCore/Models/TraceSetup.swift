@@ -3,15 +3,17 @@ import Foundation
 public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
     public var syscallArguments: TraceSyscallArguments
+    public var followsNewThreads: Bool
     public var samples: [TraceSample]
     public var patches: [TracePatch]
 
     public init(
-        scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, samples: [TraceSample] = [],
-        patches: [TracePatch] = []
+        scope: TraceScope = TraceScope(), syscallArguments: TraceSyscallArguments = .off, followsNewThreads: Bool = false,
+        samples: [TraceSample] = [], patches: [TracePatch] = []
     ) {
         self.scope = scope
         self.syscallArguments = syscallArguments
+        self.followsNewThreads = followsNewThreads
         self.samples = samples
         self.patches = patches
     }
@@ -19,6 +21,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case scope
         case syscallArguments = "syscall_arguments"
+        case followsNewThreads = "follows_new_threads"
         case samples
         case patches
     }
@@ -28,6 +31,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         scope = try c.decode(TraceScope.self, forKey: .scope)
         syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
+        followsNewThreads = try c.decodeIfPresent(Bool.self, forKey: .followsNewThreads) ?? false
         samples = try c.decode([TraceSample].self, forKey: .samples)
         patches = try c.decode([TracePatch].self, forKey: .patches)
     }

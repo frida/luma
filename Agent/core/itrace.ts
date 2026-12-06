@@ -140,8 +140,8 @@ export class Trace {
         this.#initialProbes = this.#changeProbes(opts.probes);
     }
 
-    start(details: StartDetails, requestStop: () => void): void {
-        this.#drainMode = this.#negotiateDrain(details);
+    start(details: StartDetails, requestStop: () => void, negotiate = true): void {
+        this.#drainMode = negotiate ? this.#negotiateDrain(details) : this.#announceDeferred(details);
         if (this.#drainMode === "in-agent") {
             this.#reader = new TraceBufferReader(this.#buffer);
         }
@@ -176,6 +176,29 @@ export class Trace {
     }
 
     #negotiateDrain(details: StartDetails): DrainMode {
+        const token = this.#announce(details);
+
+        let drain: DrainMode = "in-agent";
+        recv("itrace:ack:" + token, message => {
+            if (message.drain === "system" || message.drain === "in-agent") {
+                drain = message.drain;
+            }
+        }).wait();
+        return drain;
+    }
+
+    // Arms the trace without waiting for the host's drain decision, for a trace
+    // started off the message loop — a thread the observer caught at an
+    // early-launch moment the target cannot answer the agent in. The host still
+    // drains the buffer out-of-process, which reads the trace whether or not the
+    // target's own thread ever runs again, so the agent takes no reader of its
+    // own and leaves the whole buffer to the host.
+    #announceDeferred(details: StartDetails): DrainMode {
+        this.#announce(details);
+        return "system";
+    }
+
+    #announce(details: StartDetails): number {
         const token = nextToken++;
         this.#post("itrace:start", {
             token,
@@ -188,14 +211,7 @@ export class Trace {
             hookTarget: details.hookTarget ?? null,
             prologueBytes: details.prologueBytes ? bufferToHex(details.prologueBytes) : null,
         });
-
-        let drain: DrainMode = "in-agent";
-        recv("itrace:ack:" + token, message => {
-            if (message.drain === "system" || message.drain === "in-agent") {
-                drain = message.drain;
-            }
-        }).wait();
-        return drain;
+        return token;
     }
 
     #changeProbes(next: ProbeOptions): ProbeChanges {

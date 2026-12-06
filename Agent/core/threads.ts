@@ -63,11 +63,31 @@ const addedById = new Map<ThreadId, ThreadInfo>();
 const removedIds = new Set<ThreadId>();
 const renamedById = new Map<ThreadId, ThreadRename>();
 
+export type ThreadAddedHandler = (thread: StableThreadDetails) => void;
+
+const threadAddedHandlers = new Set<ThreadAddedHandler>();
+
+/**
+ * Subscribes to threads as they start, synchronously on the thread-creation
+ * path — early enough to follow a thread before it runs its entrypoint, and
+ * without the message loop the agent's RPC needs, which an early-launch target
+ * can starve. Returns a function that unsubscribes.
+ */
+export function onThreadAdded(handler: ThreadAddedHandler): () => void {
+    threadAddedHandlers.add(handler);
+    return () => {
+        threadAddedHandlers.delete(handler);
+    };
+}
+
 let flushScheduled = false;
 let flushGeneration = 0;
 
 Process.attachThreadObserver({
     onAdded(thread) {
+        for (const handler of threadAddedHandlers) {
+            handler(thread);
+        }
         if (removedIds.has(thread.id)) {
             flushNow();
         }
