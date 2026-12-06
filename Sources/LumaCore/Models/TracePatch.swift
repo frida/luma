@@ -273,7 +273,7 @@ public struct TracePatchSite: Sendable {
     public var choices: [TracePatchKind.Choice] {
         switch instruction?.role {
         case .conditionalBranch: [.branch, .skip, .setRegister]
-        case .other: [.setRegister, .skip]
+        case .call, .other: [.setRegister, .skip]
         case .unconditionalBranch, .return: [.setRegister]
         case nil: TracePatchKind.Choice.allCases
         }
@@ -289,7 +289,7 @@ public struct TracePatchSite: Sendable {
         }
         guard !choices.contains(kind.choice), let instruction else { return nil }
         switch kind.choice {
-        case .skip: return "\(instruction.text) cannot be skipped: it has nowhere to go on to"
+        case .skip: return "\(instruction.text) cannot be skipped: it has nowhere to fall through to"
         case .branch: return "\(instruction.text) is not a conditional branch"
         case .setRegister: return nil
         }
@@ -302,6 +302,7 @@ public struct TracePatchInstruction: Sendable {
 
     public enum Role: Sendable {
         case conditionalBranch
+        case call
         case unconditionalBranch
         case `return`
         case other
@@ -314,12 +315,13 @@ public struct TracePatchInstruction: Sendable {
             arch == "arm64"
             ? mnemonic.hasPrefix("b.") || ["cbz", "cbnz", "tbz", "tbnz"].contains(mnemonic)
             : mnemonic.hasPrefix("j") && mnemonic != "jmp"
-        let isBranchWithLink = arch == "arm64" && flowType.hasSuffix("call")
         if isConditionalBranch {
             role = .conditionalBranch
         } else if flowType.hasSuffix("ret") {
             role = .return
-        } else if flowType.hasSuffix("jmp") || isBranchWithLink {
+        } else if flowType.hasSuffix("call") {
+            role = .call
+        } else if flowType.hasSuffix("jmp") {
             role = .unconditionalBranch
         } else {
             role = .other
