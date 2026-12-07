@@ -37,7 +37,7 @@ final class ITraceEntryList {
         layout = gtk_widget_create_pango_layout(canvas.widget.widget_ptr, "Ag")!
         pango_layout_set_font_description(layout, font)
         pango_layout_set_single_paragraph_mode(layout, 1)
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_MIDDLE)
+        pango_layout_set_ellipsize(layout, EllipsizeMode.middle.value)
         var measuredWidth: gint = 0
         var measuredHeight: gint = 0
         pango_layout_get_pixel_size(layout, &measuredWidth, &measuredHeight)
