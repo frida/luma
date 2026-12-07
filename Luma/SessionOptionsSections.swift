@@ -102,6 +102,7 @@ struct SessionOptionsSections: View {
         Text(text)
             .font(.footnote)
             .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
