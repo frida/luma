@@ -83,7 +83,7 @@ struct StartTraceSheet<Limits: View>: View {
             }
         }
         .padding()
-        .frame(width: 380)
+        .frame(width: 520)
     }
 }
 
