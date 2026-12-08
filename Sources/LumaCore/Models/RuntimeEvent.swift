@@ -547,12 +547,16 @@ public struct RuntimeEvent: Identifiable, Sendable {
     private static func syscallSummary(_ message: [String: Any]) -> String {
         let name = message["name"] as? String ?? "syscall"
         let paths = (message["paths"] as? [String]).map { " " + $0.joined(separator: " ") } ?? ""
-        if message["phase"] as? String == "exit" {
-            let ret = message["ret"].map { "\($0)" } ?? "?"
+        let ret = message["ret"].map { "\($0)" } ?? "?"
+        let call = "\(name)(\(((message["args"] as? [String]) ?? []).joined(separator: ", ")))"
+        switch message["phase"] as? String {
+        case "exit":
             return "← \(name) = \(ret)\(paths)"
+        case "complete":
+            return "\(call) = \(ret)\(paths)"
+        default:
+            return "→ \(call)\(paths)"
         }
-        let args = (message["args"] as? [String]) ?? []
-        return "→ \(name)(\(args.joined(separator: ", ")))\(paths)"
     }
 
     private static func serializableMessage(_ message: Any) -> Any {

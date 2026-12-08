@@ -15,6 +15,7 @@ public final class KernelSyscallTrace {
         public enum Phase: String, Sendable {
             case enter
             case exit
+            case complete
         }
 
         public let phase: Phase
@@ -27,6 +28,17 @@ public final class KernelSyscallTrace {
         public let paths: [String]
         public let stackID: Int
         public let mapGen: Int
+
+        func completed(by exit: Record) -> Record {
+            Record(
+                phase: .complete, pid: pid, tid: tid, number: number, name: name,
+                arguments: arguments, returnValue: exit.returnValue, paths: paths + exit.paths,
+                stackID: stackID >= 0 ? stackID : exit.stackID, mapGen: stackID >= 0 ? mapGen : exit.mapGen)
+        }
+
+        func isExit(of entry: Record) -> Bool {
+            phase == .exit && entry.phase == .enter && tid == entry.tid && number == entry.number
+        }
     }
 
     public struct Frame: Sendable {
@@ -126,16 +138,26 @@ public final class KernelSyscallTrace {
 
                 let abiByPID = Self.abiByPID(dict["processes"])
                 let events = dict["events"] as? [Any] ?? []
-                for raw in events {
-                    guard let row = raw as? [Any],
-                        let record = Self.decode(row, abiByPID: abiByPID)
-                    else { continue }
+                let records = events.compactMap { ($0 as? [Any]).flatMap { Self.decode($0, abiByPID: abiByPID) } }
+                for record in Self.pairingEntriesWithExits(records) {
                     onRecord?(record)
                 }
 
                 more = !events.isEmpty && (dict["status"] as? String) == "more"
             }
         } while drainAgain
+    }
+
+    private static func pairingEntriesWithExits(_ records: [Record]) -> [Record] {
+        var paired: [Record] = []
+        for record in records {
+            if let previous = paired.last, record.isExit(of: previous) {
+                paired[paired.count - 1] = previous.completed(by: record)
+            } else {
+                paired.append(record)
+            }
+        }
+        return paired
     }
 
     private static func abiByPID(_ processes: Any?) -> [UInt32: String] {
@@ -164,6 +186,8 @@ public final class KernelSyscallTrace {
             arguments = (row[7] as? [Any] ?? []).compactMap(u64)
         case .exit:
             returnValue = i64(row[7])
+        case .complete:
+            return nil
         }
 
         var paths: [String] = []

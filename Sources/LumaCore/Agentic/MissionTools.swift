@@ -632,7 +632,7 @@ public enum MissionTools {
         let startSpec = ActionSpec(
             name: "start_syscall_trace",
             description:
-                "Start passive kernel syscall tracing for a session's process (iOS, Android and Linux devices, via the device's syscall-trace service), and keep tracing it every time the session spawns or attaches again. It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
+                "Start passive kernel syscall tracing for a session's process (iOS, Android and Linux devices, via the device's syscall-trace service), and keep tracing it every time the session spawns or attaches again. It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter, exit, or complete when the exit directly followed its entry), name, nr, tid, pid, args (enter/complete) and ret (exit/complete), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -1015,7 +1015,8 @@ public enum MissionTools {
         let args = (dict["args"] as? [String]) ?? []
         let paths = (dict["paths"] as? [String]) ?? []
         let suffix = paths.isEmpty ? "" : "  " + paths.joined(separator: ", ")
-        return "\(name)(\(args.prefix(6).joined(separator: ", ")))\(suffix)"
+        let ret = dict["ret"].map { " = \($0)" } ?? ""
+        return "\(name)(\(args.prefix(6).joined(separator: ", ")))\(ret)\(suffix)"
     }
 
     private static func isTracerEvent(_ event: RuntimeEvent) -> Bool {

@@ -2440,11 +2440,11 @@ public final class Engine {
             "tid": record.tid,
             "pid": record.pid,
         ]
-        switch record.phase {
-        case .enter:
+        if record.phase != .exit {
             message["args"] = record.arguments.map { String(format: "0x%llx", $0) }
-        case .exit:
-            if let ret = record.returnValue { message["ret"] = ret }
+        }
+        if let ret = record.returnValue {
+            message["ret"] = ret
         }
         if !record.paths.isEmpty {
             message["paths"] = record.paths
