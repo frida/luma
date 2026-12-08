@@ -62,7 +62,6 @@ struct TargetPickerView: View {
     @State private var selectedApplicationIdentifier: String?
     @State private var appSpawnOptions = SpawnOptions()
     @State private var appExpandedOptionSections: Set<SpawnOptionsSections.Section> = []
-    @State private var appOptionsExpanded: Bool = false
 
     @State private var programPath: String = ""
     @State private var isShowingProgramBrowser: Bool = false
@@ -383,10 +382,27 @@ struct TargetPickerView: View {
 
         if sessionOptionsExpanded {
             Form {
+                spawnOptionsSections
                 SessionOptionsSections(options: $sessionOptions)
             }
             .formStyle(.grouped)
             .frame(maxHeight: 320)
+        }
+    }
+
+    @ViewBuilder
+    private var spawnOptionsSections: some View {
+        if mode == .spawn {
+            switch spawnSubmode {
+            case .application:
+                SpawnOptionsSections(
+                    options: $appSpawnOptions,
+                    target: .application,
+                    style: .collapsible(expanded: $appExpandedOptionSections)
+                )
+            case .program:
+                SpawnOptionsSections(options: $programSpawnOptions, target: .program, style: .fixed)
+            }
         }
     }
 
@@ -538,39 +554,6 @@ struct TargetPickerView: View {
                 }
 
                 gadgetStrip
-
-                Divider()
-
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appOptionsExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right")
-                            .rotationEffect(.degrees(appOptionsExpanded ? 90 : 0))
-                            .foregroundStyle(.secondary)
-                        Text("Options")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-                .buttonStyle(.plain)
-
-                if appOptionsExpanded {
-                    Divider()
-                    Form {
-                        SpawnOptionsSections(
-                            options: $appSpawnOptions,
-                            target: .application,
-                            style: .collapsible(expanded: $appExpandedOptionSections)
-                        )
-                    }
-                    .formStyle(.grouped)
-                }
             }
         }
     }
@@ -655,8 +638,6 @@ struct TargetPickerView: View {
                         }
                     }
                 #endif
-
-                SpawnOptionsSections(options: $programSpawnOptions, target: .program, style: .fixed)
             }
             .formStyle(.grouped)
         }

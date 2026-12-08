@@ -705,11 +705,10 @@ final class TargetPicker {
         appFormBox.append(child: appLoading)
         appFormBox.append(child: appError)
         appFormBox.append(child: appEmpty)
-        appFormBox.append(child: buildSpawnSubmodeSections(for: .application, form: appSpawnOptionsForm))
         appFormBox.hexpand = true
         appFormBox.vexpand = true
 
-        programFormBox.append(child: buildSpawnSubmodeSections(for: .program, form: programSpawnOptionsForm))
+        programFormBox.append(child: buildProgramPathSection())
         programFormBox.hexpand = true
         programFormBox.vexpand = false
         programFormBox.valign = .start
@@ -827,29 +826,17 @@ final class TargetPicker {
         return label
     }
 
-    private func buildSpawnSubmodeSections(for submode: SpawnSubmode, form: SpawnOptionsForm) -> Box {
+    private func buildProgramPathSection() -> Box {
         let container = Box(orientation: .vertical, spacing: 0)
         container.marginStart = 12
         container.marginEnd = 12
         container.marginTop = 8
         container.marginBottom = 12
-
-        switch submode {
-        case .application:
-            let advanced = Expander(label: "Advanced")
-            advanced.marginTop = 4
-            advanced.add(cssClass: "luma-spawn-expander")
-            advanced.set(child: form.widget)
-            container.append(child: advanced)
-        case .program:
-            container.append(child: SpawnOptionsForm.section(
-                title: "Program",
-                content: { $0.append(child: self.programPathRow) },
-                hint: "Provide an absolute path on the target device, e.g. /usr/bin/foo."
-            ))
-            container.append(child: form.widget)
-        }
-
+        container.append(child: SpawnOptionsForm.section(
+            title: "Program",
+            content: { $0.append(child: self.programPathRow) },
+            hint: "Provide an absolute path on the target device, e.g. /usr/bin/foo."
+        ))
         return container
     }
 
@@ -857,8 +844,13 @@ final class TargetPicker {
         let container = Box(orientation: .vertical, spacing: 0)
         container.append(child: Separator(orientation: .horizontal))
 
+        let forms = Box(orientation: .vertical, spacing: 0)
+        forms.append(child: appSpawnOptionsForm.widget)
+        forms.append(child: programSpawnOptionsForm.widget)
+        forms.append(child: sessionOptionsForm.widget)
+
         let scroll = ScrolledWindow()
-        scroll.set(child: sessionOptionsForm.widget)
+        scroll.set(child: forms)
         scroll.propagateNaturalHeight = true
         scroll.maxContentHeight = 300
         scroll.setPolicy(hscrollbarPolicy: .never, vscrollbarPolicy: .automatic)
@@ -938,6 +930,7 @@ final class TargetPicker {
         spawnButton.visible = (mode == .spawn)
         armButton.visible = (mode == .armForLaunch)
         modeHint.label = modeHintText
+        applySpawnOptionsVisibility()
         if (mode == .spawn || mode == .armForLaunch), let device = currentDevice() {
             loadApplications(for: device)
         }
@@ -963,6 +956,12 @@ final class TargetPicker {
         appFormBox.visible = (spawnSubmode == .application)
         programFormBox.visible = (spawnSubmode == .program)
         spawnFormStack.vexpand = (spawnSubmode == .application)
+        applySpawnOptionsVisibility()
+    }
+
+    private func applySpawnOptionsVisibility() {
+        appSpawnOptionsForm.widget.visible = mode == .spawn && spawnSubmode == .application
+        programSpawnOptionsForm.widget.visible = mode == .spawn && spawnSubmode == .program
     }
 
     private func refreshSpawnButtonSensitivity() {
