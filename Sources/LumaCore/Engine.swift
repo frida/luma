@@ -2427,13 +2427,13 @@ public final class Engine {
     }
 
     private func routeSyscallRecord(_ record: KernelSyscallTrace.Record, deviceID: String) {
-        guard let node = processNodes.first(where: { $0.deviceID == deviceID && UInt64($0.pid) == UInt64(record.pid) }),
-            session(id: node.sessionID)?.options.excludedSyscalls.contains(record.name) == false
+        guard let sessionID = syscallContexts.first(where: { $0.value == (deviceID, record.pid) })?.key,
+            session(id: sessionID)?.options.excludedSyscalls.contains(record.name) == false
         else { return }
         var event = RuntimeEvent(
             source: .kernelSyscall(tid: record.tid),
             payload: .raw(message: Self.syscallMessage(record), data: nil))
-        event.sessionID = node.sessionID
+        event.sessionID = sessionID
         _events.yield(event)
     }
 
