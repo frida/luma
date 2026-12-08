@@ -1056,6 +1056,7 @@ private struct EventDetailEntry: View {
                     rendered
                 } else {
                     rawText(RuntimeEvent.text(ofRawMessage: message))
+                    syscallBacktrace
                 }
             }
         }
@@ -1069,6 +1070,16 @@ private struct EventDetailEntry: View {
         }
 
         return ui.renderEvent(event, engine: engine, selection: $selection)
+    }
+
+    @ViewBuilder
+    private var syscallBacktrace: some View {
+        if let stack = event.kernelSyscall?.stack, let sessionID = event.sessionID {
+            BacktraceView(sessionID: sessionID, engine: engine, selection: $selection) {
+                await engine.syscallBacktrace(sessionID: sessionID, stack: stack)
+            }
+            .padding(.top, 6)
+        }
     }
 
     private func rawText(_ text: String) -> some View {

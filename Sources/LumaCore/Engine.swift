@@ -2462,6 +2462,19 @@ public final class Engine {
         return message
     }
 
+    public func syscallBacktrace(sessionID: UUID, stack: KernelSyscallEvent.Stack) async -> [BacktraceFrame] {
+        let frames = await resolveSyscallBacktrace(sessionID: sessionID, stackID: stack.id, mapGen: stack.mapGen) ?? []
+        if node(forSessionID: sessionID) != nil {
+            return await symbolicatedBacktrace(sessionID: sessionID, addresses: frames.map(\.address))
+        }
+        return frames.map { frame in
+            let description = frame.module.flatMap { module in frame.offset.map { "\(module)+0x\(String($0, radix: 16))" } }
+            return BacktraceFrame(
+                address: frame.address,
+                description: description ?? anchor(sessionID: sessionID, address: frame.address).displayString)
+        }
+    }
+
     public func resolveSyscallBacktrace(sessionID: UUID, stackID: Int, mapGen: Int) async -> [KernelSyscallTrace.Frame]? {
         guard let context = syscallContexts[sessionID], let trace = syscallTraces[context.deviceID] else { return nil }
         return await trace.resolveBacktrace(stackID: stackID, mapGen: mapGen, pid: context.pid)
@@ -3137,6 +3150,11 @@ public final class Engine {
         let offset = address &- module.base
         guard let analysis = try? store.fetchModuleAnalysis(sessionID: insight.sessionID, modulePath: module.path) else { return false }
         return analysis.functions.contains(where: { $0.offset == offset })
+    }
+
+    public func symbolicatedBacktrace(sessionID: UUID, addresses: [UInt64]) async -> [BacktraceFrame] {
+        let displays = await symbolDisplay(sessionID: sessionID, addresses: addresses)
+        return zip(addresses, displays).map { BacktraceFrame(address: $0, description: $1.displayString) }
     }
 
     public func symbolDisplay(sessionID: UUID, addresses: [UInt64]) async -> [SymbolDisplay] {

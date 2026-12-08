@@ -1562,6 +1562,7 @@ final class EventStreamPane {
 
     private func makePayload(for event: RuntimeEvent) -> Widget {
         makeTracerPayload(for: event)
+            ?? makeKernelSyscallPayload(for: event)
             ?? makeJSErrorPayload(for: event)
             ?? makeConsolePayload(for: event)
             ?? makeExpandablePayload(for: event)
@@ -1600,13 +1601,34 @@ final class EventStreamPane {
         column.append(child: goToHook)
 
         if let backtrace = parsed.backtrace, !backtrace.isEmpty {
-            column.append(child: makeBacktrace(sessionID: hook.sessionID, pointers: backtrace))
+            let engine = engine!
+            let sessionID = hook.sessionID
+            let addresses = backtrace.compactMap { $0.nativePointerAddress }
+            column.append(child: makeBacktrace(sessionID: sessionID, provisionalAddresses: addresses) {
+                await engine.symbolicatedBacktrace(sessionID: sessionID, addresses: addresses)
+            })
         }
 
         return column
     }
 
-    private func makeBacktrace(sessionID: UUID, pointers: [JSInspectValue]) -> Widget {
+    private func makeKernelSyscallPayload(for event: RuntimeEvent) -> Widget? {
+        guard let stack = event.kernelSyscall?.stack, let sessionID = event.sessionID else { return nil }
+        let engine = engine!
+        let column = Box(orientation: .vertical, spacing: 10)
+        column.hexpand = true
+        column.append(child: makeTextPayload(event.summaryText))
+        column.append(child: makeBacktrace(sessionID: sessionID) {
+            await engine.syscallBacktrace(sessionID: sessionID, stack: stack)
+        })
+        return column
+    }
+
+    private func makeBacktrace(
+        sessionID: UUID,
+        provisionalAddresses: [UInt64] = [],
+        resolve: @escaping @MainActor () async -> [BacktraceFrame]
+    ) -> Widget {
         let engine = engine!
         let column = Box(orientation: .vertical, spacing: 6)
 
@@ -1623,26 +1645,43 @@ final class EventStreamPane {
         let listBox = Box(orientation: .vertical, spacing: 0)
         column.append(child: listBox)
 
-        let addresses = pointers.compactMap { $0.nativePointerAddress }
-        var lineLabels: [Label] = []
-        for (idx, addr) in addresses.enumerated() {
+        let provisionalFrames = provisionalAddresses.map {
+            BacktraceFrame(address: $0, description: engine.anchor(sessionID: sessionID, address: $0).displayString)
+        }
+        fillBacktrace(listBox, with: provisionalFrames, sessionID: sessionID)
+
+        Task { @MainActor [weak self] in
+            defer { spinner.visible = false }
+            let frames = await resolve()
+            self?.fillBacktrace(listBox, with: frames, sessionID: sessionID)
+        }
+        return column
+    }
+
+    private func fillBacktrace(_ listBox: Box, with frames: [BacktraceFrame], sessionID: UUID) {
+        let engine = engine!
+        while let child = listBox.firstChild {
+            listBox.remove(child: child)
+        }
+        for (index, frame) in frames.enumerated() {
+            let address = frame.address
             let row = Box(orientation: .horizontal, spacing: 8)
             row.marginTop = 4
             row.marginBottom = 4
-            let num = Label(str: "#\(idx + 1)")
+            let num = Label(str: "#\(index + 1)")
             num.add(cssClass: "dim-label")
             num.add(cssClass: "monospace")
             num.valign = .center
             row.append(child: num)
-            let line = Label(str: engine.anchor(sessionID: sessionID, address: addr).displayString)
+            let line = Label(str: frame.description)
             line.add(cssClass: "monospace")
             line.halign = .start
             line.hexpand = true
             line.valign = .center
             line.selectable = false
             row.append(child: line)
-            lineLabels.append(line)
-            AddressActionMenu.attach(to: line, engine: engine, sessionID: sessionID, address: addr, value: String(format: "0x%llx", addr))
+            AddressActionMenu.attach(
+                to: line, engine: engine, sessionID: sessionID, address: address, value: String(format: "0x%llx", address))
 
             let openButton = Button()
             openButton.set(child: Image(iconName: "go-next-symbolic"))
@@ -1652,25 +1691,16 @@ final class EventStreamPane {
             openButton.tooltipText = "Open Disassembly"
             openButton.onClicked { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.openDisassembly(sessionID: sessionID, address: addr)
+                    self?.openDisassembly(sessionID: sessionID, address: address)
                 }
             }
             row.append(child: openButton)
 
             listBox.append(child: row)
-            if idx < addresses.count - 1 {
+            if index < frames.count - 1 {
                 listBox.append(child: Separator(orientation: .horizontal))
             }
         }
-
-        Task { @MainActor in
-            defer { spinner.visible = false }
-            let displays = await engine.symbolDisplay(sessionID: sessionID, addresses: addresses)
-            for (idx, display) in displays.enumerated() where idx < lineLabels.count {
-                lineLabels[idx].setText(str: display.displayString)
-            }
-        }
-        return column
     }
 
     private func openDisassembly(sessionID: UUID, address: UInt64) {
