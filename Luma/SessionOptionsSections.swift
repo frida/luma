@@ -56,6 +56,13 @@ struct SessionOptionsSections: View {
                 hint("How long the session survives a dropped connection before it is torn down. Off detaches immediately.")
             }
         }
+
+        Section("Kernel Syscalls") {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Trace kernel syscalls", isOn: $options.kernelSyscallTrace)
+                hint("Records every syscall the process makes, from the kernel, starting once Luma's agent is in place, before a spawned process resumes. Sees threads in-process tracing cannot, and changes nothing in the target. Supported on iOS, Android and Linux devices.")
+            }
+        }
     }
 
     private static func label(for realm: Realm) -> String {
@@ -92,6 +99,7 @@ extension SessionOptions {
         if !threadSuspendMonitor { parts.append("no thread-suspend monitor") }
         if !unwindBroker { parts.append("no unwind broker") }
         if persistTimeout != 0 { parts.append("persist \(persistTimeout)s") }
+        if kernelSyscallTrace { parts.append("kernel syscalls traced") }
         return parts.joined(separator: ", ")
     }
 }

@@ -632,7 +632,7 @@ public enum MissionTools {
         let startSpec = ActionSpec(
             name: "start_syscall_trace",
             description:
-                "Start passive kernel syscall tracing for a session's process (iOS/Darwin, via the Fruity syscall-trace service). It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
+                "Start passive kernel syscall tracing for a session's process (iOS, Android and Linux devices, via the device's syscall-trace service), and keep tracing it every time the session spawns or attaches again. It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter/exit), name, nr, tid, pid, args (enter) or ret (exit), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -644,7 +644,7 @@ public enum MissionTools {
                 return errorResult("missing or invalid session_id", code: .invalidInput)
             }
             do {
-                try await engine.startSyscallTrace(sessionID: sessionID)
+                try await engine.enableKernelSyscallTrace(sessionID: sessionID)
             } catch {
                 return errorResult("could not start syscall trace: \(error.localizedDescription)")
             }
@@ -654,7 +654,7 @@ public enum MissionTools {
 
         let stopSpec = ActionSpec(
             name: "stop_syscall_trace",
-            description: "Stop kernel syscall tracing for a session's process. Already-logged syscall events stay in the event log.",
+            description: "Stop kernel syscall tracing for a session's process, now and when the session next spawns or attaches. Already-logged syscall events stay in the event log.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -665,7 +665,7 @@ public enum MissionTools {
             guard let engine, let sessionID = parseSessionID(invocation.args) else {
                 return errorResult("missing or invalid session_id", code: .invalidInput)
             }
-            await engine.stopSyscallTrace(sessionID: sessionID)
+            await engine.disableKernelSyscallTrace(sessionID: sessionID)
             let payload: [String: Any] = ["session_id": sessionID.uuidString, "tracing": false]
             return makeResult(jsonObject: payload, summary: "Stopped kernel syscall trace")
         }

@@ -1,12 +1,13 @@
 import Foundation
 import Frida
 
-/// Passive, host-side kernel syscall tracing for one device, driven over the
-/// Fruity `syscall-trace` service (kdebug via CoreProfile). It sees every
-/// thread of a target process, including ones created outside pthread and thus
-/// invisible to in-target enumeration, and perturbs nothing in the target.
+/// Passive, host-side kernel syscall tracing for one device, driven over its
+/// `syscall-trace` service, which iOS, Android and Linux devices implement. It
+/// sees every thread of a target process, including ones created outside
+/// pthread and thus invisible to in-target enumeration, and perturbs nothing in
+/// the target.
 ///
-/// One service per device: CoreProfile is device-wide and tracing is scoped by
+/// One service per device: the service is device-wide and tracing is scoped by
 /// pid, so nodes on the same device share it and add or drop their own pid.
 @MainActor
 public final class KernelSyscallTrace {

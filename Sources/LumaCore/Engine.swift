@@ -2266,6 +2266,8 @@ public final class Engine {
                 )
             }
 
+            await traceKernelSyscallsIfEnabled(of: s, device: device, pid: process.pid)
+
             updateSession(id: s.id) { $0.phase = .attached }
             if let sid = collabSessionID(forNode: node) {
                 collaboration.enqueueUpdateSessionPhase(sessionID: sid, phase: .attached)
@@ -2358,29 +2360,53 @@ public final class Engine {
         Task { await service.shutdown() }
     }
 
-    public func startSyscallTrace(sessionID: UUID) async throws {
-        guard let node = node(forSessionID: sessionID) else {
-            throw LumaCoreError.invalidOperation("No attached process for this session")
-        }
-        let pid = UInt32(truncatingIfNeeded: node.pid)
-        try await syscallTrace(for: node.device).addTarget(pid: pid)
-        syscallContexts[sessionID] = (node.deviceID, pid)
+    public func enableKernelSyscallTrace(sessionID: UUID) async throws {
+        updateSession(id: sessionID) { $0.options.kernelSyscallTrace = true }
+        guard let node = node(forSessionID: sessionID) else { return }
+        try await startKernelSyscallTrace(sessionID: sessionID, device: node.device, pid: node.pid)
     }
 
-    public func stopSyscallTrace(sessionID: UUID) async {
+    public func disableKernelSyscallTrace(sessionID: UUID) async {
+        updateSession(id: sessionID) { $0.options.kernelSyscallTrace = false }
+        await stopKernelSyscallTrace(sessionID: sessionID)
+    }
+
+    private func traceKernelSyscallsIfEnabled(of session: ProcessSession, device: Device, pid: UInt) async {
+        guard session.options.kernelSyscallTrace else { return }
+        do {
+            try await startKernelSyscallTrace(sessionID: session.id, device: device, pid: pid)
+        } catch {
+            emitEngineError(
+                subsystem: "kernel-syscalls",
+                text: "Failed to trace the kernel syscalls of \(session.processName): \(userFacingMessage(error))")
+        }
+    }
+
+    private func startKernelSyscallTrace(sessionID: UUID, device: Device, pid: UInt) async throws {
+        let context = (deviceID: device.id, pid: UInt32(truncatingIfNeeded: pid))
+        let previous = syscallContexts.updateValue(context, forKey: sessionID)
+        do {
+            try await syscallTrace(for: device).addTarget(pid: context.pid)
+        } catch {
+            syscallContexts[sessionID] = previous
+            throw error
+        }
+        if let previous, previous != context {
+            await removeKernelSyscallTarget(previous)
+        }
+    }
+
+    private func stopKernelSyscallTrace(sessionID: UUID) async {
         guard let context = syscallContexts.removeValue(forKey: sessionID) else { return }
+        await removeKernelSyscallTarget(context)
+    }
+
+    private func removeKernelSyscallTarget(_ context: (deviceID: String, pid: UInt32)) async {
         guard let trace = syscallTraces[context.deviceID] else { return }
         await trace.removeTarget(pid: context.pid)
-        retireSyscallTrace(deviceID: context.deviceID)
-    }
-
-    public func isSyscallTracing(sessionID: UUID) -> Bool {
-        guard let context = syscallContexts[sessionID], let trace = syscallTraces[context.deviceID] else { return false }
-        return trace.isTracing
-    }
-
-    public func canTraceSyscalls(sessionID: UUID) -> Bool {
-        node(forSessionID: sessionID)?.device.type == .usb
+        if !trace.isTracing {
+            syscallTraces[context.deviceID] = nil
+        }
     }
 
     private func syscallTrace(for device: Device) -> KernelSyscallTrace {
@@ -2394,12 +2420,6 @@ public final class Engine {
         }
         syscallTraces[deviceID] = trace
         return trace
-    }
-
-    private func retireSyscallTrace(deviceID: String) {
-        guard !processNodes.contains(where: { $0.deviceID == deviceID }) else { return }
-        guard let trace = syscallTraces.removeValue(forKey: deviceID) else { return }
-        Task { await trace.shutdown() }
     }
 
     private func routeSyscallRecord(_ record: KernelSyscallTrace.Record, deviceID: String) {
@@ -2437,19 +2457,8 @@ public final class Engine {
     }
 
     public func resolveSyscallBacktrace(sessionID: UUID, stackID: Int, mapGen: Int) async -> [KernelSyscallTrace.Frame]? {
-        let deviceID: String
-        let pid: UInt32
-        if let node = node(forSessionID: sessionID) {
-            deviceID = node.deviceID
-            pid = UInt32(truncatingIfNeeded: node.pid)
-        } else if let context = syscallContexts[sessionID] {
-            deviceID = context.deviceID
-            pid = context.pid
-        } else {
-            return nil
-        }
-        guard let trace = syscallTraces[deviceID] else { return nil }
-        return await trace.resolveBacktrace(stackID: stackID, mapGen: mapGen, pid: pid)
+        guard let context = syscallContexts[sessionID], let trace = syscallTraces[context.deviceID] else { return nil }
+        return await trace.resolveBacktrace(stackID: stackID, mapGen: mapGen, pid: context.pid)
     }
 
     public func armSession(id: UUID, matchPattern: String) async {
@@ -3321,7 +3330,20 @@ public final class Engine {
     }
 
     public func updateSessionOptions(ofSessionID id: UUID, to options: SessionOptions) {
+        let wasTracingKernelSyscalls = session(id: id)?.options.kernelSyscallTrace
         updateSession(id: id) { $0.options = options }
+        guard options.kernelSyscallTrace != wasTracingKernelSyscalls else { return }
+        Task { await applyKernelSyscallTraceOption(sessionID: id) }
+    }
+
+    private func applyKernelSyscallTraceOption(sessionID: UUID) async {
+        guard let session = session(id: sessionID) else { return }
+        guard session.options.kernelSyscallTrace else {
+            await stopKernelSyscallTrace(sessionID: sessionID)
+            return
+        }
+        guard let node = node(forSessionID: sessionID) else { return }
+        await traceKernelSyscallsIfEnabled(of: session, device: node.device, pid: node.pid)
     }
 
     public func updateSession(id: UUID, _ mutate: (inout ProcessSession) -> Void) {
@@ -3367,6 +3389,7 @@ public final class Engine {
         if let node = node(forSessionID: id) {
             removeNode(node)
         }
+        Task { await stopKernelSyscallTrace(sessionID: id) }
         rejectMyMissionActions(inSession: id)
         try? store.deleteSession(id: id)
         sessions.removeAll { $0.id == id }

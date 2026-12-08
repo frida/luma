@@ -14,6 +14,7 @@ final class SessionOptionsForm {
     private let exitMonitorSwitch: Switch
     private let threadSuspendMonitorSwitch: Switch
     private let unwindBrokerSwitch: Switch
+    private let kernelSyscallTraceSwitch: Switch
     private let persistTimeoutSpin: SpinButton
 
     private let realms: [Realm] = [.native, .emulated]
@@ -28,6 +29,7 @@ final class SessionOptionsForm {
         exitMonitorSwitch = Self.makeSwitch()
         threadSuspendMonitorSwitch = Self.makeSwitch()
         unwindBrokerSwitch = Self.makeSwitch()
+        kernelSyscallTraceSwitch = Self.makeSwitch()
         persistTimeoutSpin = SpinButton(range: 0, max: 3600, step: 1)
         persistTimeoutSpin.valign = .center
 
@@ -40,6 +42,7 @@ final class SessionOptionsForm {
         exitMonitorSwitch.active = options.exitMonitor
         threadSuspendMonitorSwitch.active = options.threadSuspendMonitor
         unwindBrokerSwitch.active = options.unwindBroker
+        kernelSyscallTraceSwitch.active = options.kernelSyscallTrace
         persistTimeoutSpin.value = Double(options.persistTimeout)
     }
 
@@ -52,7 +55,8 @@ final class SessionOptionsForm {
             exitMonitor: exitMonitorSwitch.active,
             threadSuspendMonitor: threadSuspendMonitorSwitch.active,
             unwindBroker: unwindBrokerSwitch.active,
-            persistTimeout: UInt(persistTimeoutSpin.value)
+            persistTimeout: UInt(persistTimeoutSpin.value),
+            kernelSyscallTrace: kernelSyscallTraceSwitch.active
         )
     }
 
@@ -79,6 +83,11 @@ final class SessionOptionsForm {
             content: { $0.append(child: self.labeledControl("Persist timeout (s)", self.persistTimeoutSpin)) },
             hint: "How long the session survives a dropped connection before it is torn down. Zero detaches immediately."
         ))
+
+        widget.append(child: SpawnOptionsForm.section(
+            title: "Kernel Syscalls",
+            content: { $0.append(child: self.makeKernelSyscallsBody()) }
+        ))
     }
 
     private func makeMonitorsBody() -> Box {
@@ -96,6 +105,18 @@ final class SessionOptionsForm {
         body.append(child: switchColumn(
             unwindBrokerSwitch, title: "Unwind broker",
             hint: "Brokers stack unwinding for the agent. Turn off to leave unwinding to the target."))
+        return body
+    }
+
+    private func makeKernelSyscallsBody() -> Box {
+        let body = Box(orientation: .vertical, spacing: 10)
+        body.marginStart = 12
+        body.marginEnd = 12
+        body.marginTop = 8
+        body.marginBottom = 8
+        body.append(child: switchColumn(
+            kernelSyscallTraceSwitch, title: "Trace kernel syscalls",
+            hint: "Records every syscall the process makes, from the kernel, starting once Luma's agent is in place, before a spawned process resumes. Sees threads in-process tracing cannot, and changes nothing in the target. Supported on iOS, Android and Linux devices."))
         return body
     }
 

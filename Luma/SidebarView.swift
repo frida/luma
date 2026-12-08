@@ -741,7 +741,6 @@ private struct SidebarSessionHeaderRow: View {
 
                 sessionOptionsMenuButton
                 armingMenuButton
-                syscallTraceMenuButton
 
                 Divider()
 
@@ -789,25 +788,6 @@ private struct SidebarSessionHeaderRow: View {
         }
         .sheet(isPresented: $isShowingSessionOptions) {
             SessionSettingsSheet(engine: engine, session: session)
-        }
-    }
-
-    @ViewBuilder
-    private var syscallTraceMenuButton: some View {
-        if engine.canTraceSyscalls(sessionID: session.id) {
-            if engine.isSyscallTracing(sessionID: session.id) {
-                Button {
-                    Task { await engine.stopSyscallTrace(sessionID: session.id) }
-                } label: {
-                    Label("Stop Kernel Syscall Trace", systemImage: "stop.circle")
-                }
-            } else {
-                Button {
-                    Task { try? await engine.startSyscallTrace(sessionID: session.id) }
-                } label: {
-                    Label("Trace Kernel Syscalls", systemImage: "waveform")
-                }
-            }
         }
     }
 
