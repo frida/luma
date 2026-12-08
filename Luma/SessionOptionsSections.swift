@@ -62,6 +62,23 @@ struct SessionOptionsSections: View {
                 Toggle("Trace kernel syscalls", isOn: $options.kernelSyscallTrace)
                 hint("Records every syscall the process makes, from the kernel, starting once Luma's agent is in place, before a spawned process resumes. Sees threads in-process tracing cannot, and changes nothing in the target. Supported on iOS, Android and Linux devices.")
             }
+            ForEach(options.excludedSyscalls, id: \.self) { name in
+                HStack {
+                    Text(name)
+                        .font(.system(.body, design: .monospaced))
+                    Spacer()
+                    Button {
+                        options.excludedSyscalls.removeAll { $0 == name }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Trace \(name) again")
+                }
+            }
+            if !options.excludedSyscalls.isEmpty {
+                hint("Excluded from the trace. Exclude more by right-clicking a syscall in the event stream.")
+            }
         }
     }
 
@@ -100,6 +117,7 @@ extension SessionOptions {
         if !unwindBroker { parts.append("no unwind broker") }
         if persistTimeout != 0 { parts.append("persist \(persistTimeout)s") }
         if kernelSyscallTrace { parts.append("kernel syscalls traced") }
+        if !excludedSyscalls.isEmpty { parts.append("\(excludedSyscalls.count) syscalls excluded") }
         return parts.joined(separator: ", ")
     }
 }

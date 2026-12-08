@@ -12,6 +12,7 @@ public struct SessionOptions: Codable, Sendable, Equatable {
     public var unwindBroker: Bool
     public var persistTimeout: UInt
     public var kernelSyscallTrace: Bool
+    public var excludedSyscalls: [String]
 
     public init(
         realm: Realm = .native,
@@ -20,7 +21,8 @@ public struct SessionOptions: Codable, Sendable, Equatable {
         threadSuspendMonitor: Bool = true,
         unwindBroker: Bool = true,
         persistTimeout: UInt = 0,
-        kernelSyscallTrace: Bool = false
+        kernelSyscallTrace: Bool = false,
+        excludedSyscalls: [String] = []
     ) {
         self.realm = realm
         self.exceptor = exceptor
@@ -29,6 +31,7 @@ public struct SessionOptions: Codable, Sendable, Equatable {
         self.unwindBroker = unwindBroker
         self.persistTimeout = persistTimeout
         self.kernelSyscallTrace = kernelSyscallTrace
+        self.excludedSyscalls = excludedSyscalls
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,6 +46,8 @@ public struct SessionOptions: Codable, Sendable, Equatable {
         persistTimeout = try container.decodeIfPresent(UInt.self, forKey: .persistTimeout) ?? fallback.persistTimeout
         kernelSyscallTrace =
             try container.decodeIfPresent(Bool.self, forKey: .kernelSyscallTrace) ?? fallback.kernelSyscallTrace
+        excludedSyscalls =
+            try container.decodeIfPresent([String].self, forKey: .excludedSyscalls) ?? fallback.excludedSyscalls
     }
 
     public var isDefault: Bool { self == SessionOptions() }

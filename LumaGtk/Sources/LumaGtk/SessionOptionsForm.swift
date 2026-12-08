@@ -15,7 +15,9 @@ final class SessionOptionsForm {
     private let threadSuspendMonitorSwitch: Switch
     private let unwindBrokerSwitch: Switch
     private let kernelSyscallTraceSwitch: Switch
+    private let excludedSyscallsList: Box
     private let persistTimeoutSpin: SpinButton
+    private var excludedSyscalls: [String] = []
 
     private let realms: [Realm] = [.native, .emulated]
     private let exceptors: [Exceptor] = [.full, .handlerOnly, .off]
@@ -30,6 +32,7 @@ final class SessionOptionsForm {
         threadSuspendMonitorSwitch = Self.makeSwitch()
         unwindBrokerSwitch = Self.makeSwitch()
         kernelSyscallTraceSwitch = Self.makeSwitch()
+        excludedSyscallsList = Box(orientation: .vertical, spacing: 4)
         persistTimeoutSpin = SpinButton(range: 0, max: 3600, step: 1)
         persistTimeoutSpin.valign = .center
 
@@ -44,6 +47,8 @@ final class SessionOptionsForm {
         unwindBrokerSwitch.active = options.unwindBroker
         kernelSyscallTraceSwitch.active = options.kernelSyscallTrace
         persistTimeoutSpin.value = Double(options.persistTimeout)
+        excludedSyscalls = options.excludedSyscalls
+        rebuildExcludedSyscallsList()
     }
 
     var options: SessionOptions {
@@ -56,7 +61,8 @@ final class SessionOptionsForm {
             threadSuspendMonitor: threadSuspendMonitorSwitch.active,
             unwindBroker: unwindBrokerSwitch.active,
             persistTimeout: UInt(persistTimeoutSpin.value),
-            kernelSyscallTrace: kernelSyscallTraceSwitch.active
+            kernelSyscallTrace: kernelSyscallTraceSwitch.active,
+            excludedSyscalls: excludedSyscalls
         )
     }
 
@@ -117,7 +123,47 @@ final class SessionOptionsForm {
         body.append(child: switchColumn(
             kernelSyscallTraceSwitch, title: "Trace kernel syscalls",
             hint: "Records every syscall the process makes, from the kernel, starting once Luma's agent is in place, before a spawned process resumes. Sees threads in-process tracing cannot, and changes nothing in the target. Supported on iOS, Android and Linux devices."))
+        body.append(child: excludedSyscallsList)
         return body
+    }
+
+    private func rebuildExcludedSyscallsList() {
+        while let child = excludedSyscallsList.firstChild {
+            excludedSyscallsList.remove(child: child)
+        }
+        for name in excludedSyscalls {
+            excludedSyscallsList.append(child: makeExcludedSyscallRow(name))
+        }
+        if !excludedSyscalls.isEmpty {
+            let hint = Label(str: "Excluded from the trace. Exclude more by right-clicking a syscall in the event stream.")
+            hint.halign = .start
+            hint.add(cssClass: "caption")
+            hint.add(cssClass: "dim-label")
+            hint.wrap = true
+            excludedSyscallsList.append(child: hint)
+        }
+    }
+
+    private func makeExcludedSyscallRow(_ name: String) -> Box {
+        let row = Box(orientation: .horizontal, spacing: 8)
+        let label = Label(str: name)
+        label.halign = .start
+        label.hexpand = true
+        label.add(cssClass: "monospace")
+        row.append(child: label)
+        let remove = Button(iconName: "list-remove-symbolic")
+        remove.add(cssClass: "flat")
+        remove.valign = .center
+        remove.tooltipText = "Trace \(name) again"
+        remove.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.excludedSyscalls.removeAll { $0 == name }
+                self.rebuildExcludedSyscallsList()
+            }
+        }
+        row.append(child: remove)
+        return row
     }
 
     private func switchColumn(_ control: Switch, title: String, hint: String) -> Box {

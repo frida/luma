@@ -747,6 +747,16 @@ struct EventStreamView: View, Equatable {
     private func menuItems(for event: RuntimeEvent) -> [InstrumentEventMenuItem] {
         [InstrumentEventMenuItem(title: "Pin to Notebook", systemImage: "pin", role: .normal) { pin(event) }]
             + event.instrumentMenuItems(engine: engine, selection: $selection)
+            + syscallMenuItems(for: event)
+    }
+
+    private func syscallMenuItems(for event: RuntimeEvent) -> [InstrumentEventMenuItem] {
+        guard let syscall = event.kernelSyscall, let sessionID = event.sessionID else { return [] }
+        return [
+            InstrumentEventMenuItem(title: "Exclude \(syscall.name) from Trace", systemImage: "eye.slash", role: .normal) {
+                engine.excludeSyscall(named: syscall.name, fromSessionID: sessionID)
+            }
+        ]
     }
 
     private func pin(_ evt: RuntimeEvent) {

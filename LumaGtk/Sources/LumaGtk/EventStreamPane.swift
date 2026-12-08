@@ -1193,6 +1193,11 @@ final class EventStreamPane {
             if let hook = hookTarget(of: event) {
                 items.append(.init("Go to Hook") { [weak self] in self?.onNavigateToHook?(hook.sessionID, hook.instrumentID, hook.hookID) })
             }
+            if let syscall = event.kernelSyscall, let sessionID = event.sessionID {
+                items.append(.init("Exclude \(syscall.name) from Trace") { [weak self] in
+                    self?.engine?.excludeSyscall(named: syscall.name, fromSessionID: sessionID)
+                })
+            }
         }
         ContextMenu.present([items], at: anchor, x: x, y: y)
     }
