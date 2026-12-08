@@ -632,7 +632,7 @@ public enum MissionTools {
         let startSpec = ActionSpec(
             name: "start_syscall_trace",
             description:
-                "Start passive kernel syscall tracing for a session's process (iOS, Android and Linux devices, via the device's syscall-trace service), and keep tracing it every time the session spawns or attaches again. It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as engine events under subsystem 'kernel-syscalls'; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter, exit, or complete when the exit directly followed its entry), name, nr, tid, pid, args (enter/complete) and ret (exit/complete), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
+                "Start passive kernel syscall tracing for a session's process (iOS, Android and Linux devices, via the device's syscall-trace service), and keep tracing it every time the session spawns or attaches again. It records from the kernel, so it sees every thread of the target — including threads created outside pthread that in-target tracing (Stalker, the thread observer, follow-new-threads) cannot see — and perturbs nothing in the target. Decoded syscalls land in the global event log as kernel_syscall events; read them with summarize_recent_events / wait_for_event using kind=\"syscall\". Each event payload has phase (enter, exit, or complete when the exit directly followed its entry), name, nr, tid, pid, args (enter/complete) and ret (exit/complete), paths for path-valued arguments, and stack_id/map_gen when a user-space stack was captured. Pass that stack_id/map_gen to resolve_syscall_backtrace to see which module made the call — direct SVC included. Stop it with stop_syscall_trace.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -1002,7 +1002,7 @@ public enum MissionTools {
     }
 
     private static func isSyscallEvent(_ event: RuntimeEvent) -> Bool {
-        if case .engine(let subsystem) = event.source, subsystem == "kernel-syscalls" { return true }
+        if case .kernelSyscall = event.source { return true }
         return false
     }
 
@@ -5453,6 +5453,7 @@ public enum MissionTools {
         case .repl: return "repl"
         case .instrument(_, let name, _): return "instrument:\(name)"
         case .spawnGating: return "spawn_gating"
+        case .kernelSyscall: return "kernel_syscall"
         case .engine(let subsystem): return "engine:\(subsystem)"
         }
     }

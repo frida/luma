@@ -44,7 +44,7 @@ extension Engine {
             return (deviceName, pid)
         case .engine:
             return nil
-        case .processOutput, .script, .console, .repl, .instrument:
+        case .processOutput, .script, .console, .repl, .instrument, .kernelSyscall:
             return session(id: event.sessionID ?? UUID()).map { ($0.processName, $0.lastKnownPID == 0 ? nil : $0.lastKnownPID) }
         }
     }
@@ -67,6 +67,8 @@ extension Engine {
             return displayName
         case .spawnGating(_, _, _, _, let outcome):
             return outcome == .captured ? "Spawn Captured" : "Spawn Released"
+        case .kernelSyscall(let tid):
+            return "Syscall · TID \(tid)"
         case .engine:
             return "Engine"
         }
@@ -102,7 +104,7 @@ extension Engine {
             return instrument(forEvent: event).map { descriptor(for: $0).summarizeEvent(event) } ?? event.summaryText
         case .engine(let subsystem):
             return "\(subsystem): \(event.summaryText)"
-        case .processOutput, .script, .console, .repl, .spawnGating:
+        case .processOutput, .script, .console, .repl, .spawnGating, .kernelSyscall:
             return event.summaryText
         }
     }
@@ -184,7 +186,8 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
         case .repl: self = .repl
         case .instrument: self = .instrument
         case .spawnGating: self = .spawnGating
-        case .engine(let subsystem): self = subsystem == "kernel-syscalls" ? .syscall : .engine
+        case .kernelSyscall: self = .syscall
+        case .engine: self = .engine
         }
     }
 
@@ -197,7 +200,7 @@ public enum EventSourceFilter: String, CaseIterable, Hashable, Sendable {
         case .instrument: return "Instruments"
         case .spawnGating: return "Spawn Gating"
         case .engine: return "Engine"
-        case .syscall: return "Syscalls"
+        case .syscall: return "Kernel Syscalls"
         }
     }
 }

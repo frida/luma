@@ -800,6 +800,9 @@ struct EventStreamView: View, Equatable {
             }
             return (deviceName, title)
 
+        case .kernelSyscall(let tid):
+            return (processName, "Syscall on TID \(tid)")
+
         case .engine(let subsystem):
             return (nil, "Engine (\(subsystem))")
         }

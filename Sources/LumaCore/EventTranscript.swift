@@ -27,7 +27,7 @@ extension Engine {
             return "\(deviceName) • \(source)"
         case .engine(let subsystem):
             return "\(source) • \(subsystem)"
-        case .processOutput, .script, .console, .repl:
+        case .processOutput, .script, .console, .repl, .kernelSyscall:
             return "\(process) • \(source)"
         }
     }

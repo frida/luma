@@ -1244,6 +1244,8 @@ final class EventStreamPane {
             title = displayName
         case .spawnGating(_, _, _, _, let outcome):
             title = outcome == .captured ? "Spawn Captured" : "Spawn Released"
+        case .kernelSyscall(let tid):
+            title = "Syscall on TID \(tid)"
         case .engine(let subsystem):
             title = "Engine (\(subsystem))"
         }

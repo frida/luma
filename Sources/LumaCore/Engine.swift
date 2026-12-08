@@ -2425,7 +2425,7 @@ public final class Engine {
     private func routeSyscallRecord(_ record: KernelSyscallTrace.Record, deviceID: String) {
         guard let node = processNodes.first(where: { $0.deviceID == deviceID && UInt64($0.pid) == UInt64(record.pid) }) else { return }
         var event = RuntimeEvent(
-            source: .engine(subsystem: "kernel-syscalls"),
+            source: .kernelSyscall(tid: record.tid),
             payload: .raw(message: Self.syscallMessage(record), data: nil))
         event.sessionID = node.sessionID
         _events.yield(event)
@@ -6367,7 +6367,7 @@ public func deleteCustomInstrument(_ defID: UUID) async {
                     switch event.source {
                     case .instrument, .console, .script:
                         self?.collaboration.sendEvent(sessionID: sid, event: event)
-                    case .repl, .processOutput, .spawnGating, .engine:
+                    case .repl, .processOutput, .spawnGating, .kernelSyscall, .engine:
                         break
                     }
                 }
