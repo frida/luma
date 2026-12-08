@@ -125,6 +125,10 @@ struct TargetPickerView: View {
         }
     }
 
+    private var canAttach: Bool {
+        selectedDevice != nil && selectedProcess != nil
+    }
+
     private var canArm: Bool {
         guard selectedDevice != nil else { return false }
         return !armRegex.trimmingCharacters(in: .whitespaces).isEmpty
@@ -157,7 +161,12 @@ struct TargetPickerView: View {
                 }
                 .disabled(!canArm)
             case .attach:
-                EmptyView()
+                Button {
+                    triggerAttach()
+                } label: {
+                    Label("Attach", systemImage: "link")
+                }
+                .disabled(!canAttach || commitTask != nil)
             }
         }
     }
@@ -891,16 +900,12 @@ struct TargetPickerView: View {
                     ScrollViewReader { proxy in
                         List(selection: $selectedProcessPID) {
                             GroupedTargets(targets: filteredProcesses, id: \.pid, grouping: processGrouping) { proc in
-                                processRow(proc, on: device)
+                                processRow(proc)
                             }
                         }
                         .focused($focusedField, equals: .processList)
                         .onKeyPress(.return) {
-                            guard
-                                focusedField == .processList,
-                                let pid = selectedProcessPID,
-                                let proc = filteredProcesses.first(where: { $0.pid == pid })
-                            else {
+                            guard focusedField == .processList, let proc = selectedProcess else {
                                 return .ignored
                             }
                             attach(to: device, process: proc)
@@ -925,7 +930,7 @@ struct TargetPickerView: View {
         }
     }
 
-    private func processRow(_ proc: ProcessDetails, on device: Device) -> some View {
+    private func processRow(_ proc: ProcessDetails) -> some View {
         HStack(spacing: 8) {
             if let firstIcon = proc.icons.last {
                 firstIcon.swiftUIImage
@@ -975,11 +980,8 @@ struct TargetPickerView: View {
         .tag(proc.pid)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { attach(to: device, process: proc) }
+        .accessibilityAction { selectedProcessPID = proc.pid }
         .accessibilityIdentifier("targetPicker.process.\(proc.name)")
-        .onTapGesture {
-            attach(to: device, process: proc)
-        }
     }
 
     private func processSubtitle(for proc: ProcessDetails) -> String {
@@ -1077,6 +1079,15 @@ struct TargetPickerView: View {
         case .program:
             return programSpawnOptions.config(launching: .program(path: programPath))
         }
+    }
+
+    private func triggerAttach() {
+        guard let device = selectedDevice, let process = selectedProcess else { return }
+        attach(to: device, process: process)
+    }
+
+    private var selectedProcess: ProcessDetails? {
+        filteredProcesses.first { $0.pid == selectedProcessPID }
     }
 
     private func attach(to device: Device, process: ProcessDetails) {
