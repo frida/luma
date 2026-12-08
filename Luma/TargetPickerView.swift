@@ -376,6 +376,7 @@ struct TargetPickerView: View {
             Form {
                 SessionOptionsSections(options: $sessionOptions)
             }
+            .formStyle(.grouped)
             .frame(maxHeight: 320)
         }
     }
