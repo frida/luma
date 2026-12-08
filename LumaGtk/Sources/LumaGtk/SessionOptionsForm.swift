@@ -76,12 +76,13 @@ final class SessionOptionsForm {
         widget.append(child: SpawnOptionsForm.section(
             title: "Exception Handling",
             content: { $0.append(child: self.labeledControl("Exceptor", self.exceptorDropdown)) },
-            hint: "Frida installs its own exception handler; turn it down to leave the target's handlers untouched."
+            hint: "Full installs Frida's exception handler and hooks the target's handler registration, so it stays in place. Handler only installs it without hooking, so the target can take over again. Off installs neither."
         ))
 
         widget.append(child: SpawnOptionsForm.section(
             title: "Monitors",
-            content: { $0.append(child: self.makeMonitorsBody()) }
+            content: { $0.append(child: self.makeMonitorsBody()) },
+            hint: "Each of these hooks functions in the target. Turn one off to leave its hooks out — e.g. against anti-tamper that checks them."
         ))
 
         widget.append(child: SpawnOptionsForm.section(
@@ -104,13 +105,13 @@ final class SessionOptionsForm {
         body.marginBottom = 8
         body.append(child: switchColumn(
             exitMonitorSwitch, title: "Exit monitor",
-            hint: "Hooks the process-exit functions so Luma can act before the target exits. Turn off to avoid patching libSystem — e.g. against anti-tamper that checksums it."))
+            hint: "Hooks the C library's process-exit functions so Luma can act before the target exits."))
         body.append(child: switchColumn(
             threadSuspendMonitorSwitch, title: "Thread-suspend monitor",
-            hint: "Watches for the target suspending Frida's own threads. Turn off to leave that path unhooked."))
+            hint: "Hooks thread suspension to keep the target from suspending Frida's own threads."))
         body.append(child: switchColumn(
             unwindBrokerSwitch, title: "Unwind broker",
-            hint: "Brokers stack unwinding for the agent. Turn off to leave unwinding to the target."))
+            hint: "Hooks the system unwinder to broker stack unwinding for the agent."))
         return body
     }
 

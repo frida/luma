@@ -24,22 +24,23 @@ struct SessionOptionsSections: View {
                     Text(Self.label(for: exceptor)).tag(exceptor)
                 }
             }
-            hint("Frida installs its own exception handler; turn it down to leave the target's handlers untouched.")
+            hint("Full installs Frida's exception handler and hooks the target's handler registration, so it stays in place. Handler only installs it without hooking, so the target can take over again. Off installs neither.")
         }
 
         Section("Monitors") {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Exit monitor", isOn: $options.exitMonitor)
-                hint("Hooks the process-exit functions so Luma can act before the target exits. Disable to avoid patching libSystem — e.g. against anti-tamper that checksums it.")
+                hint("Hooks the C library's process-exit functions so Luma can act before the target exits.")
             }
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Thread-suspend monitor", isOn: $options.threadSuspendMonitor)
-                hint("Watches for the target suspending Frida's own threads. Disable to leave the thread-suspend path unhooked.")
+                hint("Hooks thread suspension to keep the target from suspending Frida's own threads.")
             }
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Unwind broker", isOn: $options.unwindBroker)
-                hint("Brokers stack unwinding for the agent. Disable to leave unwinding to the target.")
+                hint("Hooks the system unwinder to broker stack unwinding for the agent.")
             }
+            hint("Each of these hooks functions in the target. Disable one to leave its hooks out — e.g. against anti-tamper that checks them.")
         }
 
         Section("Persistence") {
