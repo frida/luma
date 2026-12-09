@@ -52,7 +52,7 @@ struct LumaBundlePlugin: BuildToolPlugin {
                     "--project-root", packageRoot.path,
                     "--staging-dir", stagingDirectory.path,
                     "--no-lockfile-update",
-                ],
+                ] + Self.localPackageOverrides,
                 inputFiles: inputFiles,
                 outputFiles: [swiftOutput, typingsOutput]
             ),
@@ -75,6 +75,14 @@ struct LumaBundlePlugin: BuildToolPlugin {
 
     private static var statedVersion: [String] {
         ProcessInfo.processInfo.environment["LUMA_VERSION"].map { [$0] } ?? []
+    }
+
+    private static var localPackageOverrides: [String] {
+        let overrides = ProcessInfo.processInfo.environment["LUMA_LOCAL_PACKAGES"]?.split(separator: " ") ?? []
+        return overrides.flatMap { override in
+            let separator = override.firstIndex(of: "=")!
+            return ["--local-package", String(override[..<separator]), String(override[override.index(after: separator)...])]
+        }
     }
 
     private static func versionInputs(in packageRoot: URL) -> [URL] {

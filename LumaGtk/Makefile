@@ -69,7 +69,8 @@ $(AGENT_STAMP): $(AGENT_SOURCES) $(PROJECT_ROOT)/Agent/bundle.json $(TOOLS_BIN)/
 	$(IN_BUILD_ENVIRONMENT) $(TOOLS_BIN)/LumaBundleCompiler \
 	    --config       "$(PROJECT_ROOT)/Agent/bundle.json" \
 	    --project-root "$(PROJECT_ROOT)" \
-	    --staging-dir  "$(AGENT_STAGING)"
+	    --staging-dir  "$(AGENT_STAGING)" \
+	    $(foreach override,$(LUMA_LOCAL_PACKAGES),--local-package $(firstword $(subst =, ,$(override))) $(patsubst $(firstword $(subst =, ,$(override)))=%,%,$(override)))
 	touch $@
 
 $(SHADER_STAMP): $(SHADER_SOURCES) $(TOOLS_BIN)/LumaShaderCompiler
