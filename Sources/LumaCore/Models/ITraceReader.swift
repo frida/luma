@@ -100,6 +100,27 @@ public struct ITraceReader: Sendable {
         functionCalls.index(containing: entryIndex)
     }
 
+    public func moduleActivity() -> [TraceModuleActivity] {
+        var firstCalls = [Int?](repeating: nil, count: layout.callNames.count)
+        var callCounts = [Int](repeating: 0, count: layout.callNames.count)
+        for position in functionCalls.indices {
+            let nameID = functionCalls.functionNameID(ofCallAt: position)
+            if firstCalls[nameID] == nil {
+                firstCalls[nameID] = position
+            }
+            callCounts[nameID] += 1
+        }
+        var functionsByModulePath: [String?: [TraceFunctionActivity]] = [:]
+        for nameID in firstCalls.indices {
+            guard let firstCall = firstCalls[nameID] else { continue }
+            functionsByModulePath[layout.callNameModulePaths[nameID], default: []].append(
+                TraceFunctionActivity(name: layout.callNames[nameID], firstCall: firstCall, callCount: callCounts[nameID]))
+        }
+        return functionsByModulePath
+            .map { path, functions in TraceModuleActivity(path: path, functions: functions.sorted { $0.firstCall < $1.firstCall }) }
+            .sorted { $0.firstCall < $1.firstCall }
+    }
+
     public func sampleHits(in entries: Range<Int>) -> [TraceSampleHit] {
         index.samples.positions(in: entries).map(sampleHit(at:))
     }
@@ -506,6 +527,7 @@ private struct TraceLayout: Sendable {
     let codeBlockIndicesByAddress: [UInt64: Int]
     let codeAddresses: [UInt64]
     let callNames: [String]
+    let callNameModulePaths: [String?]
     let stackPointer: StackPointerRegister?
 
     init(metadataJSON: Data, knownCallNames: [String]) throws {
@@ -529,6 +551,7 @@ private struct TraceLayout: Sendable {
 
         var callNames = knownCallNames
         var callNameIDs = Dictionary(uniqueKeysWithValues: knownCallNames.enumerated().map { ($1, UInt32($0)) })
+        var callNameModulePaths = [String?](repeating: nil, count: knownCallNames.count)
         var blockAddresses: [UInt64] = []
         var blockSizes: [Int] = []
         var blockNames: [String] = []
@@ -570,10 +593,14 @@ private struct TraceLayout: Sendable {
             let callName = ITraceDecoder.baseSymbol(of: spec.name)
             if let known = callNameIDs[callName] {
                 blockCallNameIDs.append(known)
+                if callNameModulePaths[Int(known)] == nil {
+                    callNameModulePaths[Int(known)] = spec.module?.path
+                }
             } else {
                 let id = UInt32(callNames.count)
                 callNameIDs[callName] = id
                 callNames.append(callName)
+                callNameModulePaths.append(spec.module?.path)
                 blockCallNameIDs.append(id)
             }
 
@@ -611,6 +638,7 @@ private struct TraceLayout: Sendable {
         self.codeBlockIndicesByAddress = codeBlockIndicesByAddress
         self.codeAddresses = codeBlockIndicesByAddress.keys.sorted()
         self.callNames = callNames
+        self.callNameModulePaths = callNameModulePaths
     }
 
     private static func values(in context: Data, sizes: [Int]) -> [UInt64] {

@@ -20,6 +20,10 @@ struct ITraceDetailView: View {
     @State private var cfgSelectedNodeKey: CFGGraph.NodeKey?
     @State private var pendingNodeKey: CFGGraph.NodeKey?
     @State private var isShowingSyscalls = false
+    @State private var isShowingSampleHits = false
+    @State private var isShowingModules = false
+    @State private var moduleActivity: [TraceModuleActivity]?
+    @State private var moduleActivityTask: Task<Void, Never>?
     @State private var showComparisonPicker = false
     @State private var comparison: ComparisonTarget?
 
@@ -91,13 +95,14 @@ struct ITraceDetailView: View {
                         Text("\(reader.entryCount) blocks")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if let moduleActivity, !moduleActivity.isEmpty {
+                            modulesButton(moduleActivity)
+                        }
                         if reader.syscallCount > 0 {
                             syscallsButton(reader)
                         }
                         if reader.sampleHitCount > 0 {
-                            Text(reader.sampleHitCount == 1 ? "1 sample hit" : "\(reader.sampleHitCount) sample hits")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            sampleHitsButton(reader)
                         }
                         if let patchHitSummary = reader.patchHitSummary {
                             Text(patchHitSummary)
@@ -232,28 +237,56 @@ struct ITraceDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func modulesButton(_ modules: [TraceModuleActivity]) -> some View {
+        drillDownButton(modules.count == 1 ? "1 module" : "\(modules.count) modules", help: "Show the modules and functions called") {
+            isShowingModules.toggle()
+        }
+        .popover(isPresented: $isShowingModules, arrowEdge: .bottom) {
+            TraceModuleList(modules: modules) { function in
+                isShowingModules = false
+                selectedCallIndex = function.firstCall
+            }
+        }
+    }
+
     private func syscallsButton(_ reader: ITraceReader) -> some View {
-        Button {
+        drillDownButton(reader.syscallCount == 1 ? "1 syscall" : "\(reader.syscallCount) syscalls", help: "Show the syscalls") {
             isShowingSyscalls.toggle()
-        } label: {
-            Text(reader.syscallCount == 1 ? "1 syscall" : "\(reader.syscallCount) syscalls")
+        }
+        .popover(isPresented: $isShowingSyscalls, arrowEdge: .bottom) {
+            TraceSyscallList(reader: reader) { syscall in
+                isShowingSyscalls = false
+                reveal(entryAt: syscall.entryIndex, in: reader)
+            }
+        }
+    }
+
+    private func sampleHitsButton(_ reader: ITraceReader) -> some View {
+        drillDownButton(reader.sampleHitCount == 1 ? "1 sample hit" : "\(reader.sampleHitCount) sample hits", help: "Show the sample hits") {
+            isShowingSampleHits.toggle()
+        }
+        .popover(isPresented: $isShowingSampleHits, arrowEdge: .bottom) {
+            TraceSampleHitList(reader: reader) { hit in
+                isShowingSampleHits = false
+                reveal(entryAt: hit.entryIndex, in: reader)
+            }
+        }
+    }
+
+    private func drillDownButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
                 .font(.caption)
                 .underline()
                 .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
-        .help("Show the syscalls")
-        .popover(isPresented: $isShowingSyscalls, arrowEdge: .bottom) {
-            TraceSyscallList(reader: reader) { syscall in
-                isShowingSyscalls = false
-                reveal(syscall, in: reader)
-            }
-        }
+        .help(help)
     }
 
-    private func reveal(_ syscall: TraceSyscall, in reader: ITraceReader) {
-        guard let callIndex = reader.callIndex(containing: syscall.entryIndex) else { return }
-        let key = CFGGraph.nodeKey(address: reader.entry(at: syscall.entryIndex).blockAddress, section: callIndex)
+    private func reveal(entryAt entryIndex: Int, in reader: ITraceReader) {
+        guard let callIndex = reader.callIndex(containing: entryIndex) else { return }
+        let key = CFGGraph.nodeKey(address: reader.entry(at: entryIndex).blockAddress, section: callIndex)
         if callIndex == selectedCallIndex, invocationGraph != nil {
             cfgSelectedNodeKey = key
         } else {
@@ -408,6 +441,7 @@ struct ITraceDetailView: View {
         let previous = openReader.flatMap { previous in selectedCallIndex.map { (call: previous.functionCalls[$0], anchor: CallAnchor(callAt: $0, in: previous)) } }
         reading = .open(reader)
         readRevision = revision
+        summarizeModules(of: reader)
         disassembler = TraceDisassembler(reader: reader, processInfo: session.processInfo!, liveNode: node)
         if change == .reopened {
             readerOpenings += 1
@@ -419,6 +453,20 @@ struct ITraceDetailView: View {
         } else if let callIndex, change == .reopened || previous?.call.endIndex != reader.functionCalls[callIndex].endIndex {
             rebuildCFG()
         }
+    }
+
+    private func summarizeModules(of reader: ITraceReader) {
+        moduleActivityTask?.cancel()
+        moduleActivityTask = Task { @MainActor in
+            let activity = await Self.moduleActivity(of: reader)
+            guard !Task.isCancelled else { return }
+            moduleActivity = activity
+        }
+    }
+
+    @concurrent
+    private static func moduleActivity(of reader: ITraceReader) async -> [TraceModuleActivity] {
+        reader.moduleActivity()
     }
 
     private func navigate(_ navigation: CallNavigation, in reader: ITraceReader) -> Bool {

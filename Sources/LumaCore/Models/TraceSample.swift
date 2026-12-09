@@ -554,7 +554,7 @@ public enum TraceSampleStatus: UInt32, Sendable {
         }
     }
 
-    var hasData: Bool {
+    public var hasData: Bool {
         self == .complete || self == .truncated
     }
 }
