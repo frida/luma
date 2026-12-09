@@ -14,9 +14,18 @@ extension String {
         return compacted + remaining
     }
 
+    var moduleName: Substring? {
+        moduleSeparator.map { self[..<$0] }
+    }
+
     private var withoutModulePrefix: Substring {
-        guard let bang = firstIndex(of: "!"), firstIndex(of: "(").map({ bang < $0 }) ?? true else { return self[...] }
+        guard let bang = moduleSeparator else { return self[...] }
         return self[index(after: bang)...]
+    }
+
+    private var moduleSeparator: Index? {
+        guard let bang = firstIndex(of: "!"), firstIndex(of: "(").map({ bang < $0 }) ?? true else { return nil }
+        return bang
     }
 }
 

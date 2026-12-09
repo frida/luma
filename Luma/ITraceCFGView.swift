@@ -313,6 +313,7 @@ class CFGTextOverlayView: NSView {
 
     let disasmFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
     private static let markerFont = NSFont.monospacedSystemFont(ofSize: 8, weight: .medium)
+    private static let moduleFont = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
     private static let textPadding: CGFloat = 4
     private static let markerGap: CGFloat = 6
     private static let markerInset: CGFloat = 3
@@ -361,11 +362,7 @@ class CFGTextOverlayView: NSView {
                 ? (isDarkMode ? .white : .white)
                 : (isDarkMode ? NSColor(calibratedRed: 0.6, green: 0.85, blue: 1.0, alpha: 1.0)
                               : NSColor(calibratedRed: 0.1, green: 0.35, blue: 0.7, alpha: 1.0))
-            let nameAttrs: [NSAttributedString.Key: Any] = [
-                .font: nameFont,
-                .foregroundColor: nameColor,
-            ]
-            let nameStr = NSAttributedString(string: shortName(label.name), attributes: nameAttrs)
+            let nameStr = title(of: label.name, font: nameFont, color: nameColor)
             let nameRect = CGRect(
                 x: label.worldRect.minX + padding,
                 y: label.worldRect.minY + 2,
@@ -488,11 +485,16 @@ class CFGTextOverlayView: NSView {
         text.draw(with: pill.insetBy(dx: Self.markerTextInset, dy: 0), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
-    private func shortName(_ name: String) -> String {
-        if let bangIdx = name.firstIndex(of: "!") {
-            return String(name[name.index(after: bangIdx)...])
+    private func title(of name: String, font: NSFont, color: NSColor) -> NSAttributedString {
+        let title = NSMutableAttributedString(
+            string: ITraceDecoder.unqualifiedSymbol(of: name), attributes: [.font: font, .foregroundColor: color])
+        if let bang = name.firstIndex(of: "!") {
+            title.append(
+                NSAttributedString(
+                    string: "  " + name[..<bang],
+                    attributes: [.font: Self.moduleFont, .foregroundColor: color.withAlphaComponent(0.55)]))
         }
-        return name
+        return title
     }
 }
 

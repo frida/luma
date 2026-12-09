@@ -421,11 +421,19 @@ final class ITraceCFGView {
 
     private func makeNameLabel(_ name: String, prefix: String = "") -> Label {
         let label = Label(str: prefix + name.compactSymbolName)
+        if let moduleName = name.moduleName {
+            label.useMarkup = true
+            label.setMarkup(
+                str: StyledTextPango.escape(prefix + name.compactSymbolName) + "  <span weight=\"normal\" alpha=\"55%\">"
+                    + StyledTextPango.escape(String(moduleName)) + "</span>")
+            label.ellipsize = .end
+        } else {
+            label.ellipsize = .middle
+        }
         label.tooltipText = name
         label.halign = .start
         label.add(cssClass: "caption-heading")
         label.add(cssClass: "monospace")
-        label.ellipsize = .middle
         label.setSizeRequest(width: Int(nodeWidth) - 20, height: -1)
         return label
     }

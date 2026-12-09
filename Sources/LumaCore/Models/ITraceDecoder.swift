@@ -18,10 +18,7 @@ public struct TraceFunctionCall: Sendable {
     public var entryCount: Int { endIndex - startIndex }
 
     public var shortName: String {
-        if let bang = functionName.firstIndex(of: "!") {
-            return String(functionName[functionName.index(after: bang)...])
-        }
-        return functionName
+        ITraceDecoder.unqualifiedSymbol(of: functionName)
     }
 
     public init(functionName: String, startIndex: Int, endIndex: Int) {
@@ -782,6 +779,11 @@ public enum ITraceDecoder {
             return String(target[..<plus])
         }
         return String(target)
+    }
+
+    public static func unqualifiedSymbol(of name: String) -> String {
+        guard let bang = name.firstIndex(of: "!") else { return name }
+        return String(name[name.index(after: bang)...])
     }
 
     private static func readUInt64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
