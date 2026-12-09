@@ -268,7 +268,8 @@ struct TracerConfigView: View {
             if shouldShowEmptyHero {
                 Spacer(minLength: 0)
             }
-            TraceSetupSection(setup: $config.traceSetup, registers: sampleRegisters, patchSite: patchSite)
+            TraceSetupSection(
+                setup: $config.traceSetup, registers: sampleRegisters, sampleableRegisters: registerSampleRegisters, patchSite: patchSite)
                 .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
                 .padding([.horizontal, .bottom], 16)
         }
@@ -284,6 +285,11 @@ struct TracerConfigView: View {
     private var sampleRegisters: [String] {
         guard let session = instrumentSession else { return [] }
         return engine.traceSampleRegisters(sessionID: session.id)
+    }
+
+    private var registerSampleRegisters: [String] {
+        guard let session = instrumentSession else { return [] }
+        return engine.traceRegisterSampleRegisters(sessionID: session.id)
     }
 
     private var sessionSyscallTable: SyscallTable? {

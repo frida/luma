@@ -12,10 +12,12 @@ final class TraceSetupSection {
     private let registersToggle: TraceRegistersToggle
     private let syscallArgumentsToggle: TraceSyscallArgumentsToggle
     private let sampleList: TraceSampleList
+    private let registerSampleList: TraceRegisterSampleList
     private let patchList: TracePatchList
 
     init(
         setup: TraceSetup, modules: @escaping () -> [ProcessModule], registers: @escaping () -> [String],
+        sampleableRegisters: @escaping () -> [String],
         patchSite: @escaping (AddressAnchor) async -> TracePatchSite, syscallTable: SyscallTable?, onChange: @escaping (TraceSetup) -> Void
     ) {
         self.setup = setup
@@ -24,6 +26,7 @@ final class TraceSetupSection {
         registersToggle = TraceRegistersToggle(registers: setup.registers)
         syscallArgumentsToggle = TraceSyscallArgumentsToggle(syscallArguments: setup.syscallArguments, isAvailable: syscallTable != nil)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
+        registerSampleList = TraceRegisterSampleList(samples: setup.registerSamples, registers: sampleableRegisters)
         patchList = TracePatchList(patches: setup.patches, site: patchSite)
 
         widget = Box(orientation: .vertical, spacing: 8)
@@ -72,6 +75,13 @@ final class TraceSetupSection {
             self.onChange(self.setup)
         }
 
+        widget.append(child: registerSampleList.widget)
+        registerSampleList.onChange = { [weak self] samples in
+            guard let self else { return }
+            self.setup.registerSamples = samples
+            self.onChange(self.setup)
+        }
+
         widget.append(child: patchList.widget)
         patchList.onChange = { [weak self] patches in
             guard let self else { return }
@@ -86,6 +96,7 @@ final class TraceSetupSection {
         registersToggle.update(registers: newSetup.registers)
         syscallArgumentsToggle.update(syscallArguments: newSetup.syscallArguments)
         sampleList.update(samples: newSetup.samples)
+        registerSampleList.update(samples: newSetup.registerSamples)
         patchList.update(patches: newSetup.patches)
     }
 }
@@ -275,6 +286,123 @@ private final class TraceSampleList {
     private func edit(_ id: TraceSample.ID) {
         guard let sample = samples.first(where: { $0.id == id }) else { return }
         TraceSampleDialog.present(sample, registers: registers(), confirmation: "_Save", over: widget) { [weak self] edited in
+            guard let self, let edited, let position = self.samples.firstIndex(where: { $0.id == edited.id }) else { return }
+            self.samples[position] = edited
+            self.commit()
+        }
+    }
+}
+
+@MainActor
+private final class TraceRegisterSampleList {
+    let widget = Box(orientation: .vertical, spacing: 6)
+
+    var onChange: ([TraceRegisterSample]) -> Void = { _ in }
+
+    private var samples: [TraceRegisterSample]
+    private let registers: () -> [String]
+    private let list = ListBox()
+    private let emptyNote = Label(
+        str: "Choose Sample Registers Here\u{2026} on an instruction to record registers each time it is about to execute, even in traces that leave register values out. Running traces take samples as they change.")
+
+    init(samples: [TraceRegisterSample], registers: @escaping () -> [String]) {
+        self.samples = samples
+        self.registers = registers
+
+        widget.marginTop = 8
+        let heading = Label(str: "Register Samples")
+        heading.halign = .start
+        heading.add(cssClass: "heading")
+        widget.append(child: heading)
+
+        emptyNote.halign = .start
+        emptyNote.xalign = 0
+        emptyNote.wrap = true
+        emptyNote.add(cssClass: "dim-label")
+        emptyNote.add(cssClass: "caption")
+        widget.append(child: emptyNote)
+
+        list.selectionMode = .none
+        list.add(cssClass: "boxed-list")
+        widget.append(child: list)
+
+        refresh()
+    }
+
+    func update(samples newSamples: [TraceRegisterSample]) {
+        guard newSamples != samples else { return }
+        samples = newSamples
+        refresh()
+    }
+
+    private func commit() {
+        refresh()
+        onChange(samples)
+    }
+
+    private func refresh() {
+        while let child = list.firstChild {
+            list.remove(child: child)
+        }
+        emptyNote.visible = samples.isEmpty
+        list.visible = !samples.isEmpty
+        for sample in samples {
+            list.append(child: makeRow(sample))
+        }
+    }
+
+    private func makeRow(_ sample: TraceRegisterSample) -> ListBoxRow {
+        let box = Box(orientation: .horizontal, spacing: 8)
+        box.marginStart = 10
+        box.marginEnd = 6
+        box.marginTop = 4
+        box.marginBottom = 4
+
+        let text = Box(orientation: .vertical, spacing: 2)
+        text.hexpand = true
+        let title = Label(str: sample.title)
+        title.halign = .start
+        title.ellipsize = .end
+        text.append(child: title)
+        let summary = Label(str: "\(sample.address.displayString) \u{00B7} \(sample.summary)")
+        summary.halign = .start
+        summary.ellipsize = .middle
+        summary.add(cssClass: "dim-label")
+        summary.add(cssClass: "caption")
+        summary.add(cssClass: "monospace")
+        text.append(child: summary)
+        box.append(child: text)
+
+        let id = sample.id
+        let editButton = Button(iconName: "document-edit-symbolic")
+        editButton.add(cssClass: "flat")
+        editButton.tooltipText = "Edit"
+        editButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.edit(id) }
+        }
+        box.append(child: editButton)
+
+        let removeButton = Button(iconName: "list-remove-symbolic")
+        removeButton.add(cssClass: "flat")
+        removeButton.tooltipText = "Remove"
+        removeButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.samples.removeAll { $0.id == id }
+                self.commit()
+            }
+        }
+        box.append(child: removeButton)
+
+        let row = ListBoxRow()
+        row.activatable = false
+        row.set(child: box)
+        return row
+    }
+
+    private func edit(_ id: TraceRegisterSample.ID) {
+        guard let sample = samples.first(where: { $0.id == id }) else { return }
+        TraceRegisterSampleDialog.present(sample, registers: registers(), confirmation: "_Save", over: widget) { [weak self] edited in
             guard let self, let edited, let position = self.samples.firstIndex(where: { $0.id == edited.id }) else { return }
             self.samples[position] = edited
             self.commit()

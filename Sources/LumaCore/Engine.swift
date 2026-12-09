@@ -83,6 +83,7 @@ public final class Engine {
     public internal(set) var childSelectionRequest: ChildSelectionRequest?
     public private(set) var threadTraceProposal: ThreadTraceProposal?
     public private(set) var traceSampleProposal: TraceSampleProposal?
+    public private(set) var traceRegisterSampleProposal: TraceRegisterSampleProposal?
     public private(set) var tracePatchProposal: TracePatchProposal?
     private var remoteInstrumentAgents: [UUID: InstrumentAgentState] = [:]
 
@@ -184,6 +185,7 @@ public final class Engine {
     @ObservationIgnored private var finalTraceWaiters: [UUID: [AsyncStream<Void>.Continuation]] = [:]
     @ObservationIgnored private var threadTraceProposalAnswer: CheckedContinuation<TraceBuffer?, Never>?
     @ObservationIgnored private var traceSampleProposalAnswer: CheckedContinuation<TraceSample?, Never>?
+    @ObservationIgnored private var traceRegisterSampleProposalAnswer: CheckedContinuation<TraceRegisterSample?, Never>?
     @ObservationIgnored private var tracePatchProposalAnswer: CheckedContinuation<TracePatch?, Never>?
     @ObservationIgnored private var lastUploadedTraceSize: [UUID: Int] = [:]
     @ObservationIgnored private let _traceCacheInvalidations = AsyncEventSource<TraceCacheInvalidation>()
@@ -4176,6 +4178,7 @@ public final class Engine {
         }
         if facts.mapping == .executable, !traceSampleRegisters(sessionID: sessionID).isEmpty {
             actions.append(traceSampleAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
+            actions.append(traceRegisterSampleAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
             actions.append(tracePatchAction(sessionID: sessionID, address: address, anchor: context.anchorHint))
         }
         return actions
@@ -4254,6 +4257,39 @@ public final class Engine {
         answer?.resume(returning: sample)
     }
 
+    private func traceRegisterSampleAction(sessionID: UUID, address: UInt64, anchor: AddressAnchor?) -> AddressAction {
+        AddressAction(
+            title: "Sample Registers Here\u{2026}",
+            systemImage: "cpu",
+            perform: { [weak self] in
+                guard let self else { return nil }
+                let proposed = TraceRegisterSample(
+                    address: anchor ?? self.node(forSessionID: sessionID)?.anchor(for: address) ?? .absolute(address))
+                guard let sample = await self.proposeTraceRegisterSample(proposed, registers: self.traceRegisterSampleRegisters(sessionID: sessionID))
+                else { return nil }
+                var setup = self.traceSetup(sessionID: sessionID)
+                setup.registerSamples.append(sample)
+                await self.setTraceSetup(setup, sessionID: sessionID)
+                return nil
+            }
+        )
+    }
+
+    private func proposeTraceRegisterSample(_ sample: TraceRegisterSample, registers: [String]) async -> TraceRegisterSample? {
+        answerTraceRegisterSampleProposal(with: nil)
+        return await withCheckedContinuation { answer in
+            traceRegisterSampleProposalAnswer = answer
+            traceRegisterSampleProposal = TraceRegisterSampleProposal(sample: sample, registers: registers)
+        }
+    }
+
+    public func answerTraceRegisterSampleProposal(with sample: TraceRegisterSample?) {
+        traceRegisterSampleProposal = nil
+        let answer = traceRegisterSampleProposalAnswer
+        traceRegisterSampleProposalAnswer = nil
+        answer?.resume(returning: sample)
+    }
+
     private func tracePatchAction(sessionID: UUID, address: UInt64, anchor: AddressAnchor?) -> AddressAction {
         AddressAction(
             title: "Patch Instruction\u{2026}",
@@ -4302,6 +4338,10 @@ public final class Engine {
 
     public func traceSampleRegisters(sessionID: UUID) -> [String] {
         session(id: sessionID)?.processInfo.map { TraceSample.registers(forArchitecture: $0.arch) } ?? []
+    }
+
+    public func traceRegisterSampleRegisters(sessionID: UUID) -> [String] {
+        session(id: sessionID)?.processInfo.map { TraceRegisterSample.registers(forArchitecture: $0.arch) } ?? []
     }
 
     public func syscallTable(sessionID: UUID) -> SyscallTable? {

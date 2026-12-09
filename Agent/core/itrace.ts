@@ -3,12 +3,13 @@ import {
     TraceBufferReader,
     TraceSession,
     type BranchOutcome,
+    type MemorySampleSpec,
     type OverrunPolicy,
     type PatchSpec,
     type RegisterRecording,
+    type RegisterSampleSpec,
     type SampleRead,
     type SampleSource,
-    type SampleSpec,
     type ScopeExecution,
     type ScopeSelection,
     type ScopeTarget,
@@ -53,8 +54,17 @@ export type ScopeTargetOptions =
     | { type: "range"; start: AnchorJSON; size: number };
 
 export interface ProbeOptions {
+    registerSamples: RegisterSampleOptions[];
     samples: SampleOptions[];
     patches: PatchOptions[];
+}
+
+export interface RegisterSampleOptions {
+    id: string;
+    address: AnchorJSON;
+    label: string | null;
+    title: string;
+    registers: string[];
 }
 
 export type SampleOptions = SampleSiteOptions & {
@@ -115,6 +125,7 @@ export class Trace {
     #registers: RegisterRecording;
     #buffer: TraceBuffer;
     #session: TraceSession;
+    #registerSamples: AppliedProbes<RegisterSampleOptions>;
     #samples: AppliedProbes<SampleOptions>;
     #patches: AppliedProbes<PatchOptions>;
     #regionArmings = new Map<number, RegionArming>();
@@ -141,6 +152,8 @@ export class Trace {
         this.#session = new TraceSession(opts.target, this.#buffer,
             { scope: this.#scope?.session, registers: opts.registers });
         const session = this.#session;
+        this.#registerSamples = new AppliedProbes(options => session.addSample(resolveRegisterSample(options)),
+            id => session.removeSample(id));
         this.#samples = new AppliedProbes(options => session.addSample(resolveSample(options)), id => session.removeSample(id));
         this.#patches = new AppliedProbes(options => this.#addPatch(options), id => this.#removePatch(id));
         this.#initialProbes = this.#changeProbes(opts.probes);
@@ -237,11 +250,12 @@ export class Trace {
     }
 
     #changeProbes(next: ProbeOptions): ProbeChanges {
+        const registerSamples = this.#registerSamples.change(next.registerSamples);
         const samples = this.#samples.change(next.samples);
         const patches = this.#patches.change(next.patches);
         return {
             samples: samples.added.map(({ id, options }) => ({ id, origin: options.origin, label: options.label })),
-            skippedSamples: samples.skipped,
+            skippedSamples: [...registerSamples.skipped, ...samples.skipped],
             patches: patches.added.map(({ id, options }) => ({ id, patch: options.id, label: options.label })),
             skippedPatches: patches.skipped,
         };
@@ -368,7 +382,15 @@ interface SkippedProbe {
     reason: string;
 }
 
-function resolveSample(options: SampleOptions): SampleSpec {
+function resolveRegisterSample(options: RegisterSampleOptions): RegisterSampleSpec {
+    const address = resolveAnchor(options.address);
+    if (address === null) {
+        throw new Error(whyUnresolved(options.address));
+    }
+    return { address, registers: options.registers };
+}
+
+function resolveSample(options: SampleOptions): MemorySampleSpec {
     const details = {
         source: options.source,
         read: options.read,

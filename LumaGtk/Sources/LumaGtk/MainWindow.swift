@@ -718,6 +718,7 @@ final class MainWindow: InstrumentUIHost {
         followChildSelectionRequests()
         followThreadTraceProposals()
         followTraceSampleProposals()
+        followTraceRegisterSampleProposals()
         followTracePatchProposals()
         observeConnectionActivity()
         offeredFileSaver = OfferedFileSaver(engine: engine, window: window, toasts: toastOverlay)
@@ -2960,6 +2961,19 @@ final class MainWindow: InstrumentUIHost {
         guard let proposal else { return }
         TraceSampleDialog.present(proposal.sample, registers: proposal.registers, confirmation: "_Add Sample", over: window) {
             [weak engine] in engine?.answerTraceSampleProposal(with: $0)
+        }
+    }
+
+    private func followTraceRegisterSampleProposals() {
+        guard let engine else { return }
+        let proposal = withObservationTracking {
+            engine.traceRegisterSampleProposal
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.followTraceRegisterSampleProposals() }
+        }
+        guard let proposal else { return }
+        TraceRegisterSampleDialog.present(proposal.sample, registers: proposal.registers, confirmation: "_Add Sample", over: window) {
+            [weak engine] in engine?.answerTraceRegisterSampleProposal(with: $0)
         }
     }
 

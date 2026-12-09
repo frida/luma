@@ -82,6 +82,8 @@ public enum MissionTools {
         registerAddTraceSample(in: catalog, engine: engine)
         registerUpdateTraceSample(in: catalog, engine: engine)
         registerRemoveTraceSample(in: catalog, engine: engine)
+        registerAddTraceRegisterSample(in: catalog, engine: engine)
+        registerRemoveTraceRegisterSample(in: catalog, engine: engine)
         registerAddTracePatch(in: catalog, engine: engine)
         registerUpdateTracePatch(in: catalog, engine: engine)
         registerRemoveTracePatch(in: catalog, engine: engine)
@@ -2718,7 +2720,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'registers' is all or syscalls: whether traces record every register value traced code writes, or only what syscalls are made with and return. Change it with set_trace_registers. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'registers' is all or syscalls: whether traces record every register value traced code writes, or only what syscalls are made with and return. Change it with set_trace_registers. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'register_samples' are the registers recorded at an instruction, as add_trace_register_sample takes them, each with its sample_id. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2737,6 +2739,7 @@ public enum MissionTools {
                     "syscall_arguments": setup.syscallArguments.rawValue,
                     "follows_new_threads": setup.followsNewThreads,
                     "traces_from_module_load": setup.tracesFromModuleLoad as Any,
+                    "register_samples": setup.registerSamples.map(registerSampleToolJSON),
                     "samples": setup.samples.map(sampleToolJSON),
                     "patches": setup.patches.map(patchToolJSON),
                 ],
@@ -3008,6 +3011,76 @@ public enum MissionTools {
             await engine.setTraceSetup(setup, sessionID: sessionID)
             return makeResult(jsonObject: ["sample_id": removed.id.uuidString, "removed": true], summary: "Removed sample \(removed.title)")
         }
+    }
+
+    private static func registerAddTraceRegisterSample(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "add_trace_register_sample",
+            description: "Add a register sample to the tracer's trace setup: each time the instruction at 'address' is about to execute in a trace, the values of 'registers' are recorded with the trace, also when the trace setup's 'registers' is syscalls. Running traces pick it up at once; traces started later include it too. Read the values with read_trace_register_state. Returns the sample with its sample_id.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"address":{"type":"string","description":"The instruction to sample before: a hex address (0x...), anchored to the module it falls in, or module+0xoffset"},"registers":{"type":"array","minItems":1,"items":{"type":"string"}},"label":{"type":"string"}},"required":["session_id","address","registers"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            let sampleable = engine.traceRegisterSampleRegisters(sessionID: sessionID)
+            guard !sampleable.isEmpty else {
+                return errorResult("samples need an arm64 or x86_64 process", code: .invalidInput)
+            }
+            let modules = engine.modulesSnapshot(forSessionID: sessionID)
+            guard let address = (invocation.args["address"] as? String).flatMap({ AddressAnchor(parsing: $0, modules: modules) }) else {
+                return errorResult("address is a hex address (0x...) or module+0xoffset", code: .invalidInput)
+            }
+            guard let registers = invocation.args["registers"] as? [String], !registers.isEmpty,
+                registers.allSatisfy(sampleable.contains)
+            else {
+                return errorResult("registers are one or more of \(sampleable.joined(separator: ", "))", code: .invalidInput)
+            }
+            let sample = TraceRegisterSample(address: address, registers: registers, label: invocation.args["label"] as? String)
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.registerSamples.append(sample)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: registerSampleToolJSON(sample), summary: "Added register sample \(sample.title)")
+        }
+    }
+
+    private static func registerRemoveTraceRegisterSample(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "remove_trace_register_sample",
+            description: "Remove a register sample from the tracer's trace setup, by sample_id. Running traces stop taking it at once; what they recorded so far stays.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"sample_id":{"type":"string"}},"required":["session_id","sample_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            guard let sampleID = (invocation.args["sample_id"] as? String).flatMap(UUID.init(uuidString:)),
+                let position = setup.registerSamples.firstIndex(where: { $0.id == sampleID })
+            else {
+                return errorResult("missing or unknown sample_id", code: .invalidInput)
+            }
+            let removed = setup.registerSamples.remove(at: position)
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["sample_id": removed.id.uuidString, "removed": true], summary: "Removed register sample \(removed.title)")
+        }
+    }
+
+    private static func registerSampleToolJSON(_ sample: TraceRegisterSample) -> JSONObject {
+        [
+            "sample_id": sample.id.uuidString,
+            "address": sample.address.displayString,
+            "registers": sample.registers,
+            "label": sample.label ?? NSNull(),
+        ]
     }
 
     private static func applySampleFields(
@@ -3773,7 +3846,7 @@ public enum MissionTools {
     private static func registerReadTraceRegisterState(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_register_state",
-            description: "Return the register state at a specific entry in a trace. Useful for spotting argument or return values around a particular block. Pass the entry_index you got from read_trace_function_call.",
+            description: "Return the register state at a specific entry in a trace. Useful for spotting argument or return values around a particular block. Pass the entry_index you got from read_trace_function_call. In a trace whose registers setting was syscalls, only the registers that block recorded are given: its register samples and syscall registers.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"trace_id":{"type":"string"},"entry_index":{"type":"integer","minimum":0}},"required":["session_id","trace_id","entry_index"],"additionalProperties":false}
                 """,
@@ -3796,10 +3869,7 @@ public enum MissionTools {
             guard entryIndex < reader.entryCount else {
                 return errorResult("entry_index \(entryIndex) out of range (\(reader.entryCount) entries)", code: .invalidInput)
             }
-            guard reader.registers == .all else {
-                return errorResult("trace \(traceID) recorded only syscalls' registers, so it has no register state", code: .invalidInput)
-            }
-            let state = reader.registerState(at: entryIndex)
+            let state = registerState(at: entryIndex, in: reader)
             var values: [String: String] = [:]
             for (idx, value) in state.values {
                 values[reader.registerNames[idx]] = String(format: "0x%llx", value)
@@ -3812,6 +3882,18 @@ public enum MissionTools {
                 "changed": changed,
             ]
             return makeResult(jsonObject: payload, summary: "Register state at entry \(entryIndex)")
+        }
+    }
+
+    private static func registerState(at entryIndex: Int, in reader: ITraceReader) -> RegisterState {
+        switch reader.registers {
+        case .all:
+            return reader.registerState(at: entryIndex)
+        case .syscalls:
+            let writes = reader.entry(at: entryIndex).registerWrites
+            return RegisterState(
+                values: Dictionary(writes.map { ($0.registerIndex, $0.value) }, uniquingKeysWith: { $1 }),
+                changed: Set(writes.map(\.registerIndex)))
         }
     }
 

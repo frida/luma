@@ -1002,9 +1002,9 @@ final class ITraceCFGView {
     private static let registerPopoverMinHeight = 180
 
     private func showRegisterPopover() {
-        guard reader.registers == .all,
-            let key = selectedKey,
+        guard let key = selectedKey,
             blockEntries[key] != nil,
+            hasRegisterValues(at: key),
             let node = graph.nodes[key],
             let anchor = nodeWidgets[key]
         else { return }
@@ -1148,7 +1148,7 @@ final class ITraceCFGView {
         // accumulated state), then override layer by layer with progressively
         // more accurate information so registers we *do* know about for this
         // instruction are correct, and the rest are at least populated.
-        var values = finalRegisterState()
+        var values = (reader.registers == .all) ? finalRegisterState() : [:]
         for (idx, val) in info.stateAfterBlock.values {
             values[idx] = val
         }
@@ -1203,8 +1203,16 @@ final class ITraceCFGView {
         return traceMarks.details(at: addresses[selectedInstructionLine])
     }
 
+    private func hasRegisterValues(at key: CFGGraph.NodeKey) -> Bool {
+        reader.registers == .all || !reader.entry(at: blockEntries[key]!.last).registerWrites.isEmpty
+    }
+
     private func registerInfo(of key: CFGGraph.NodeKey) -> NodeRegisterInfo {
         let index = blockEntries[key]!.last
+        guard reader.registers == .all else {
+            let unknown = RegisterState(values: [:], changed: [])
+            return NodeRegisterInfo(stateBeforeBlock: unknown, stateAfterBlock: unknown, writes: reader.entry(at: index).registerWrites)
+        }
         return NodeRegisterInfo(
             stateBeforeBlock: index > 0 ? reader.registerState(at: index - 1) : RegisterState(values: [:], changed: []),
             stateAfterBlock: reader.registerState(at: index),

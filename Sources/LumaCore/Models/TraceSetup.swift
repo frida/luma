@@ -6,18 +6,21 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     public var syscallArguments: TraceSyscallArguments
     public var followsNewThreads: Bool
     public var tracesFromModuleLoad: String?
+    public var registerSamples: [TraceRegisterSample]
     public var samples: [TraceSample]
     public var patches: [TracePatch]
 
     public init(
         scope: TraceScope = TraceScope(), registers: TraceRegisterRecording = .all, syscallArguments: TraceSyscallArguments = .off,
-        followsNewThreads: Bool = false, tracesFromModuleLoad: String? = nil, samples: [TraceSample] = [], patches: [TracePatch] = []
+        followsNewThreads: Bool = false, tracesFromModuleLoad: String? = nil,
+        registerSamples: [TraceRegisterSample] = [], samples: [TraceSample] = [], patches: [TracePatch] = []
     ) {
         self.scope = scope
         self.registers = registers
         self.syscallArguments = syscallArguments
         self.followsNewThreads = followsNewThreads
         self.tracesFromModuleLoad = tracesFromModuleLoad
+        self.registerSamples = registerSamples
         self.samples = samples
         self.patches = patches
     }
@@ -28,6 +31,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         case syscallArguments = "syscall_arguments"
         case followsNewThreads = "follows_new_threads"
         case tracesFromModuleLoad = "traces_from_module_load"
+        case registerSamples = "register_samples"
         case samples
         case patches
     }
@@ -40,6 +44,7 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
         followsNewThreads = try c.decodeIfPresent(Bool.self, forKey: .followsNewThreads) ?? false
         tracesFromModuleLoad = try c.decodeIfPresent(String.self, forKey: .tracesFromModuleLoad)
+        registerSamples = try c.decodeIfPresent([TraceRegisterSample].self, forKey: .registerSamples) ?? []
         samples = try c.decode([TraceSample].self, forKey: .samples)
         patches = try c.decode([TracePatch].self, forKey: .patches)
     }
@@ -47,8 +52,8 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     func agentJSON(syscallTable: SyscallTable?) -> JSONObject {
         let syscallSamples = syscallArguments == .sampled ? syscallTable?.argumentSamplesAgentJSON ?? [] : []
         return [
-            "scope": scope.agentJSON, "registers": registers.rawValue, "samples": samples.map(\.agentJSON) + syscallSamples,
-            "patches": patches.map(\.agentJSON),
+            "scope": scope.agentJSON, "registers": registers.rawValue, "registerSamples": registerSamples.map(\.agentJSON),
+            "samples": samples.map(\.agentJSON) + syscallSamples, "patches": patches.map(\.agentJSON),
         ]
     }
 }
@@ -58,7 +63,7 @@ public enum TraceRegisterRecording: String, Codable, CaseIterable, Sendable {
     case syscalls
 
     public static let explanation =
-        "When off, only what syscalls are made with and return is recorded, which makes traces several times smaller. Register values are then not shown, and calls are followed without the stack pointer."
+        "When off, only what syscalls are made with and return is recorded, along with register samples, which makes traces several times smaller. Calls are then followed without the stack pointer."
 }
 
 public enum TraceSyscallArguments: String, Codable, CaseIterable, Sendable {

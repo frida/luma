@@ -4,6 +4,7 @@ import SwiftUI
 struct TraceSetupSection: View {
     @Binding var setup: TraceSetup
     let registers: [String]
+    let sampleableRegisters: [String]
     let patchSite: (AddressAnchor) async -> TracePatchSite
 
     var body: some View {
@@ -17,6 +18,7 @@ struct TraceSetupSection: View {
             TraceNewThreadsToggle(followsNewThreads: $setup.followsNewThreads)
             TraceFromModuleLoadField(module: $setup.tracesFromModuleLoad)
             TraceSampleList(samples: $setup.samples, registers: registers)
+            TraceRegisterSampleList(samples: $setup.registerSamples, registers: sampleableRegisters)
             TracePatchList(patches: $setup.patches, site: patchSite)
         }
     }
@@ -101,6 +103,79 @@ private struct TraceSampleList: View {
     }
 
     private func row(_ sample: TraceSample) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sample.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                Text("\(sample.address.displayString) \u{00B7} \(sample.summary)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                editing = sample
+            } label: {
+                Image(systemName: "pencil")
+            }
+            .buttonStyle(.borderless)
+            .help("Edit")
+            Button {
+                samples.removeAll { $0.id == sample.id }
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+}
+
+private struct TraceRegisterSampleList: View {
+    @Binding var samples: [TraceRegisterSample]
+    let registers: [String]
+
+    @State private var editing: TraceRegisterSample?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Register Samples")
+                .font(.subheadline.weight(.semibold))
+            if samples.isEmpty {
+                Text("Choose Sample Registers Here\u{2026} on an instruction to record registers each time it is about to execute, even in traces that leave register values out. Running traces take samples as they change.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(samples.enumerated()), id: \.element.id) { index, sample in
+                        row(sample)
+                        if index < samples.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+                )
+            }
+        }
+        .sheet(item: $editing) { sample in
+            TraceRegisterSampleEditor(sample: sample, registers: registers, confirmation: "Save") { edited in
+                if let edited, let position = samples.firstIndex(where: { $0.id == edited.id }) {
+                    samples[position] = edited
+                }
+                editing = nil
+            }
+        }
+    }
+
+    private func row(_ sample: TraceRegisterSample) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(sample.title)

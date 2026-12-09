@@ -197,6 +197,7 @@ final class TracerConfigEditor {
                 setup: config.traceSetup,
                 modules: { [weak engine] in engine?.modulesSnapshot(forSessionID: sessionID) ?? [] },
                 registers: { [weak engine] in engine?.traceSampleRegisters(sessionID: sessionID) ?? [] },
+                sampleableRegisters: { [weak engine] in engine?.traceRegisterSampleRegisters(sessionID: sessionID) ?? [] },
                 patchSite: { [weak engine] anchor in
                     await engine?.tracePatchSite(sessionID: sessionID, anchor: anchor) ?? TracePatchSite(registers: [], instruction: nil)
                 },
