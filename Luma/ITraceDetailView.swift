@@ -18,6 +18,8 @@ struct ITraceDetailView: View {
     @State private var invocationGraph: InvocationGraph?
     @State private var cfgTask: Task<Void, Never>?
     @State private var cfgSelectedNodeKey: CFGGraph.NodeKey?
+    @State private var pendingNodeKey: CFGGraph.NodeKey?
+    @State private var isShowingSyscalls = false
     @State private var showComparisonPicker = false
     @State private var comparison: ComparisonTarget?
 
@@ -90,9 +92,7 @@ struct ITraceDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if reader.syscallCount > 0 {
-                            Text(reader.syscallCount == 1 ? "1 syscall" : "\(reader.syscallCount) syscalls")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            syscallsButton(reader)
                         }
                         if reader.sampleHitCount > 0 {
                             Text(reader.sampleHitCount == 1 ? "1 sample hit" : "\(reader.sampleHitCount) sample hits")
@@ -230,6 +230,36 @@ struct ITraceDetailView: View {
         }
         .frame(maxWidth: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func syscallsButton(_ reader: ITraceReader) -> some View {
+        Button {
+            isShowingSyscalls.toggle()
+        } label: {
+            Text(reader.syscallCount == 1 ? "1 syscall" : "\(reader.syscallCount) syscalls")
+                .font(.caption)
+                .underline()
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help("Show the syscalls")
+        .popover(isPresented: $isShowingSyscalls, arrowEdge: .bottom) {
+            TraceSyscallList(reader: reader) { syscall in
+                isShowingSyscalls = false
+                reveal(syscall, in: reader)
+            }
+        }
+    }
+
+    private func reveal(_ syscall: TraceSyscall, in reader: ITraceReader) {
+        guard let callIndex = reader.callIndex(containing: syscall.entryIndex) else { return }
+        let key = CFGGraph.nodeKey(address: reader.entry(at: syscall.entryIndex).blockAddress, section: callIndex)
+        if callIndex == selectedCallIndex, invocationGraph != nil {
+            cfgSelectedNodeKey = key
+        } else {
+            pendingNodeKey = key
+            selectedCallIndex = callIndex
+        }
     }
 
     @ViewBuilder
@@ -410,6 +440,10 @@ struct ITraceDetailView: View {
             let graph = await InvocationGraph.build(from: reader, opening: readerOpening, callIndex: callIndex)
             guard !Task.isCancelled else { return }
             invocationGraph = graph
+            if let pendingNodeKey {
+                cfgSelectedNodeKey = pendingNodeKey
+                self.pendingNodeKey = nil
+            }
         }
     }
 
