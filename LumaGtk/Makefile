@@ -112,8 +112,10 @@ render-tests: build
 # named on the link line to be found again at run time.
 PHARO_VM_RPATH := $(if $(PHARO_VM),-Xlinker -rpath -Xlinker $(PHARO_VM_PREFIX)/lib)
 
+# The agent bundle is built through a plugin, which installs its npm packages
+# whenever they change, and SwiftPM's sandbox has no network for that.
 build: bundle $(ICON_RESOURCE) $(PHARO_IMAGE) $(PHARO_VM) | swiftpm-pkg-config
-	$(IN_BUILD_ENVIRONMENT) swift build $(SWIFT_BUILD_SYSTEM) $(SWIFT_BUILD_FLAGS) $(PHARO_VM_RPATH)
+	$(IN_BUILD_ENVIRONMENT) swift build $(SWIFT_BUILD_SYSTEM) --disable-sandbox $(SWIFT_BUILD_FLAGS) $(PHARO_VM_RPATH)
 
 ifneq ($(PHARO_VM_PC),)
 # Resolving first is what puts the script on disk, and resolving does not need
