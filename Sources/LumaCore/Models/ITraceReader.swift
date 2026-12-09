@@ -495,6 +495,7 @@ private struct TraceLayout: Sendable {
     let blockRoles: [BlockRole]
     let blockSyscalls: [[SyscallSite]]
     let blockExits: [BlockExit]
+    let blockLeavesStackPointerCurrent: [Bool]
     let recordLengths: [Int]
     let stepRanges: [Range<Int>]
     let stepBlockOffsets: [Int]
@@ -521,7 +522,8 @@ private struct TraceLayout: Sendable {
             SyscallRegisters(table: $0, registerNames: registerNames)
         }
         self.syscallRegisters = syscallRegisters
-        stackPointer = StackPointerRegister(registerNames: registerNames)
+        let stackPointer = StackPointerRegister(registerNames: registerNames)
+        self.stackPointer = stackPointer
         let registerSizes = metadata.regSpecs.map(\.size)
         startValues = metadata.startContext.flatMap(ITraceDecoder.hexToData).map { Self.values(in: $0, sizes: registerSizes) }
 
@@ -535,6 +537,7 @@ private struct TraceLayout: Sendable {
         var blockRoles: [BlockRole] = []
         var blockSyscalls: [[SyscallSite]] = []
         var blockExits: [BlockExit] = []
+        var blockLeavesStackPointerCurrent: [Bool] = []
         var recordLengths: [Int] = []
         var stepRanges: [Range<Int>] = []
         var stepBlockOffsets: [Int] = []
@@ -554,6 +557,8 @@ private struct TraceLayout: Sendable {
             blockRoles.append(BlockRole(of: spec, at: address))
             blockSyscalls.append(syscallRegisters.map { SyscallSite.sites(in: spec, registers: $0) } ?? [])
             blockExits.append(BlockExit(terminator: spec.terminator, returnAddress: address + UInt64(spec.size)))
+            blockLeavesStackPointerCurrent.append(
+                registers == .all || Self.recordsStackPointerOnLeaving(spec, stackPointer: stackPointer))
             let key = spec.key.flatMap(ITraceDecoder.parseHexAddress) ?? address
             if blockIndicesByKey[key] == nil {
                 blockIndicesByKey[key] = block
@@ -595,6 +600,7 @@ private struct TraceLayout: Sendable {
         self.blockRoles = blockRoles
         self.blockSyscalls = blockSyscalls
         self.blockExits = blockExits
+        self.blockLeavesStackPointerCurrent = blockLeavesStackPointerCurrent
         self.recordLengths = recordLengths
         self.stepRanges = stepRanges
         self.stepBlockOffsets = stepBlockOffsets
@@ -614,6 +620,11 @@ private struct TraceLayout: Sendable {
             offset += size
             return value
         }
+    }
+
+    private static func recordsStackPointerOnLeaving(_ spec: ITraceMetadata.BlockSpec, stackPointer: StackPointerRegister?) -> Bool {
+        guard let stackPointer, spec.terminator == .call || spec.terminator == .return else { return false }
+        return spec.writes.contains { $0.count == 2 && $0[1] == stackPointer.index }
     }
 
     func value(of step: Int, in record: UnsafeRawPointer) -> UInt64 {
@@ -668,6 +679,7 @@ private struct TraceIndex: Sendable {
     private(set) var syscalls = SyscallSiteIndex()
     private var values: [UInt64] = []
     private var written: [Bool] = []
+    private var stackPointerIsCurrent = true
 
     static let checkpointInterval = 1024
     private static let progressInterval = 32 << 20
@@ -694,12 +706,13 @@ private struct TraceIndex: Sendable {
                 checkpointValues.append(contentsOf: values)
                 checkpointWritten.append(contentsOf: written)
             }
-            calls.enter(entry: entryCount, block: block, layout: layout, stackPointer: stackPointer(in: layout))
+            calls.enter(entry: entryCount, block: block, layout: layout, stackPointer: stackPointerIsCurrent ? stackPointer(in: layout) : nil)
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
                 let register = layout.stepRegisters[step]
                 values[register] = layout.value(of: step, in: record)
                 written[register] = true
             }
+            stackPointerIsCurrent = layout.blockLeavesStackPointerCurrent[block]
             if !pendingProbes.isEmpty {
                 attach(pendingProbes, to: entryCount, block: block, layout: layout)
                 pendingProbes.removeAll(keepingCapacity: true)
