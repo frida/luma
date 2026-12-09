@@ -74,6 +74,16 @@ public struct ITraceReader: Sendable {
         return entries
     }
 
+    public func registerState(before entryIndex: Int) -> RegisterState {
+        guard entryIndex > 0 else {
+            let registers = checkpointRegisters(of: 0)
+            return RegisterState(
+                values: Self.knownValues(Array(index.checkpointValues[registers]), written: Array(index.checkpointWritten[registers])),
+                changed: [])
+        }
+        return registerState(at: entryIndex - 1)
+    }
+
     public func registerState(at entryIndex: Int) -> RegisterState {
         let registers = checkpointRegisters(of: entryIndex)
         var values = Array(index.checkpointValues[registers])
@@ -89,11 +99,15 @@ public struct ITraceReader: Sendable {
                 }
             }
         }
+        return RegisterState(values: Self.knownValues(values, written: written), changed: changed)
+    }
+
+    private static func knownValues(_ values: [UInt64], written: [Bool]) -> [Int: UInt64] {
         var known: [Int: UInt64] = [:]
         for register in values.indices where written[register] {
             known[register] = values[register]
         }
-        return RegisterState(values: known, changed: changed)
+        return known
     }
 
     public func callIndex(containing entryIndex: Int) -> Int? {

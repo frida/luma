@@ -758,7 +758,7 @@ nonisolated private struct InvocationGraph {
         let unknown = RegisterState(values: [:], changed: [])
         switch reader.registers {
         case .all:
-            return NodeRegisterInfo(stateBeforeBlock: entryIndex > 0 ? reader.registerState(at: entryIndex - 1) : unknown, writes: writes)
+            return NodeRegisterInfo(stateBeforeBlock: reader.registerState(before: entryIndex), writes: writes)
         case .syscalls:
             return writes.isEmpty ? nil : NodeRegisterInfo(stateBeforeBlock: unknown, writes: writes)
         }

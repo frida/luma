@@ -11,7 +11,6 @@ import Pango
 
 struct NodeRegisterInfo {
     let stateBeforeBlock: RegisterState
-    let stateAfterBlock: RegisterState
     let writes: [RegisterWrite]
 }
 
@@ -54,7 +53,6 @@ final class ITraceCFGView {
     private var registerPopover: Popover?
     private var registerPopoverScroll: ScrolledWindow?
 
-    private var finalRegisterValues: [Int: UInt64]?
     private var disasmCache: [UInt64: StyledText] = [:]
     private var disasmFetchTask: Task<Void, Never>?
 
@@ -164,7 +162,6 @@ final class ITraceCFGView {
     func update(reader: ITraceReader, selectedCallIndex: Int, change: ITraceReaderChange) {
         self.reader = reader
         self.selectedCallIndex = selectedCallIndex
-        finalRegisterValues = nil
         let call = reader.functionCalls[selectedCallIndex]
         switch change {
         case .reopened:
@@ -1150,19 +1147,7 @@ final class ITraceCFGView {
         let info = registerInfo(of: key)
 
         let instrOffset = selectedInstructionLine * 4
-        // The trace is a delta-encoded log of register writes, so very early
-        // entries only have a handful of registers in their cumulative state.
-        // Start from the most-complete snapshot we have (the trace's final
-        // accumulated state), then override layer by layer with progressively
-        // more accurate information so registers we *do* know about for this
-        // instruction are correct, and the rest are at least populated.
-        var values = (reader.registers == .all) ? finalRegisterState() : [:]
-        for (idx, val) in info.stateAfterBlock.values {
-            values[idx] = val
-        }
-        for (idx, val) in info.stateBeforeBlock.values {
-            values[idx] = val
-        }
+        var values = info.stateBeforeBlock.values
         var changed = Set<Int>()
         for write in info.writes where write.blockOffset <= instrOffset {
             values[write.registerIndex] = write.value
@@ -1217,24 +1202,13 @@ final class ITraceCFGView {
 
     private func registerInfo(of key: CFGGraph.NodeKey) -> NodeRegisterInfo {
         let index = blockEntries[key]!.last
-        guard reader.registers == .all else {
-            let unknown = RegisterState(values: [:], changed: [])
-            return NodeRegisterInfo(stateBeforeBlock: unknown, stateAfterBlock: unknown, writes: reader.entry(at: index).registerWrites)
+        let writes = reader.entry(at: index).registerWrites
+        switch reader.registers {
+        case .all:
+            return NodeRegisterInfo(stateBeforeBlock: reader.registerState(before: index), writes: writes)
+        case .syscalls:
+            return NodeRegisterInfo(stateBeforeBlock: RegisterState(values: [:], changed: []), writes: writes)
         }
-        return NodeRegisterInfo(
-            stateBeforeBlock: index > 0 ? reader.registerState(at: index - 1) : RegisterState(values: [:], changed: []),
-            stateAfterBlock: reader.registerState(at: index),
-            writes: reader.entry(at: index).registerWrites
-        )
-    }
-
-    private func finalRegisterState() -> [Int: UInt64] {
-        if let finalRegisterValues {
-            return finalRegisterValues
-        }
-        let values = reader.registerState(at: reader.entryCount - 1).values
-        finalRegisterValues = values
-        return values
     }
 
     private func appendRegisterRows(
