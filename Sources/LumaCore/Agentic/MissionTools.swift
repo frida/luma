@@ -75,6 +75,7 @@ public enum MissionTools {
         registerRemovePackage(in: catalog, engine: engine)
         registerReadTraceSetup(in: catalog, engine: engine)
         registerSetTraceScope(in: catalog, engine: engine)
+        registerSetTraceRegisters(in: catalog, engine: engine)
         registerSetTraceSyscallArguments(in: catalog, engine: engine)
         registerSetTraceNewThreads(in: catalog, engine: engine)
         registerSetTraceFromModuleLoad(in: catalog, engine: engine)
@@ -2717,7 +2718,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; 'execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'registers' is all or syscalls: whether traces record every register value traced code writes, or only what syscalls are made with and return. Change it with set_trace_registers. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2732,6 +2733,7 @@ public enum MissionTools {
             return makeResult(
                 jsonObject: [
                     "scope": scopeToolJSON(setup.scope),
+                    "registers": setup.registers.rawValue,
                     "syscall_arguments": setup.syscallArguments.rawValue,
                     "follows_new_threads": setup.followsNewThreads,
                     "traces_from_module_load": setup.tracesFromModuleLoad as Any,
@@ -2739,7 +2741,7 @@ public enum MissionTools {
                     "patches": setup.patches.map(patchToolJSON),
                 ],
                 summary:
-                    "Scope: \(setup.scope.summary ?? "everything"), syscall arguments \(setup.syscallArguments.rawValue), "
+                    "Scope: \(setup.scope.summary ?? "everything"), registers \(setup.registers.rawValue), syscall arguments \(setup.syscallArguments.rawValue), "
                     + "new threads \(setup.followsNewThreads ? "followed" : "not followed"), "
                     + "\(setup.samples.count) samples, \(setup.patches.count) patches")
         }
@@ -2780,6 +2782,30 @@ public enum MissionTools {
             }
             await engine.setTraceSetup(setup, sessionID: sessionID)
             return makeResult(jsonObject: ["scope": scopeToolJSON(setup.scope)], summary: "Scope: \(setup.scope.summary ?? "everything")")
+        }
+    }
+
+    private static func registerSetTraceRegisters(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "set_trace_registers",
+            description: "Choose which register values the tracer's traces record, thread traces and hooks' per-call traces alike: all records every value traced code writes; syscalls records only what syscalls are made with and return, which makes traces several times smaller, while samples, patches and syscalls (named, with their arguments and results) are recorded as before. Such a trace has no register state to read, and its calls are followed without the stack pointer. A trace keeps what it started with, so this applies to traces started from now on.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"registers":{"type":"string","enum":["all","syscalls"]}},"required":["session_id","registers"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            guard let registers = (invocation.args["registers"] as? String).flatMap(TraceRegisterRecording.init(rawValue:)) else {
+                return errorResult("registers is all or syscalls", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            setup.registers = registers
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["registers": registers.rawValue], summary: "Registers \(registers.rawValue)")
         }
     }
 
@@ -3769,6 +3795,9 @@ public enum MissionTools {
             }
             guard entryIndex < reader.entryCount else {
                 return errorResult("entry_index \(entryIndex) out of range (\(reader.entryCount) entries)", code: .invalidInput)
+            }
+            guard reader.registers == .all else {
+                return errorResult("trace \(traceID) recorded only syscalls' registers, so it has no register state", code: .invalidInput)
             }
             let state = reader.registerState(at: entryIndex)
             var values: [String: String] = [:]

@@ -92,6 +92,27 @@ struct TraceScopeEditor: View {
     }
 }
 
+struct TraceRegistersToggle: View {
+    @Binding var registers: TraceRegisterRecording
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Record register values", isOn: recordsAll)
+            Text(TraceRegisterRecording.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var recordsAll: Binding<Bool> {
+        Binding(
+            get: { registers == .all },
+            set: { registers = $0 ? .all : .syscalls }
+        )
+    }
+}
+
 struct TraceSyscallToggle: View {
     @Binding var syscallArguments: TraceSyscallArguments
     let isAvailable: Bool

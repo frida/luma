@@ -8,6 +8,7 @@ public struct ITraceReader: Sendable {
 
     public var registerNames: [String] { layout.registerNames }
     public var scope: ITraceMetadata.Scope? { layout.scope }
+    public var registers: TraceRegisterRecording { layout.registers }
     public var sampleDefinitions: [TraceSampleDefinition] { layout.sampleDefinitions }
     public var sampleHitCount: Int { index.samples.count }
     public var patchDefinitions: [TracePatchDefinition] { layout.patchDefinitions }
@@ -477,6 +478,7 @@ public enum BlockTerminator: Int, Codable, Sendable {
 
 private struct TraceLayout: Sendable {
     let scope: ITraceMetadata.Scope?
+    let registers: TraceRegisterRecording
     let sampleDefinitions: [TraceSampleDefinition]
     let samplesByID: [UInt32: TraceSampleDefinition]
     let patchDefinitions: [TracePatchDefinition]
@@ -508,6 +510,7 @@ private struct TraceLayout: Sendable {
     init(metadataJSON: Data, knownCallNames: [String]) throws {
         let metadata = try JSONDecoder().decode(ITraceMetadata.self, from: metadataJSON)
         scope = metadata.scope
+        registers = metadata.registers ?? .all
         sampleDefinitions = metadata.samples ?? []
         samplesByID = Dictionary(sampleDefinitions.map { ($0.id, $0) }) { _, latest in latest }
         patchDefinitions = metadata.patches ?? []

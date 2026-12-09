@@ -9,6 +9,7 @@ final class TraceSetupSection {
     private var setup: TraceSetup
     private let onChange: (TraceSetup) -> Void
     private let scopeEditor: TraceScopeEditor
+    private let registersToggle: TraceRegistersToggle
     private let syscallArgumentsToggle: TraceSyscallArgumentsToggle
     private let sampleList: TraceSampleList
     private let patchList: TracePatchList
@@ -20,6 +21,7 @@ final class TraceSetupSection {
         self.setup = setup
         self.onChange = onChange
         scopeEditor = TraceScopeEditor(scope: setup.scope, modules: modules)
+        registersToggle = TraceRegistersToggle(registers: setup.registers)
         syscallArgumentsToggle = TraceSyscallArgumentsToggle(syscallArguments: setup.syscallArguments, isAvailable: syscallTable != nil)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
         patchList = TracePatchList(patches: setup.patches, site: patchSite)
@@ -49,6 +51,13 @@ final class TraceSetupSection {
             self.onChange(self.setup)
         }
 
+        widget.append(child: registersToggle.widget)
+        registersToggle.onChange = { [weak self] registers in
+            guard let self else { return }
+            self.setup.registers = registers
+            self.onChange(self.setup)
+        }
+
         widget.append(child: syscallArgumentsToggle.widget)
         syscallArgumentsToggle.onChange = { [weak self] syscallArguments in
             guard let self else { return }
@@ -74,9 +83,47 @@ final class TraceSetupSection {
     func update(setup newSetup: TraceSetup) {
         setup = newSetup
         scopeEditor.update(scope: newSetup.scope)
+        registersToggle.update(registers: newSetup.registers)
         syscallArgumentsToggle.update(syscallArguments: newSetup.syscallArguments)
         sampleList.update(samples: newSetup.samples)
         patchList.update(patches: newSetup.patches)
+    }
+}
+
+@MainActor
+private final class TraceRegistersToggle {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (TraceRegisterRecording) -> Void = { _ in }
+
+    private let toggle = Switch()
+
+    init(registers: TraceRegisterRecording) {
+        widget.marginTop = 8
+        toggle.active = registers == .all
+        toggle.valign = .center
+        toggle.onStateSet { [weak self] _, state in
+            MainActor.assumeIsolated {
+                self?.onChange(state ? .all : .syscalls)
+                return false
+            }
+        }
+        widget.append(child: makeTraceSettingRow("Record register values", toggle))
+
+        let note = Label(str: TraceRegisterRecording.explanation)
+        note.halign = .start
+        note.xalign = 0
+        note.wrap = true
+        note.add(cssClass: "dim-label")
+        note.add(cssClass: "caption")
+        widget.append(child: note)
+    }
+
+    func update(registers: TraceRegisterRecording) {
+        let recordsAll = registers == .all
+        if toggle.active != recordsAll {
+            toggle.active = recordsAll
+        }
     }
 }
 

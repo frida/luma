@@ -65,6 +65,7 @@ public struct ITraceMetadata: Codable, Sendable {
     public let hookTarget: String?
     public let prologueBytes: String?
     public let scope: Scope?
+    public let registers: TraceRegisterRecording?
     public let samples: [TraceSampleDefinition]?
     public let patches: [TracePatchDefinition]?
     public let syscallTable: SyscallTable?
@@ -183,7 +184,7 @@ public enum ITraceDecoder {
             identities.patches.merge(newIdentities.patches) { _, latest in latest }
         }
 
-        func metadataJSON(hookTarget: String?, prologueBytes: String?, syscallTable: SyscallTable?) -> Data {
+        func metadataJSON(hookTarget: String?, prologueBytes: String?, registers: TraceRegisterRecording, syscallTable: SyscallTable?) -> Data {
             var metadata: [String: Any] = [
                 "hookId": "",
                 "callIndex": 0,
@@ -192,6 +193,7 @@ public enum ITraceDecoder {
             if let hookTarget { metadata["hookTarget"] = hookTarget }
             if let prologueBytes { metadata["prologueBytes"] = prologueBytes }
             if let scope { metadata["scope"] = scope }
+            if registers != .all { metadata["registers"] = registers.rawValue }
             if let syscallTable { metadata["syscallTable"] = syscallTable.rawValue }
             if let startContext { metadata["startContext"] = startContext }
             if !sampleEvents.isEmpty, !regSpecs.isEmpty {

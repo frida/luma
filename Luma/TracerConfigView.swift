@@ -429,6 +429,7 @@ struct TracerConfigView: View {
                 captured: itraceCaptured(for: hook.id),
                 initialArming: hook.itraceArming ?? ITraceArming(),
                 initialScope: setup.scope,
+                initialRegisters: setup.registers,
                 initialSyscalls: setup.syscallArguments,
                 modules: sessionModules,
                 syscallsAvailable: sessionSyscallTable != nil,

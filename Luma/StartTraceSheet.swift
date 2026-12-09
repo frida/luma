@@ -5,6 +5,7 @@ struct StartTraceSheet<Limits: View>: View {
     let title: String
     let subtitle: String?
     @Binding var scope: TraceScope
+    @Binding var registers: TraceRegisterRecording
     @Binding var syscallArguments: TraceSyscallArguments
     let modules: [ProcessModule]
     let syscallsAvailable: Bool
@@ -19,6 +20,7 @@ struct StartTraceSheet<Limits: View>: View {
         title: String,
         subtitle: String? = nil,
         scope: Binding<TraceScope>,
+        registers: Binding<TraceRegisterRecording>,
         syscallArguments: Binding<TraceSyscallArguments>,
         modules: [ProcessModule],
         syscallsAvailable: Bool,
@@ -32,6 +34,7 @@ struct StartTraceSheet<Limits: View>: View {
         self.title = title
         self.subtitle = subtitle
         self._scope = scope
+        self._registers = registers
         self._syscallArguments = syscallArguments
         self.modules = modules
         self.syscallsAvailable = syscallsAvailable
@@ -56,6 +59,7 @@ struct StartTraceSheet<Limits: View>: View {
             }
 
             TraceScopeEditor(scope: $scope, modules: modules)
+            TraceRegistersToggle(registers: $registers)
             TraceSyscallToggle(syscallArguments: $syscallArguments, isAvailable: syscallsAvailable)
 
             Divider()
@@ -116,6 +120,7 @@ struct NextCallsTraceSheet: View {
 
     @State private var arming: ITraceArming
     @State private var scope: TraceScope
+    @State private var registers: TraceRegisterRecording
     @State private var syscallArguments: TraceSyscallArguments
 
     init(
@@ -125,6 +130,7 @@ struct NextCallsTraceSheet: View {
         captured: Int,
         initialArming: ITraceArming,
         initialScope: TraceScope,
+        initialRegisters: TraceRegisterRecording,
         initialSyscalls: TraceSyscallArguments,
         modules: [ProcessModule],
         syscallsAvailable: Bool,
@@ -141,6 +147,7 @@ struct NextCallsTraceSheet: View {
         self.dismiss = dismiss
         self._arming = State(initialValue: initialArming)
         self._scope = State(initialValue: initialScope)
+        self._registers = State(initialValue: initialRegisters)
         self._syscallArguments = State(initialValue: initialSyscalls)
     }
 
@@ -149,6 +156,7 @@ struct NextCallsTraceSheet: View {
             title: "Instruction trace",
             subtitle: "Capture every call up to the caps below.",
             scope: $scope,
+            registers: $registers,
             syscallArguments: $syscallArguments,
             modules: modules,
             syscallsAvailable: syscallsAvailable,
@@ -166,6 +174,7 @@ struct NextCallsTraceSheet: View {
         Task { @MainActor in
             var setup = engine.traceSetup(sessionID: sessionID)
             setup.scope = scope
+            setup.registers = registers
             setup.syscallArguments = syscallArguments
             await engine.setTraceSetup(setup, sessionID: sessionID)
             onApply(arming)

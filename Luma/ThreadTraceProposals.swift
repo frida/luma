@@ -15,6 +15,7 @@ extension View {
             proposal: proposal,
             engine: engine,
             initialScope: setup.scope,
+            initialRegisters: setup.registers,
             initialSyscalls: setup.syscallArguments,
             modules: engine.modulesSnapshot(forSessionID: proposal.sessionID),
             syscallsAvailable: engine.syscallTable(sessionID: proposal.sessionID) != nil
@@ -41,12 +42,14 @@ private struct ThreadTraceSheet: View {
 
     @State private var buffer: TraceBuffer
     @State private var scope: TraceScope
+    @State private var registers: TraceRegisterRecording
     @State private var syscallArguments: TraceSyscallArguments
 
     init(
         proposal: ThreadTraceProposal,
         engine: Engine,
         initialScope: TraceScope,
+        initialRegisters: TraceRegisterRecording,
         initialSyscalls: TraceSyscallArguments,
         modules: [ProcessModule],
         syscallsAvailable: Bool
@@ -57,6 +60,7 @@ private struct ThreadTraceSheet: View {
         self.syscallsAvailable = syscallsAvailable
         self._buffer = State(initialValue: proposal.buffer)
         self._scope = State(initialValue: initialScope)
+        self._registers = State(initialValue: initialRegisters)
         self._syscallArguments = State(initialValue: initialSyscalls)
     }
 
@@ -64,6 +68,7 @@ private struct ThreadTraceSheet: View {
         StartTraceSheet(
             title: "Trace \(proposal.threadLabel)",
             scope: $scope,
+            registers: $registers,
             syscallArguments: $syscallArguments,
             modules: modules,
             syscallsAvailable: syscallsAvailable,
@@ -79,6 +84,7 @@ private struct ThreadTraceSheet: View {
         Task { @MainActor in
             var setup = engine.traceSetup(sessionID: proposal.sessionID)
             setup.scope = scope
+            setup.registers = registers
             setup.syscallArguments = syscallArguments
             await engine.setTraceSetup(setup, sessionID: proposal.sessionID)
             engine.answerThreadTraceProposal(with: buffer)

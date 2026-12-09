@@ -671,7 +671,8 @@ nonisolated private struct InvocationGraph {
     }
 
     func registerInfo(of key: CFGGraph.NodeKey, in reader: ITraceReader) -> NodeRegisterInfo? {
-        lastVisits[key].map { entryIndex in
+        guard reader.registers == .all else { return nil }
+        return lastVisits[key].map { entryIndex in
             NodeRegisterInfo(
                 stateBeforeBlock: entryIndex > 0
                     ? reader.registerState(at: entryIndex - 1)

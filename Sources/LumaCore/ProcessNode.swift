@@ -409,7 +409,8 @@ public final class ProcessNode: Identifiable {
                     let origin = parseTraceOrigin(originDict),
                     let bufferDict = dict["buffer"] as? [String: Any],
                     let buffer = TraceBuffer(agentJSON: bufferDict),
-                    let scope = TraceScope(agentJSON: dict["scope"])
+                    let scope = TraceScope(agentJSON: dict["scope"]),
+                    let registers = (dict["registers"] as? String).flatMap(TraceRegisterRecording.init(rawValue:))
                 else { return false }
 
                 let hookTarget = dict["hookTarget"] as? String
@@ -423,6 +424,7 @@ public final class ProcessNode: Identifiable {
                         origin: origin,
                         buffer: buffer,
                         scope: scope,
+                        registers: registers,
                         probes: probes,
                         bufferLocation: bufferLocation,
                         hookTarget: hookTarget,
@@ -2076,6 +2078,7 @@ public final class ProcessNode: Identifiable {
         origin: ITrace.Origin,
         buffer: TraceBuffer,
         scope: TraceScope,
+        registers: TraceRegisterRecording,
         probes: TraceProbeIdentities,
         bufferLocation: String,
         hookTarget: String?,
@@ -2083,7 +2086,7 @@ public final class ProcessNode: Identifiable {
     ) async {
         let traceID = UUID(uuidString: sessionId) ?? UUID()
         let recorder = TraceRecorder(
-            sessionId: sessionId, hookTarget: hookTarget, prologueBytes: prologueBytes,
+            sessionId: sessionId, hookTarget: hookTarget, prologueBytes: prologueBytes, registers: registers,
             syscallTable: processInfo.flatMap { SyscallTable(platform: $0.platform, arch: $0.arch) }, file: traceFile(id: traceID))
         let pending = PendingTrace(
             id: traceID,

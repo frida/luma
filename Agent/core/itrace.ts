@@ -5,6 +5,7 @@ import {
     type BranchOutcome,
     type OverrunPolicy,
     type PatchSpec,
+    type RegisterRecording,
     type SampleRead,
     type SampleSource,
     type SampleSpec,
@@ -31,6 +32,7 @@ export interface TraceOptions {
     post: PostMessage;
     buffer: BufferOptions;
     scope: ScopeOptions | null;
+    registers: RegisterRecording;
     probes: ProbeOptions;
     maxBytes?: number;
 }
@@ -110,6 +112,7 @@ export class Trace {
 
     #bufferOptions: BufferOptions;
     #scope: ResolvedScope | null;
+    #registers: RegisterRecording;
     #buffer: TraceBuffer;
     #session: TraceSession;
     #samples: AppliedProbes<SampleOptions>;
@@ -131,11 +134,12 @@ export class Trace {
         this.origin = opts.origin;
         this.#bufferOptions = opts.buffer;
         this.#scope = (opts.scope !== null) ? resolveScope(opts.scope) : null;
+        this.#registers = opts.registers;
         this.#post = opts.post;
         this.#maxBytes = opts.maxBytes ?? 0;
         this.#buffer = TraceBuffer.create(opts.buffer);
         this.#session = new TraceSession(opts.target, this.#buffer,
-            (this.#scope !== null) ? { scope: this.#scope.session } : {});
+            { scope: this.#scope?.session, registers: opts.registers });
         const session = this.#session;
         this.#samples = new AppliedProbes(options => session.addSample(resolveSample(options)), id => session.removeSample(id));
         this.#patches = new AppliedProbes(options => this.#addPatch(options), id => this.#removePatch(id));
@@ -223,6 +227,7 @@ export class Trace {
             origin: this.origin,
             buffer: this.#bufferOptions,
             scope: this.#scope?.applied ?? null,
+            registers: this.#registers,
             ...this.#initialProbes,
             bufferLocation: this.#buffer.location,
             hookTarget: details.hookTarget ?? null,

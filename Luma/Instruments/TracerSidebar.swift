@@ -173,6 +173,7 @@ private struct TracerSidebarHookRow: View {
             captured: itraceCaptured,
             initialArming: hook.itraceArming ?? ITraceArming(),
             initialScope: setup.scope,
+            initialRegisters: setup.registers,
             initialSyscalls: setup.syscallArguments,
             modules: engine.modulesSnapshot(forSessionID: sessionID),
             syscallsAvailable: engine.syscallTable(sessionID: sessionID) != nil,

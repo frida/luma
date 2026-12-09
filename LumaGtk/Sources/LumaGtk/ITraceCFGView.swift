@@ -1002,7 +1002,8 @@ final class ITraceCFGView {
     private static let registerPopoverMinHeight = 180
 
     private func showRegisterPopover() {
-        guard let key = selectedKey,
+        guard reader.registers == .all,
+            let key = selectedKey,
             blockEntries[key] != nil,
             let node = graph.nodes[key],
             let anchor = nodeWidgets[key]

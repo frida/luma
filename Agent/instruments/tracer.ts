@@ -1,5 +1,5 @@
 import type _Java from "frida-java-bridge";
-import type { OverrunPolicy } from "frida-itrace";
+import type { OverrunPolicy, RegisterRecording } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
 import { Trace, type BufferOptions, type ProbeOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
@@ -25,6 +25,7 @@ interface FromModuleLoadConfig {
 
 interface TraceSetupConfig extends ProbeOptions {
     scope: ScopeOptions | null;
+    registers: RegisterRecording;
 }
 
 interface ThreadTraceConfig {
@@ -311,6 +312,7 @@ class Tracer {
                             post: tracer.#post,
                             buffer: { capacity: arming.maxBytesPerInvocation, overrun: arming.overrun },
                             scope: tracer.#config.traceSetup.scope,
+                            registers: tracer.#config.traceSetup.registers,
                             probes: tracer.#config.traceSetup,
                             maxBytes: (arming.overrun === "drop-newest") ? arming.maxBytesPerInvocation : undefined,
                         }, { hookTarget: target?.toString() ?? null, prologueBytes: prologueBackup });
@@ -425,6 +427,7 @@ class Tracer {
                 post: this.#post,
                 buffer: config.buffer,
                 scope: this.#config.traceSetup.scope,
+                registers: this.#config.traceSetup.registers,
                 probes: this.#config.traceSetup,
             }, {});
         }
@@ -496,6 +499,7 @@ class Tracer {
             post: this.#post,
             buffer,
             scope: this.#config.traceSetup.scope,
+            registers: this.#config.traceSetup.registers,
             probes: this.#config.traceSetup,
         }, {}, false);
     }

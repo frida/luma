@@ -7,6 +7,7 @@ actor TraceRecorder {
     private let sessionId: String
     private let hookTarget: String?
     private let prologueBytes: String?
+    private let registers: TraceRegisterRecording
     private let syscallTable: SyscallTable?
     private let file: BlobAppender?
     private var stream = ITraceDecoder.RawStream()
@@ -52,17 +53,21 @@ actor TraceRecorder {
         case stopping
     }
 
-    init(sessionId: String, hookTarget: String?, prologueBytes: String?, syscallTable: SyscallTable?, file: BlobAppender?) {
+    init(
+        sessionId: String, hookTarget: String?, prologueBytes: String?, registers: TraceRegisterRecording, syscallTable: SyscallTable?,
+        file: BlobAppender?
+    ) {
         self.sessionId = sessionId
         self.hookTarget = hookTarget
         self.prologueBytes = prologueBytes
+        self.registers = registers
         self.syscallTable = syscallTable
         self.file = file
         initialProgress = Progress(
             dataSize: 0,
             missingRecords: 0,
             metadataJSON: ITraceDecoder.RawStream().metadataJSON(
-                hookTarget: hookTarget, prologueBytes: prologueBytes, syscallTable: syscallTable)
+                hookTarget: hookTarget, prologueBytes: prologueBytes, registers: registers, syscallTable: syscallTable)
         )
         (updates, updatesContinuation) = AsyncStream.makeStream()
         (agentChunks, agentChunksContinuation) = AsyncStream.makeStream()
@@ -216,6 +221,6 @@ actor TraceRecorder {
     }
 
     private var metadataJSON: Data {
-        stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes, syscallTable: syscallTable)
+        stream.metadataJSON(hookTarget: hookTarget, prologueBytes: prologueBytes, registers: registers, syscallTable: syscallTable)
     }
 }
