@@ -296,6 +296,17 @@ let lumaTargets: [Target] = [
             .swiftLanguageMode(.v5),
         ]
     ),
+    .executableTarget(
+        name: "LumaSyscallTraceCheck",
+        dependencies: [
+            "LumaCore",
+            .product(name: "Frida", package: "frida-swift"),
+        ],
+        path: "Sources/LumaSyscallTraceCheck",
+        swiftSettings: [
+            .swiftLanguageMode(.v5),
+        ]
+    ),
 ]
 
 // Frida comes from the published bindings and the artifact they name. Work on
