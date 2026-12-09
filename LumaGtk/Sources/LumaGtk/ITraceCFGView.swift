@@ -1009,7 +1009,6 @@ final class ITraceCFGView {
     private func showRegisterPopover() {
         guard let key = selectedKey,
             blockEntries[key] != nil,
-            hasRegisterValues(at: key),
             let node = graph.nodes[key],
             let anchor = nodeWidgets[key]
         else { return }
@@ -1168,6 +1167,9 @@ final class ITraceCFGView {
         outer.marginTop = 8
         outer.marginBottom = 8
 
+        if layout.gpr.isEmpty && layout.vec.isEmpty {
+            appendAbsentValuesNote(into: outer)
+        }
         appendRegisterRows(layout.gpr, into: outer, changed: changed)
         if !layout.vec.isEmpty {
             let separator = Separator(orientation: .horizontal)
@@ -1190,14 +1192,24 @@ final class ITraceCFGView {
         return outer
     }
 
+    private func appendAbsentValuesNote(into container: Box) {
+        let title = Label(str: TraceRegisterRecording.absentValuesTitle)
+        title.add(cssClass: "heading")
+        title.xalign = 0
+        container.append(child: title)
+
+        let reason = Label(str: TraceRegisterRecording.absentValuesReason)
+        reason.add(cssClass: "dim-label")
+        reason.wrap = true
+        reason.maxWidthChars = 44
+        reason.xalign = 0
+        container.append(child: reason)
+    }
+
     private func selectedMarkDetails(of key: CFGGraph.NodeKey) -> String? {
         guard let node = graph.nodes[key], let addresses = disasmAddresses[node.address], selectedInstructionLine < addresses.count
         else { return nil }
         return traceMarks.details(at: addresses[selectedInstructionLine])
-    }
-
-    private func hasRegisterValues(at key: CFGGraph.NodeKey) -> Bool {
-        reader.registers == .all || !reader.entry(at: blockEntries[key]!.last).registerWrites.isEmpty
     }
 
     private func registerInfo(of key: CFGGraph.NodeKey) -> NodeRegisterInfo {

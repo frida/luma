@@ -1075,6 +1075,7 @@ extension ITraceCFGView {
         private var popoverNodeKey: CFGGraph.NodeKey?
 
         private static let tallestPopover: CGFloat = 560
+        private static let noteWidth: CGFloat = 320
 
         func showRegisterPopover() {
             guard let key = selectedKey, let node = graph.nodes[key],
@@ -1084,6 +1085,7 @@ extension ITraceCFGView {
             dismissRegisterPopover()
 
             let content = buildRegisterContent()
+            let wrapWidth = content.hasRegisterValues || selectedMarkDetails != nil ? CGFloat.greatestFiniteMagnitude : Self.noteWidth
 
             let inset = NSSize(width: 8, height: 6)
 
@@ -1095,9 +1097,9 @@ extension ITraceCFGView {
             textView.textContainer?.lineFragmentPadding = 0
             textView.textContainer?.widthTracksTextView = false
             textView.textContainer?.containerSize = NSSize(
-                width: CGFloat.greatestFiniteMagnitude,
+                width: wrapWidth,
                 height: CGFloat.greatestFiniteMagnitude)
-            textView.textStorage?.setAttributedString(content)
+            textView.textStorage?.setAttributedString(content.text)
             textView.layoutManager?.ensureLayout(for: textView.textContainer!)
 
             let usedRect = textView.layoutManager!.usedRect(for: textView.textContainer!)
@@ -1150,7 +1152,7 @@ extension ITraceCFGView {
                 let textView = scrollView.documentView as? NSTextView
             else { return }
 
-            textView.textStorage?.setAttributedString(buildRegisterContent())
+            textView.textStorage?.setAttributedString(buildRegisterContent().text)
             if let popWindow = pop.contentViewController?.view.window {
                 let savedFrame = popWindow.frame
                 pop.positioningRect = popoverArrowRect()
@@ -1158,7 +1160,7 @@ extension ITraceCFGView {
             }
         }
 
-        private func buildRegisterContent() -> NSMutableAttributedString {
+        private func buildRegisterContent() -> (text: NSMutableAttributedString, hasRegisterValues: Bool) {
             let key = selectedKey!
             let info = registerInfo(key)!
 
@@ -1190,6 +1192,11 @@ extension ITraceCFGView {
             }
 
             let layout = registerLayout(nameToIdx: nameToIdx, values: values)
+
+            let hasRegisterValues = !layout.gpr.isEmpty || !layout.vec.isEmpty
+            if !hasRegisterValues {
+                content.append(absentValuesNote())
+            }
 
             for (rowIdx, row) in layout.gpr.enumerated() {
                 for (colIdx, entry) in row.enumerated() {
@@ -1226,7 +1233,7 @@ extension ITraceCFGView {
                 content.append(NSAttributedString(string: "\n\n" + details, attributes: normalAttrs))
             }
 
-            return content
+            return (content, hasRegisterValues)
         }
 
         private struct RegEntry {
@@ -1271,6 +1278,17 @@ extension ITraceCFGView {
             if !row.isEmpty { gpr.append(row) }
 
             return RegisterLayout(gpr: gpr, vec: [])
+        }
+
+        private func absentValuesNote() -> NSAttributedString {
+            let note = NSMutableAttributedString(
+                string: TraceRegisterRecording.absentValuesTitle + "\n",
+                attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor])
+            note.append(
+                NSAttributedString(
+                    string: TraceRegisterRecording.absentValuesReason,
+                    attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+            return note
         }
 
         private func nodeEdgeRect(for node: CFGGraph.Node) -> NSRect {

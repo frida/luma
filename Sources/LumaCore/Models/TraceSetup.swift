@@ -64,6 +64,10 @@ public enum TraceRegisterRecording: String, Codable, CaseIterable, Sendable {
 
     public static let explanation =
         "When off, only what syscalls are made with and return is recorded, along with the stack pointer at calls and returns and any register samples, which makes traces several times smaller."
+
+    public static let absentValuesTitle = "No register values here"
+    public static let absentValuesReason =
+        "This trace was recorded without register values, keeping only those of syscalls, the stack pointer at calls and returns, and register samples."
 }
 
 public enum TraceSyscallArguments: String, Codable, CaseIterable, Sendable {
