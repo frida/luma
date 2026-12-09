@@ -11,6 +11,8 @@ import * as resolver from "./resolver.js";
 import * as symbolicate from "./symbolicate.js";
 import * as threads from "./threads.js";
 
+threads.reportThreadChanges();
+
 rpc.exports = {
     getProcessInfo: env.getProcessInfo,
 

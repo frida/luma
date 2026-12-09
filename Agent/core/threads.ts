@@ -66,6 +66,7 @@ const renamedById = new Map<ThreadId, ThreadRename>();
 export type ThreadAddedHandler = (thread: StableThreadDetails) => void;
 
 const threadAddedHandlers = new Set<ThreadAddedHandler>();
+let newThreadObserver: ThreadObserver | null = null;
 
 /**
  * Subscribes to threads as they start, synchronously on the thread-creation
@@ -75,19 +76,41 @@ const threadAddedHandlers = new Set<ThreadAddedHandler>();
  */
 export function onThreadAdded(handler: ThreadAddedHandler): () => void {
     threadAddedHandlers.add(handler);
+    newThreadObserver ??= observeNewThreads();
     return () => {
         threadAddedHandlers.delete(handler);
+        if (threadAddedHandlers.size === 0) {
+            newThreadObserver?.detach();
+            newThreadObserver = null;
+        }
     };
+}
+
+function observeNewThreads(): ThreadObserver {
+    let reportingExisting = true;
+    const observer = Process.attachThreadObserver({
+        onAdded(thread) {
+            if (reportingExisting) {
+                return;
+            }
+            for (const handler of threadAddedHandlers) {
+                handler(thread);
+            }
+        },
+    });
+    reportingExisting = false;
+    return observer;
 }
 
 let flushScheduled = false;
 let flushGeneration = 0;
 
-Process.attachThreadObserver({
+export function reportThreadChanges(): void {
+    Process.attachThreadObserver(threadChangeReporter);
+}
+
+const threadChangeReporter: ThreadObserverCallbacks = {
     onAdded(thread) {
-        for (const handler of threadAddedHandlers) {
-            handler(thread);
-        }
         if (removedIds.has(thread.id)) {
             flushNow();
         }
@@ -117,7 +140,7 @@ Process.attachThreadObserver({
         renamedById.set(thread.id, { id: thread.id, name: thread.name ?? null });
         scheduleFlush();
     },
-});
+};
 
 function flushNow() {
     if (addedById.size === 0 && removedIds.size === 0 && renamedById.size === 0) {
