@@ -69,3 +69,79 @@ private final class ITraceArmingLimits {
         }
     }
 }
+
+@MainActor
+final class BytesStepper {
+    let widget: Box
+
+    private(set) var value: Int
+    private let lowerBound: Int
+    private let upperBound: Int
+    private let step: Int
+
+    private let valueLabel: Label
+    private let decreaseButton: Button
+    private let increaseButton: Button
+
+    init(value: Int, lowerBound: Int, upperBound: Int, step: Int) {
+        self.lowerBound = lowerBound
+        self.upperBound = upperBound
+        self.step = step
+        self.value = clampToRange(value, lowerBound: lowerBound, upperBound: upperBound)
+
+        widget = Box(orientation: .horizontal, spacing: 0)
+        widget.add(cssClass: "linked")
+
+        decreaseButton = Button()
+        decreaseButton.set(iconName: "list-remove-symbolic")
+        widget.append(child: decreaseButton)
+
+        valueLabel = Label(str: "")
+        valueLabel.add(cssClass: "monospace")
+        valueLabel.add(cssClass: "numeric")
+        valueLabel.setSizeRequest(width: 84, height: -1)
+        let valueWrap = Box(orientation: .horizontal, spacing: 0)
+        valueWrap.add(cssClass: "card")
+        valueWrap.append(child: valueLabel)
+        widget.append(child: valueWrap)
+
+        increaseButton = Button()
+        increaseButton.set(iconName: "list-add-symbolic")
+        widget.append(child: increaseButton)
+
+        decreaseButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.adjust(by: -1) }
+        }
+        increaseButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated { self?.adjust(by: 1) }
+        }
+
+        refresh()
+    }
+
+    func setValue(_ newValue: Int) {
+        let clamped = clampToRange(newValue, lowerBound: lowerBound, upperBound: upperBound)
+        guard clamped != value else { return }
+        value = clamped
+        refresh()
+    }
+
+    private func adjust(by direction: Int) {
+        setValue(value + direction * step)
+    }
+
+    private func refresh() {
+        valueLabel.label = ByteCountFormatter.string(
+            fromByteCount: Int64(value),
+            countStyle: .memory
+        )
+        decreaseButton.sensitive = value > lowerBound
+        increaseButton.sensitive = value < upperBound
+    }
+}
+
+private func clampToRange(_ value: Int, lowerBound: Int, upperBound: Int) -> Int {
+    if value < lowerBound { return lowerBound }
+    if value > upperBound { return upperBound }
+    return value
+}

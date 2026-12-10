@@ -28,7 +28,6 @@ final class TracerConfigEditor {
     private var traceSetupSection: TraceSetupSection?
     private var popoverSearch: TracerHookSearch?
     private var addPopover: Popover?
-    private var tracesObservation: StoreObservation?
 
     init(
         engine: Engine,
@@ -54,14 +53,6 @@ final class TracerConfigEditor {
         widget.append(child: contentSlot)
 
         rebuildContent()
-
-        tracesObservation = engine.store.observeAllITraces { [weak self] grouped in
-            Task { @MainActor in
-                guard let self else { return }
-                let traces = grouped[self.sessionID] ?? []
-                self.refreshITracePills(traces: traces)
-            }
-        }
     }
 
     func update(config newConfig: TracerConfig) {
@@ -218,7 +209,6 @@ final class TracerConfigEditor {
         let editorPane = EditorPane(
             engine: engine,
             hook: selectedHook,
-            showToolbar: false,
             onSave: { [weak self] updated in
                 self?.saveHook(updated)
             }
@@ -374,21 +364,9 @@ final class TracerConfigEditor {
 
     private func itraceCaptured(for hookID: UUID) -> Int {
         let traces = engine?.tracesBySession[sessionID] ?? []
-        return capturedCount(in: traces, hookID: hookID)
-    }
-
-    private func capturedCount(in traces: [ITrace], hookID: UUID) -> Int {
-        traces.reduce(into: 0) { count, trace in
+        return traces.reduce(into: 0) { count, trace in
             if case .functionCall(let id, _) = trace.origin, id == hookID { count += 1 }
         }
-    }
-
-    private func refreshITracePills(traces: [ITrace]) {
-        guard let hookID = selectedHookID,
-            let hook = config.hooks.first(where: { $0.id == hookID })
-        else { return }
-        let captured = capturedCount(in: traces, hookID: hookID)
-        editorPane?.refreshITrace(arming: hook.itraceArming, captured: captured)
     }
 
     private func saveHook(_ updated: TracerConfig.Hook) {
@@ -1022,112 +1000,26 @@ private final class TracerHookSearch {
 final class EditorPane {
     let widget: Box
 
-    private weak var engine: Engine?
-    private let onSave: (TracerConfig.Hook) -> Void
-    let onITraceChanged: ((UUID, ITraceArming?) -> Void)?
     var onDirtyChanged: ((Bool) -> Void)?
 
+    private let onSave: (TracerConfig.Hook) -> Void
     private var hook: TracerConfig.Hook?
     private var draftCode: String = ""
     private(set) var isDirty: Bool = false
 
-    private let showToolbar: Bool
-    private var toolbar: Box?
-    private var titleLabel: Label?
-    private var subtitleLabel: Label?
-    private var enabledSwitch: Switch?
-    private var itracePill: TracerITracePill?
-    private var dirtyIndicator: Image?
-    let saveButton: Button?
     private let editorHost: Box
     private let placeholder: Label
     private let codeEditor: CodeEditor
-    private let initialCaptured: Int
 
-    init(
-        engine: Engine?,
-        hook: TracerConfig.Hook?,
-        showToolbar: Bool = true,
-        captured: Int = 0,
-        onSave: @escaping (TracerConfig.Hook) -> Void,
-        onITraceChanged: ((UUID, ITraceArming?) -> Void)? = nil
-    ) {
-        self.engine = engine
+    init(engine: Engine?, hook: TracerConfig.Hook?, onSave: @escaping (TracerConfig.Hook) -> Void) {
         self.hook = hook
         let packages = (try? engine?.store.fetchPackagesState().packages) ?? []
         self.codeEditor = CodeEditor(engine: engine, profile: EditorProfile.fridaTracerHook(packages: packages))
-        self.showToolbar = showToolbar
         self.onSave = onSave
-        self.onITraceChanged = onITraceChanged
-        self.initialCaptured = captured
 
-        widget = Box(orientation: .vertical, spacing: showToolbar ? 8 : 0)
+        widget = Box(orientation: .vertical, spacing: 0)
         widget.hexpand = true
         widget.vexpand = true
-        if showToolbar {
-            widget.marginStart = 12
-            widget.marginEnd = 12
-            widget.marginTop = 12
-            widget.marginBottom = 12
-        }
-
-        if showToolbar {
-            let toolbar = Box(orientation: .horizontal, spacing: 8)
-            toolbar.hexpand = true
-            self.toolbar = toolbar
-
-            let titleColumn = Box(orientation: .vertical, spacing: 0)
-            titleColumn.hexpand = true
-            let titleLabel = Label(str: "")
-            titleLabel.halign = .start
-            titleLabel.add(cssClass: "title-4")
-            self.titleLabel = titleLabel
-            titleColumn.append(child: titleLabel)
-            let subtitleLabel = Label(str: "")
-            subtitleLabel.halign = .start
-            subtitleLabel.add(cssClass: "caption")
-            subtitleLabel.add(cssClass: "dim-label")
-            subtitleLabel.add(cssClass: "monospace")
-            self.subtitleLabel = subtitleLabel
-            titleColumn.append(child: subtitleLabel)
-            toolbar.append(child: titleColumn)
-
-            let enabledRow = Box(orientation: .horizontal, spacing: 6)
-            let enabledSwitch = Switch()
-            enabledSwitch.valign = .center
-            self.enabledSwitch = enabledSwitch
-            enabledRow.append(child: enabledSwitch)
-            let enabledLabel = Label(str: "Enabled")
-            enabledRow.append(child: enabledLabel)
-            toolbar.append(child: enabledRow)
-
-            let pill = TracerITracePill()
-            self.itracePill = pill
-            toolbar.append(child: pill.widget)
-
-            let dirtyIndicator = Image(iconName: "media-record-symbolic")
-            dirtyIndicator.tooltipText = "Unsaved changes"
-            dirtyIndicator.visible = false
-            self.dirtyIndicator = dirtyIndicator
-            toolbar.append(child: dirtyIndicator)
-
-            let saveButton = Button(label: "Save")
-            saveButton.add(cssClass: "suggested-action")
-            saveButton.sensitive = false
-            saveButton.tooltipText = "Save current hook script"
-            self.saveButton = saveButton
-            toolbar.append(child: saveButton)
-
-            widget.append(child: toolbar)
-        } else {
-            self.toolbar = nil
-            self.titleLabel = nil
-            self.subtitleLabel = nil
-            self.enabledSwitch = nil
-            self.itracePill = nil
-            self.dirtyIndicator = nil
-            self.saveButton = nil
-        }
 
         editorHost = Box(orientation: .vertical, spacing: 0)
         editorHost.hexpand = true
@@ -1158,21 +1050,6 @@ final class EditorPane {
             }
         }
 
-        if showToolbar {
-            enabledSwitch?.onStateSet { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.recomputeDirty() }
-                return false
-            }
-            saveButton?.onClicked { [weak self] _ in
-                MainActor.assumeIsolated { self?.commit() }
-            }
-            itracePill?.onArmingChanged = { [weak self] arming in
-                guard let self, let id = self.hook?.id else { return }
-                self.hook?.itraceArming = arming
-                self.onITraceChanged?(id, arming)
-            }
-        }
-
         codeEditor.installInto(editorHost)
         codeEditor.setText(hook?.code ?? "")
 
@@ -1186,27 +1063,15 @@ final class EditorPane {
 
     func refreshHookMetadata(_ newHook: TracerConfig.Hook) {
         hook = newHook
-        titleLabel?.label = newHook.displayName.isEmpty ? "(unnamed)" : newHook.displayName
-        subtitleLabel?.label = newHook.addressAnchor.displayString
-        itracePill?.widget.visible = newHook.kind == .function
-        itracePill?.update(arming: newHook.itraceArming, captured: initialCaptured)
         recomputeDirty()
     }
 
     private func applyHookToUI() {
         if let hook {
-            titleLabel?.label = hook.displayName.isEmpty ? "(unnamed)" : hook.displayName
-            subtitleLabel?.label = hook.addressAnchor.displayString
-            enabledSwitch?.active = hook.state == .enabled
-            itracePill?.widget.visible = hook.kind == .function
-            itracePill?.update(arming: hook.itraceArming, captured: initialCaptured)
             draftCode = hook.code
             codeEditor.setText(hook.code)
             isDirty = false
-            saveButton?.sensitive = false
-            dirtyIndicator?.visible = false
             onDirtyChanged?(false)
-            toolbar?.visible = true
             editorHost.visible = true
             placeholder.visible = false
             Task { @MainActor in
@@ -1214,47 +1079,21 @@ final class EditorPane {
                 self.codeEditor.focus()
             }
         } else {
-            toolbar?.visible = false
             editorHost.visible = false
             placeholder.visible = true
         }
     }
 
-    func refreshITrace(arming: ITraceArming?, captured: Int) {
-        itracePill?.update(arming: arming, captured: captured)
-    }
-
     private func recomputeDirty() {
-        guard let hook else {
-            isDirty = false
-            saveButton?.sensitive = false
-            dirtyIndicator?.visible = false
-            onDirtyChanged?(false)
-            return
-        }
-        if showToolbar {
-            let switchState: TracerConfig.Hook.State = (enabledSwitch?.active ?? (hook.state == .enabled)) ? .enabled : .disabled
-            isDirty =
-                draftCode != hook.code
-                || switchState != hook.state
-        } else {
-            isDirty = draftCode != hook.code
-        }
-        saveButton?.sensitive = isDirty
-        dirtyIndicator?.visible = isDirty
+        isDirty = hook.map { draftCode != $0.code } ?? false
         onDirtyChanged?(isDirty)
     }
 
     func commit() {
         guard var hook else { return }
         hook.updateCode(draftCode)
-        if showToolbar, let active = enabledSwitch?.active {
-            hook.state = active ? .enabled : .disabled
-        }
         self.hook = hook
         isDirty = false
-        saveButton?.sensitive = false
-        dirtyIndicator?.visible = false
         onDirtyChanged?(false)
         onSave(hook)
     }
