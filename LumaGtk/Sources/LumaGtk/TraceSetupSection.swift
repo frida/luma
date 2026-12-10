@@ -8,6 +8,8 @@ final class TraceSetupSection {
 
     private var setup: TraceSetup
     private let onChange: (TraceSetup) -> Void
+    private let newThreadsToggle: TraceNewThreadsToggle
+    private let moduleLoadField: TraceFromModuleLoadField
     private let sampleList: TraceSampleList
     private let registerSampleList: TraceRegisterSampleList
     private let patchList: TracePatchList
@@ -18,6 +20,8 @@ final class TraceSetupSection {
     ) {
         self.setup = setup
         self.onChange = onChange
+        newThreadsToggle = TraceNewThreadsToggle(followsNewThreads: setup.followsNewThreads)
+        moduleLoadField = TraceFromModuleLoadField(module: setup.tracesFromModuleLoad)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
         registerSampleList = TraceRegisterSampleList(samples: setup.registerSamples, registers: sampleableRegisters)
         patchList = TracePatchList(patches: setup.patches, site: patchSite)
@@ -36,6 +40,20 @@ final class TraceSetupSection {
 
         widget.append(
             child: makeTraceNote("Apply to running traces as they change, and to every trace started from now on."))
+
+        widget.append(child: newThreadsToggle.widget)
+        newThreadsToggle.onChange = { [weak self] followsNewThreads in
+            guard let self else { return }
+            self.setup.followsNewThreads = followsNewThreads
+            self.onChange(self.setup)
+        }
+
+        widget.append(child: moduleLoadField.widget)
+        moduleLoadField.onChange = { [weak self] module in
+            guard let self else { return }
+            self.setup.tracesFromModuleLoad = module
+            self.onChange(self.setup)
+        }
 
         widget.append(child: sampleList.widget)
         sampleList.onChange = { [weak self] samples in
@@ -61,9 +79,78 @@ final class TraceSetupSection {
 
     func update(setup newSetup: TraceSetup) {
         setup = newSetup
+        newThreadsToggle.update(followsNewThreads: newSetup.followsNewThreads)
+        moduleLoadField.update(module: newSetup.tracesFromModuleLoad)
         sampleList.update(samples: newSetup.samples)
         registerSampleList.update(samples: newSetup.registerSamples)
         patchList.update(patches: newSetup.patches)
+    }
+}
+
+@MainActor
+private final class TraceNewThreadsToggle {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (Bool) -> Void = { _ in }
+
+    private let toggle = Switch()
+
+    init(followsNewThreads: Bool) {
+        widget.marginTop = 8
+        toggle.active = followsNewThreads
+        toggle.valign = .center
+        toggle.onStateSet { [weak self] _, state in
+            MainActor.assumeIsolated {
+                self?.onChange(state)
+                return false
+            }
+        }
+        widget.append(child: makeTraceSettingRow("Trace new threads as they start", toggle))
+        widget.append(
+            child: makeTraceNote(
+                "Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught."
+            ))
+    }
+
+    func update(followsNewThreads: Bool) {
+        if toggle.active != followsNewThreads {
+            toggle.active = followsNewThreads
+        }
+    }
+}
+
+@MainActor
+private final class TraceFromModuleLoadField {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (String?) -> Void = { _ in }
+
+    private let entry = Entry()
+
+    init(module: String?) {
+        widget.marginTop = 8
+        entry.placeholderText = "Trace from the load of module\u{2026}"
+        entry.text = module ?? ""
+        entry.onChanged { [weak self] entry in
+            MainActor.assumeIsolated {
+                self?.onChange(Self.module(named: entry.text))
+            }
+        }
+        widget.append(child: entry)
+        widget.append(
+            child: makeTraceNote(
+                "Arms a thread trace the moment the named module loads, before its initializers run, so a module that inspects the process from a static initializer at launch is caught."
+            ))
+    }
+
+    func update(module: String?) {
+        guard Self.module(named: entry.text) != module else { return }
+        entry.text = module ?? ""
+    }
+
+    private static func module(named text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
