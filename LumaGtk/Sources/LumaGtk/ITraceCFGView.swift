@@ -33,6 +33,7 @@ final class ITraceCFGView {
     private var blockEntries: [CFGGraph.NodeKey: NodeEntries] = [:]
     private var callSites: [CFGGraph.NodeKey: CallSite] = [:]
     private var traceMarks = TraceMarks.empty
+    private var functionEntry: UInt64?
     private var shownEntries: Swift.Range<Int>?
     private var selectedCallIndex: Int
     private var buildTask: Task<Void, Never>?
@@ -225,6 +226,7 @@ final class ITraceCFGView {
         blockEntries = built.blockEntries
         callSites = built.callSites
         traceMarks = built.traceMarks
+        functionEntry = built.functionEntry
         shownEntries = built.entries
         showCoverage(built.coverage)
         buildNodeWidgets()
@@ -304,7 +306,8 @@ final class ITraceCFGView {
         }
         return InvocationGraph(
             graph: builder.graph(), blockEntries: builder.blockEntries, callSites: builder.callSites,
-            traceMarks: reader.marks(ofCallAt: position), coverage: coverage, entries: call.startIndex..<call.endIndex)
+            traceMarks: reader.marks(ofCallAt: position), functionEntry: builder.firstBlockAddress, coverage: coverage,
+            entries: call.startIndex..<call.endIndex)
     }
 
     private nonisolated static func limitedRanges(_ ranges: [Swift.Range<Int>]) -> [Swift.Range<Int>] {
@@ -568,7 +571,8 @@ final class ITraceCFGView {
                     value: String(format: "0x%llx", address),
                     copyLabel: "Copy Address",
                     includeDisassembly: false,
-                    context: AddressContext(kind: .code))
+                    context: AddressContext(kind: .code),
+                    facts: AddressFacts(mapping: .executable, isFunctionStart: address == functionEntry))
             }
         }
         nodeInstructionRows[key] = rows
@@ -1324,6 +1328,7 @@ private struct InvocationGraph: @unchecked Sendable {
     let blockEntries: [CFGGraph.NodeKey: NodeEntries]
     let callSites: [CFGGraph.NodeKey: CallSite]
     let traceMarks: TraceMarks
+    let functionEntry: UInt64?
     let coverage: GraphCoverage
     let entries: Swift.Range<Int>
 }
@@ -1336,6 +1341,7 @@ private enum GraphCoverage {
 private struct InvocationGraphBuilder {
     private(set) var blockEntries: [CFGGraph.NodeKey: NodeEntries] = [:]
     private(set) var callSites: [CFGGraph.NodeKey: CallSite] = [:]
+    private(set) var firstBlockAddress: UInt64?
     private var blocks: [CFGGraph.NodeKey: TraceEntry] = [:]
     private var callKeys: [CallSiteKey: CFGGraph.NodeKey] = [:]
     private var edgeCounts: [CFGGraph.NodeKey: [CFGGraph.NodeKey: Int]] = [:]
@@ -1347,6 +1353,9 @@ private struct InvocationGraphBuilder {
         let key = CFGGraph.nodeKey(address: entry.blockAddress, section: 0)
         if blocks[key] == nil {
             blocks[key] = entry
+        }
+        if firstBlockAddress == nil {
+            firstBlockAddress = entry.blockAddress
         }
         blockEntries[key, default: NodeEntries(first: index, last: index, visits: 0)].record(index)
         previousBlockAddress = entry.blockAddress

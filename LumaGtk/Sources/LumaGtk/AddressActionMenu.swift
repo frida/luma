@@ -36,7 +36,8 @@ enum AddressActionMenu {
         value: String,
         copyLabel: String = "Copy",
         includeDisassembly: Bool = true,
-        context: AddressContext = AddressContext()
+        context: AddressContext = AddressContext(),
+        facts: AddressFacts? = nil
     ) {
         let gesture = GestureClick()
         gesture.set(button: 3)
@@ -44,7 +45,9 @@ enum AddressActionMenu {
         gesture.onPressed { gesture, _, x, y in
             MainActor.assumeIsolated {
                 _ = gesture.set(state: .claimed)
-                present(at: gesture.widget, x: x, y: y, engine: engine, sessionID: sessionID, address: address, value: value, copyLabel: copyLabel, includeDisassembly: includeDisassembly, context: context)
+                present(
+                    at: gesture.widget, x: x, y: y, engine: engine, sessionID: sessionID, address: address, value: value,
+                    copyLabel: copyLabel, includeDisassembly: includeDisassembly, context: context, facts: facts)
             }
         }
         anchor.add(controller: gesture)
@@ -61,13 +64,19 @@ enum AddressActionMenu {
         copyLabel: String = "Copy",
         includeDisassembly: Bool = true,
         context: AddressContext = AddressContext(),
+        facts knownFacts: AddressFacts? = nil,
         extraSections: [[ContextMenu.Item]] = []
     ) {
         guard let rootPtr = anchor.root?.ptr else { return }
         let root = WidgetRef(raw: rootPtr)
         let point = computePoint(x: x, y: y, from: anchor, to: root)
         Task { @MainActor in
-            let facts = await engine.addressFacts(sessionID: sessionID, address: address, context: context)
+            let facts: AddressFacts
+            if let knownFacts {
+                facts = knownFacts
+            } else {
+                facts = await engine.addressFacts(sessionID: sessionID, address: address, context: context)
+            }
             presentResolved(
                 at: root, x: point.x, y: point.y, engine: engine, sessionID: sessionID,
                 address: address, value: value, copyLabel: copyLabel, includeDisassembly: includeDisassembly, context: context, facts: facts, extraSections: extraSections)
