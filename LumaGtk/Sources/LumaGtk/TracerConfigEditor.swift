@@ -195,13 +195,11 @@ final class TracerConfigEditor {
             let (engine, sessionID) = (engine, sessionID)
             let setupSection = TraceSetupSection(
                 setup: config.traceSetup,
-                modules: { [weak engine] in engine?.modulesSnapshot(forSessionID: sessionID) ?? [] },
                 registers: { [weak engine] in engine?.traceSampleRegisters(sessionID: sessionID) ?? [] },
                 sampleableRegisters: { [weak engine] in engine?.traceRegisterSampleRegisters(sessionID: sessionID) ?? [] },
                 patchSite: { [weak engine] anchor in
                     await engine?.tracePatchSite(sessionID: sessionID, anchor: anchor) ?? TracePatchSite(registers: [], instruction: nil)
                 },
-                syscallTable: engine?.syscallTable(sessionID: sessionID),
                 onChange: { [weak self] setup in
                     guard let self else { return }
                     self.config.traceSetup = setup
@@ -295,8 +293,9 @@ final class TracerConfigEditor {
             setITraceArming: { [weak self] arming in
                 self?.setITraceArming(id: hook.id, arming: arming)
             },
-            itraceCaptured: { [weak self] in
-                self?.itraceCaptured(for: hook.id) ?? 0
+            editITraceArming: { [weak self, weak mb] in
+                guard let mb else { return }
+                self?.editITraceArming(id: hook.id, over: mb)
             },
             confirmDelete: { [weak self, weak mb] in
                 guard let mb else { return }
@@ -305,7 +304,7 @@ final class TracerConfigEditor {
                 }
             }
         )
-        mb.set(popover: TracerHookContextMenu.makePopover(for: hook, anchor: mb, actions: actions, dismiss: { [weak mb] in
+        mb.set(popover: TracerHookContextMenu.makePopover(for: hook, actions: actions, dismiss: { [weak mb] in
             mb?.active = false
         }))
         return mb
@@ -360,6 +359,17 @@ final class TracerConfigEditor {
         guard let idx = config.hooks.firstIndex(where: { $0.id == id }) else { return }
         config.hooks[idx].itraceArming = arming
         emit()
+    }
+
+    private func editITraceArming(id: UUID, over anchor: Widget) {
+        guard let engine, let hook = config.hooks.first(where: { $0.id == id }) else { return }
+        NextCallsTraceDialog.present(
+            for: hook, captured: itraceCaptured(for: id), setup: config.traceSetup, engine: engine, sessionID: sessionID, over: anchor
+        ) { [weak self] arming, setup in
+            guard let self else { return }
+            self.config.traceSetup = setup
+            self.setITraceArming(id: id, arming: arming)
+        }
     }
 
     private func itraceCaptured(for hookID: UUID) -> Int {

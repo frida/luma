@@ -4,44 +4,53 @@ import LumaCore
 
 @MainActor
 enum ThreadTraceDialog {
-    static func present(_ proposal: ThreadTraceProposal, over parent: WidgetProtocol, answer: @escaping (TraceBuffer?) -> Void) {
-        let sizes = TraceBuffer.sizeChoices(including: proposal.buffer.size)
-        var buffer = proposal.buffer
+    static func present(
+        _ proposal: ThreadTraceProposal, engine: Engine, over parent: WidgetProtocol, answer: @escaping (TraceBuffer?) -> Void
+    ) {
+        let limits = TraceBufferLimits(buffer: proposal.buffer)
+        let content = StartTraceDialog.Content(title: "Trace \(proposal.threadLabel)", primaryLabel: "_Start Trace", limits: limits.widget)
+        let sessionID = proposal.sessionID
+        let setup = engine.traceSetup(sessionID: sessionID)
+        StartTraceDialog.present(content, setup: setup, engine: engine, sessionID: sessionID, over: parent) { choice in
+            guard case .primary(let setup) = choice else {
+                answer(nil)
+                return
+            }
+            Task { @MainActor in
+                await engine.setTraceSetup(setup, sessionID: sessionID)
+                answer(limits.buffer)
+            }
+        }
+    }
+}
 
-        let sizeDropDown = makeChoiceDropdown(
-            sizes, labels: sizes.map(TraceBuffer.describe(size:)), initial: buffer.size
-        ) { buffer.size = $0 }
+@MainActor
+private final class TraceBufferLimits {
+    let widget = Box(orientation: .vertical, spacing: 12)
+
+    private(set) var buffer: TraceBuffer
+
+    init(buffer: TraceBuffer) {
+        self.buffer = buffer
+
+        let sizes = TraceBuffer.sizeChoices(including: buffer.size)
+        let sizeDropDown = makeChoiceDropdown(sizes, labels: sizes.map(TraceBuffer.describe(size:)), initial: buffer.size) {
+            [weak self] in self?.buffer.size = $0
+        }
+        widget.append(child: makeTraceSettingRow("Buffer", sizeDropDown))
+
         let overrunDropdown = DropDown.overrunChoices(selecting: buffer.overrun)
-        let explanation = Label(str: buffer.overrun.explanation)
-        overrunDropdown.onNotifySelected { dropdown, _ in
+        widget.append(child: makeOverrunRow(overrunDropdown))
+
+        let explanation = makeTraceNote(buffer.overrun.explanation)
+        widget.append(child: explanation)
+
+        overrunDropdown.onNotifySelected { [weak self] dropdown, _ in
             MainActor.assumeIsolated {
-                buffer.overrun = dropdown.selectedOverrun
-                explanation.label = buffer.overrun.explanation
+                guard let self else { return }
+                self.buffer.overrun = dropdown.selectedOverrun
+                explanation.label = self.buffer.overrun.explanation
             }
         }
-
-        let form = Box(orientation: .vertical, spacing: 12)
-        form.append(child: makeTraceSettingRow("Buffer", sizeDropDown))
-        form.append(child: makeOverrunRow(overrunDropdown))
-        explanation.halign = .start
-        explanation.xalign = 0
-        explanation.wrap = true
-        explanation.add(cssClass: "dim-label")
-        explanation.add(cssClass: "caption")
-        form.append(child: explanation)
-
-        let dialog = Adw.AlertDialog(heading: "Trace \(proposal.threadLabel)", body: nil)
-        dialog.addResponse(id: "cancel", label: "_Cancel")
-        dialog.addResponse(id: "start", label: "_Start Trace")
-        dialog.setResponseAppearance(response: "start", appearance: .suggested)
-        dialog.setDefault(response: "start")
-        dialog.setClose(response: "cancel")
-        dialog.setExtra(child: form)
-        dialog.onResponse { _, responseID in
-            MainActor.assumeIsolated {
-                answer(responseID == "start" ? buffer : nil)
-            }
-        }
-        dialog.present(parent: WidgetRef(parent))
     }
 }

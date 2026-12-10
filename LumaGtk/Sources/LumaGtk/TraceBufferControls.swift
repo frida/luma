@@ -23,14 +23,29 @@ func makeOverrunRow(_ dropdown: DropDown) -> Box {
 
 @MainActor
 func makeTraceSettingRow(_ title: String, _ control: Widget) -> Box {
+    makeTraceSettingRow(Label(str: title), control)
+}
+
+@MainActor
+func makeTraceSettingRow(_ label: Label, _ control: Widget) -> Box {
     let row = Box(orientation: .horizontal, spacing: 8)
-    let label = Label(str: title)
     label.halign = .start
     label.hexpand = true
     row.append(child: label)
     control.halign = .end
     row.append(child: control)
     return row
+}
+
+@MainActor
+func makeTraceNote(_ text: String) -> Label {
+    let note = Label(str: text)
+    note.halign = .start
+    note.xalign = 0
+    note.wrap = true
+    note.add(cssClass: "dim-label")
+    note.add(cssClass: "caption")
+    return note
 }
 
 func maxBytesLabel(for overrun: TraceOverrun) -> String {

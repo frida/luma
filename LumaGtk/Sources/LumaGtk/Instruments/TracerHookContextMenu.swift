@@ -8,15 +8,11 @@ enum TracerHookContextMenu {
     struct Actions {
         var toggleEnabled: (() -> Void)?
         var setITraceArming: (ITraceArming?) -> Void
-        var itraceCaptured: () -> Int
+        var editITraceArming: () -> Void
         var confirmDelete: () -> Void
     }
 
-    static func sections(
-        for hook: TracerConfig.Hook,
-        anchor: Widget,
-        actions: Actions
-    ) -> [[ContextMenu.Item]] {
+    static func sections(for hook: TracerConfig.Hook, actions: Actions) -> [[ContextMenu.Item]] {
         var sections: [[ContextMenu.Item]] = []
 
         if let toggleEnabled = actions.toggleEnabled {
@@ -27,16 +23,13 @@ enum TracerHookContextMenu {
 
         if hook.kind == .function {
             var itraceItems: [ContextMenu.Item] = []
-            let openConfig: () -> Void = {
-                presentITraceConfigPopover(anchor: anchor, hook: hook, actions: actions)
-            }
             if hook.itraceArming != nil {
                 itraceItems.append(.init("Stop Instruction Trace") {
                     actions.setITraceArming(nil)
                 })
-                itraceItems.append(.init("Edit Instruction Trace\u{2026}", handler: openConfig))
+                itraceItems.append(.init("Edit Instruction Trace\u{2026}", handler: actions.editITraceArming))
             } else {
-                itraceItems.append(.init("Start Instruction Trace\u{2026}", handler: openConfig))
+                itraceItems.append(.init("Start Instruction Trace\u{2026}", handler: actions.editITraceArming))
             }
             sections.append(itraceItems)
         }
@@ -55,12 +48,11 @@ enum TracerHookContextMenu {
         hook: TracerConfig.Hook,
         actions: Actions
     ) {
-        ContextMenu.present(sections(for: hook, anchor: anchor, actions: actions), at: anchor, x: x, y: y)
+        ContextMenu.present(sections(for: hook, actions: actions), at: anchor, x: x, y: y)
     }
 
     static func makePopover(
         for hook: TracerConfig.Hook,
-        anchor: Widget,
         actions: Actions,
         dismiss: @escaping () -> Void
     ) -> Popover {
@@ -73,7 +65,7 @@ enum TracerHookContextMenu {
         menuBox.marginTop = 6
         menuBox.marginBottom = 6
 
-        let secs = sections(for: hook, anchor: anchor, actions: actions)
+        let secs = sections(for: hook, actions: actions)
         for (idx, section) in secs.enumerated() {
             if idx > 0 {
                 menuBox.append(child: Separator(orientation: .horizontal))
@@ -116,16 +108,17 @@ enum TracerHookContextMenu {
                 }
             },
             setITraceArming: { arming in
-                Task { @MainActor in
-                    await engine.updateTracerHook(sessionID: sessionID, hookID: hook.id) { hook in
-                        hook.itraceArming = arming
-                    }
-                }
+                applyITraceArming(arming, toHook: hook.id, engine: engine, sessionID: sessionID)
             },
-            itraceCaptured: {
-                let traces = engine.tracesBySession[sessionID] ?? []
-                return traces.reduce(into: 0) { count, trace in
-                    if case .functionCall(let id, _) = trace.origin, id == hook.id { count += 1 }
+            editITraceArming: {
+                NextCallsTraceDialog.present(
+                    for: hook, captured: capturedTraceCount(ofHook: hook.id, engine: engine, sessionID: sessionID),
+                    setup: engine.traceSetup(sessionID: sessionID), engine: engine, sessionID: sessionID, over: anchor
+                ) { arming, setup in
+                    Task { @MainActor in
+                        await engine.setTraceSetup(setup, sessionID: sessionID)
+                        applyITraceArming(arming, toHook: hook.id, engine: engine, sessionID: sessionID)
+                    }
                 }
             },
             confirmDelete: {
@@ -143,6 +136,21 @@ enum TracerHookContextMenu {
                 }
             }
         )
+    }
+
+    private static func applyITraceArming(_ arming: ITraceArming?, toHook hookID: UUID, engine: Engine, sessionID: UUID) {
+        Task { @MainActor in
+            await engine.updateTracerHook(sessionID: sessionID, hookID: hookID) { hook in
+                hook.itraceArming = arming
+            }
+        }
+    }
+
+    private static func capturedTraceCount(ofHook hookID: UUID, engine: Engine, sessionID: UUID) -> Int {
+        let traces = engine.tracesBySession[sessionID] ?? []
+        return traces.reduce(into: 0) { count, trace in
+            if case .functionCall(let id, _) = trace.origin, id == hookID { count += 1 }
+        }
     }
 
     static func presentDeleteDialog(
@@ -166,166 +174,5 @@ enum TracerHookContextMenu {
             }
         }
         dialog.present(parent: WidgetRef(anchor))
-    }
-
-    private static func presentITraceConfigPopover(
-        anchor: Widget,
-        hook: TracerConfig.Hook,
-        actions: Actions
-    ) {
-        let popover = ITraceConfigPopover(
-            hook: hook,
-            captured: actions.itraceCaptured(),
-            onApply: actions.setITraceArming
-        )
-        popover.present(anchor: anchor)
-    }
-}
-
-@MainActor
-final class ITraceConfigPopover {
-    private static var active: ITraceConfigPopover?
-
-    private let popover: Popover
-    private let invocationsSpin: SpinButton
-    private let bytesLabel: Label
-    private let bytesStepper: BytesStepper
-    private let overrunDropdown: DropDown
-    private let primaryButton: Button
-    private let disableButton: Button
-    private let isOn: Bool
-    private let onApply: (ITraceArming?) -> Void
-
-    init(hook: TracerConfig.Hook, captured: Int, onApply: @escaping (ITraceArming?) -> Void) {
-        self.onApply = onApply
-        isOn = hook.itraceArming != nil
-
-        popover = Popover()
-        popover.autohide = true
-        popover.position = .right
-        popover.onClosed { _ in
-            MainActor.assumeIsolated {
-                ITraceConfigPopover.active = nil
-            }
-        }
-
-        let seed = hook.itraceArming ?? ITraceArming()
-        invocationsSpin = SpinButton(range: 1, max: 100, step: 1)
-        bytesLabel = Label(str: maxBytesLabel(for: seed.overrun))
-        bytesStepper = BytesStepper(
-            value: seed.maxBytesPerInvocation,
-            lowerBound: 64 * 1024,
-            upperBound: 64 * 1024 * 1024,
-            step: 64 * 1024
-        )
-        overrunDropdown = DropDown.overrunChoices(selecting: seed.overrun)
-        invocationsSpin.value = Double(seed.maxInvocations)
-
-        disableButton = Button(label: "Disable")
-        primaryButton = Button(label: isOn ? "Save caps" : "Enable")
-
-        installLayout(captured: captured)
-        wireSignals()
-    }
-
-    func present(anchor: Widget) {
-        ITraceConfigPopover.active = self
-        popover.set(parent: WidgetRef(anchor))
-        popover.popup()
-    }
-
-    private func installLayout(captured: Int) {
-        let body = Box(orientation: .vertical, spacing: 12)
-        body.marginStart = 14
-        body.marginEnd = 14
-        body.marginTop = 12
-        body.marginBottom = 12
-        body.setSizeRequest(width: 280, height: -1)
-
-        let title = Label(str: "Instruction trace")
-        title.halign = .start
-        title.add(cssClass: "heading")
-        body.append(child: title)
-
-        let hint = Label(str: "Capture every call up to the caps below.")
-        hint.halign = .start
-        hint.add(cssClass: "dim-label")
-        hint.add(cssClass: "caption")
-        hint.wrap = true
-        hint.xalign = 0
-        body.append(child: hint)
-
-        let invocationsRow = Box(orientation: .horizontal, spacing: 8)
-        let invocationsLabel = Label(str: "Max calls")
-        invocationsLabel.halign = .start
-        invocationsLabel.hexpand = true
-        invocationsRow.append(child: invocationsLabel)
-        invocationsSpin.halign = .end
-        invocationsRow.append(child: invocationsSpin)
-        body.append(child: invocationsRow)
-
-        let bytesRow = Box(orientation: .horizontal, spacing: 8)
-        bytesLabel.halign = .start
-        bytesLabel.hexpand = true
-        bytesRow.append(child: bytesLabel)
-        bytesStepper.widget.halign = .end
-        bytesRow.append(child: bytesStepper.widget)
-        body.append(child: bytesRow)
-
-        body.append(child: makeOverrunRow(overrunDropdown))
-
-        if isOn {
-            let capturedLabel = Label(str: "\(captured) of \(Int(invocationsSpin.value)) captured")
-            capturedLabel.halign = .start
-            capturedLabel.add(cssClass: "dim-label")
-            capturedLabel.add(cssClass: "caption")
-            body.append(child: capturedLabel)
-        }
-
-        let actions = Box(orientation: .horizontal, spacing: 6)
-        disableButton.add(cssClass: "destructive-action")
-        disableButton.add(cssClass: "flat")
-        disableButton.visible = isOn
-        actions.append(child: disableButton)
-        let spacer = Label(str: "")
-        spacer.hexpand = true
-        actions.append(child: spacer)
-        primaryButton.add(cssClass: "suggested-action")
-        actions.append(child: primaryButton)
-        body.append(child: actions)
-
-        popover.set(child: body)
-    }
-
-    private func wireSignals() {
-        primaryButton.onClicked { [weak self] _ in
-            MainActor.assumeIsolated { self?.commit() }
-        }
-        disableButton.onClicked { [weak self] _ in
-            MainActor.assumeIsolated { self?.disable() }
-        }
-        overrunDropdown.onNotifySelected { [weak self] dropdown, _ in
-            MainActor.assumeIsolated { self?.bytesLabel.label = maxBytesLabel(for: dropdown.selectedOverrun) }
-        }
-    }
-
-    private func commit() {
-        let arming = ITraceArming(
-            maxInvocations: Int(invocationsSpin.value),
-            maxBytesPerInvocation: bytesStepper.value,
-            overrun: overrunDropdown.selectedOverrun
-        )
-        onApply(arming)
-        dismiss()
-    }
-
-    private func disable() {
-        onApply(nil)
-        dismiss()
-    }
-
-    private func dismiss() {
-        popover.popdown()
-        popover.unparent()
     }
 }

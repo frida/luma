@@ -2948,7 +2948,7 @@ final class MainWindow: InstrumentUIHost {
             Task { @MainActor in self?.followThreadTraceProposals() }
         }
         guard let proposal else { return }
-        ThreadTraceDialog.present(proposal, over: window) { [weak engine] in engine?.answerThreadTraceProposal(with: $0) }
+        ThreadTraceDialog.present(proposal, engine: engine, over: window) { [weak engine] in engine?.answerThreadTraceProposal(with: $0) }
     }
 
     private func followTraceSampleProposals() {
