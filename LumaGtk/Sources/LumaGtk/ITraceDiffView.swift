@@ -41,12 +41,17 @@ final class ITraceDiffView {
         }
     }
 
+    enum Counterpart {
+        case call(Int)
+        case trace(ITrace)
+    }
+
     private enum SideRole {
         case left
         case right
     }
 
-    init(left: Side, right: ITrace, engine: Engine) {
+    init(left: Side, right counterpart: Counterpart, engine: Engine) {
         self.left = left
 
         widget = Box(orientation: .vertical, spacing: 0)
@@ -59,7 +64,7 @@ final class ITraceDiffView {
 
         let headerRow = Box(orientation: .horizontal, spacing: 8)
         headerRow.hexpand = true
-        let titleLabel = Label(str: "Diff: \(left.trace.displayName) vs \(right.displayName)")
+        let titleLabel = Label(str: "Diff: \(left.trace.displayName) vs \(counterpart.trace(comparedWith: left).displayName)")
         titleLabel.halign = .start
         titleLabel.hexpand = true
         titleLabel.add(cssClass: "title-3")
@@ -117,14 +122,20 @@ final class ITraceDiffView {
         }
 
         leftHeader.show(left)
+        switch counterpart {
+        case .call(let position):
+            adopt(Side(trace: left.trace, reader: left.reader, call: position))
+        case .trace(let right):
+            open(right, comparedWith: left, engine: engine)
+        }
+    }
+
+    private func open(_ right: ITrace, comparedWith left: Side, engine: Engine) {
         let loadingLabel = showLoading("Opening \(right.displayName)\u{2026}")
-        let isSameTrace = right.id == left.trace.id
-        Task { @MainActor [weak self, engine] in
+        Task { @MainActor [weak self] in
             do {
-                let rightReader =
-                    isSameTrace
-                    ? left.reader : try await engine.openTrace(right) { loadingLabel.setText(str: Self.describe($0, of: right)) }
-                let rightCall = await Self.counterpart(of: left, in: rightReader, sameTrace: isSameTrace)
+                let rightReader = try await engine.openTrace(right) { loadingLabel.setText(str: Self.describe($0, of: right)) }
+                let rightCall = await Self.counterpart(of: left, in: rightReader)
                 self?.adopt(Side(trace: right, reader: rightReader, call: rightCall))
             } catch {
                 self?.showFailure(error)
@@ -395,14 +406,9 @@ final class ITraceDiffView {
     }
 
     @concurrent
-    private nonisolated static func counterpart(of left: Side, in reader: ITraceReader, sameTrace: Bool) async -> Int {
-        let calls = reader.functionCalls
+    private nonisolated static func counterpart(of left: Side, in reader: ITraceReader) async -> Int {
         let name = left.reader.functionCalls[left.call].functionName
-        guard sameTrace else {
-            return firstInvocation(of: name, in: calls, from: 0, toward: .forward) ?? 0
-        }
-        return firstInvocation(of: name, in: calls, from: left.call + 1, toward: .forward)
-            ?? firstInvocation(of: name, in: calls, from: left.call - 1, toward: .backward) ?? left.call
+        return firstInvocation(of: name, in: reader.functionCalls, from: 0, toward: .forward) ?? 0
     }
 
     @concurrent
@@ -575,7 +581,7 @@ final class ITraceDiffView {
 
     // MARK: - Presentation
 
-    static func present(from anchor: Widget, left: Side, right: ITrace, engine: Engine) {
+    static func present(from anchor: Widget, left: Side, right: Counterpart, engine: Engine) {
         let view = ITraceDiffView(left: left, right: right, engine: engine)
 
         let window = Adw.Window()
@@ -722,5 +728,14 @@ private struct LCSMoves {
             }
         }
         return packed
+    }
+}
+
+extension ITraceDiffView.Counterpart {
+    fileprivate func trace(comparedWith left: ITraceDiffView.Side) -> ITrace {
+        switch self {
+        case .call: left.trace
+        case .trace(let other): other
+        }
     }
 }

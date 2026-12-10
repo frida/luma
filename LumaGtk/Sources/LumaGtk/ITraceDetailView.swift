@@ -16,7 +16,6 @@ final class ITraceDetailView {
     private let bodyContainer: Box
     private let captionLabel: Label
     private let baseCaption: String
-    private let startFormatter: DateFormatter
     private let scopeLabel: Label
     private let tallyRow: Box
     private let blockCountLabel: Label
@@ -29,6 +28,7 @@ final class ITraceDetailView {
     private let lostLabel: Label
     private let stopButton: Button
     private let compareButton: Button
+    private var comparisonPicker: ComparisonPicker?
     private var reader: ITraceReader?
     private var readerRevision: ITrace.Revision?
     private var attemptedRevision: ITrace.Revision?
@@ -107,7 +107,6 @@ final class ITraceDetailView {
         self.otherTraces = otherTraces
         self.engine = engine
         self.sessionID = sessionID
-        self.startFormatter = formatter
         self.baseCaption = "started \(formatter.string(from: trace.startedAt))"
 
         widget = Box(orientation: .vertical, spacing: 0)
@@ -199,7 +198,7 @@ final class ITraceDetailView {
         }
         headerRow.append(child: stopButton)
 
-        compareButton = Button(label: "Compare with\u{2026}")
+        compareButton = Button(label: "Compare\u{2026}")
         compareButton.valign = .center
         compareButton.sensitive = false
         headerRow.append(child: compareButton)
@@ -520,55 +519,22 @@ final class ITraceDetailView {
     }
 
     private func presentComparePopover() {
-        let candidates = [trace] + otherTraces
-
-        let popover = Popover()
-        popover.autohide = true
-
-        let listBox = ListBox()
-        listBox.selectionMode = .single
-        listBox.add(cssClass: "navigation-sidebar")
-
-        for (index, candidate) in candidates.enumerated() {
-            let row = ListBoxRow()
-            let title = index == 0 ? "Another call in this trace" : candidate.displayName
-            let label = Label(str: "\(title) \u{00B7} \(startFormatter.string(from: candidate.startedAt))")
-            label.halign = .start
-            label.marginStart = 8
-            label.marginEnd = 8
-            label.marginTop = 4
-            label.marginBottom = 4
-            row.set(child: label)
-            listBox.append(child: row)
+        let sameHookTraces = otherTraces
+            .filter { Self.isSameHook($0.origin, trace.origin) }
+            .sorted { $0.startedAt < $1.startedAt }
+        let picker = ComparisonPicker(callAt: selectedCallIndex, in: reader!, otherTraces: sameHookTraces)
+        picker.onPick = { [weak self] counterpart in
+            self?.compare(with: counterpart)
         }
-
-        listBox.onRowActivated { [weak self, popover] _, row in
-            MainActor.assumeIsolated {
-                popover.popdown()
-                self?.compare(with: candidates[Int(row.index)])
-            }
-        }
-
-        let scroll = ScrolledWindow()
-        scroll.setSizeRequest(width: 320, height: 240)
-        scroll.add(cssClass: "luma-popover-scroll")
-        scroll.set(child: listBox)
-
-        popover.set(child: WidgetRef(scroll.widget_ptr))
-        popover.set(parent: compareButton)
-        popover.onClosed { _ in
-            MainActor.assumeIsolated {
-                gtk_widget_unparent(popover.widget_ptr)
-            }
-        }
-        popover.popup()
+        picker.present(from: compareButton)
+        comparisonPicker = picker
     }
 
-    private func compare(with other: ITrace) {
+    private func compare(with counterpart: ITraceDiffView.Counterpart) {
         ITraceDiffView.present(
             from: compareButton,
             left: ITraceDiffView.Side(trace: trace, reader: reader!, call: selectedCallIndex),
-            right: other,
+            right: counterpart,
             engine: engine)
     }
 
@@ -714,6 +680,13 @@ final class ITraceDetailView {
 
     private static func isThreadOrigin(_ origin: ITrace.Origin) -> Bool {
         if case .thread = origin { return true }
+        return false
+    }
+
+    private static func isSameHook(_ a: ITrace.Origin, _ b: ITrace.Origin) -> Bool {
+        if case .functionCall(let aHook, _) = a, case .functionCall(let bHook, _) = b {
+            return aHook == bHook
+        }
         return false
     }
 
