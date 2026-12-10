@@ -97,18 +97,16 @@ enum AddressActionMenu {
         facts: AddressFacts,
         extraSections: [[ContextMenu.Item]]
     ) {
-        let copySection: [ContextMenu.Item] = [
+        var addressSection: [ContextMenu.Item] = [
             .init(copyLabel) { copyToClipboard(value) }
         ]
-
-        var inspectSection: [ContextMenu.Item] = []
         if includeDisassembly, facts.mapping == .executable {
-            inspectSection.append(.init("Open Disassembly") {
+            addressSection.append(.init("Open Disassembly") {
                 openInsight(engine: engine, sessionID: sessionID, address: address, kind: .disassembly, preferredAnchor: context.anchorHint, failureLabel: "Can\u{2019}t open disassembly")
             })
         }
         if facts.mapping != .unmapped {
-            inspectSection.append(.init("Open Memory") {
+            addressSection.append(.init("Open Memory") {
                 openInsight(engine: engine, sessionID: sessionID, address: address, kind: .memory, preferredAnchor: context.anchorHint, failureLabel: "Can\u{2019}t open memory")
             })
         }
@@ -124,7 +122,7 @@ enum AddressActionMenu {
                 }
             }
 
-        ContextMenu.present([copySection, inspectSection] + extraSections + [pluggableSection], at: anchor, x: x, y: y)
+        ContextMenu.present([addressSection, pluggableSection] + extraSections, at: anchor, x: x, y: y)
     }
 
     static func openInsight(
@@ -143,7 +141,7 @@ enum AddressActionMenu {
         }
     }
 
-    private static func copyToClipboard(_ value: String) {
+    static func copyToClipboard(_ value: String) {
         guard let display = Display.getDefault() else { return }
         display.clipboard.set(text: value)
     }
