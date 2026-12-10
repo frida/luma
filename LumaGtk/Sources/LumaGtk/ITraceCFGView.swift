@@ -36,6 +36,7 @@ final class ITraceCFGView {
     private var shownEntries: Swift.Range<Int>?
     private var selectedCallIndex: Int
     private var buildTask: Task<Void, Never>?
+    private var pendingReveal: CFGGraph.NodeKey?
 
     private let coverageLabel: Label
     private let overlay: Overlay
@@ -159,6 +160,15 @@ final class ITraceCFGView {
         rebuildGraph(restoring: .fresh)
     }
 
+    func reveal(blockAt address: UInt64) {
+        let key = CFGGraph.nodeKey(address: address, section: 0)
+        guard buildTask == nil else {
+            pendingReveal = key
+            return
+        }
+        select(revealing: key)
+    }
+
     func update(reader: ITraceReader, selectedCallIndex: Int, change: ITraceReaderChange) {
         self.reader = reader
         self.selectedCallIndex = selectedCallIndex
@@ -203,6 +213,7 @@ final class ITraceCFGView {
         let call = selectedCallIndex
         buildTask = Task { @MainActor [weak self] in
             guard let built = await Self.buildGraph(ofCallAt: call, in: reader), !Task.isCancelled, let self else { return }
+            self.buildTask = nil
             self.show(built, restoring: restoration)
         }
     }
@@ -236,6 +247,10 @@ final class ITraceCFGView {
             if let key = view.selectedKey, graph.nodes[key] != nil {
                 select(key: key, line: view.selectedLine, notify: false)
             }
+        }
+        if let pendingReveal {
+            self.pendingReveal = nil
+            select(revealing: pendingReveal)
         }
 
         fetchDisasmForNodes()
@@ -702,6 +717,12 @@ final class ITraceCFGView {
         if notify, let key {
             onSelect(blockEntries[key]?.first ?? callSites[key]!.firstStart)
         }
+    }
+
+    private func select(revealing key: CFGGraph.NodeKey) {
+        guard let node = graph.nodes[key] else { return }
+        select(key: key, notify: false)
+        panToNode(node)
     }
 
     private func selectLine(key: CFGGraph.NodeKey, line: Int, notify: Bool) {

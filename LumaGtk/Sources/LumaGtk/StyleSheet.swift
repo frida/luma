@@ -294,6 +294,14 @@ enum StyleSheet {
         border-radius: 3px;
         padding: 0 4px;
     }
+    menubutton.luma-drill-down > button {
+        padding: 0 2px;
+        min-height: 0;
+        color: alpha(@theme_fg_color, 0.55);
+    }
+    menubutton.luma-drill-down > button label {
+        text-decoration: underline;
+    }
 
     .luma-js-expander {
         margin: 0;

@@ -18,7 +18,12 @@ final class ITraceDetailView {
     private let baseCaption: String
     private let startFormatter: DateFormatter
     private let scopeLabel: Label
+    private let tallyRow: Box
+    private let blockCountLabel: Label
     private let patchHitsLabel: Label
+    private let moduleList = TraceModuleList()
+    private var readerTally: ReaderTally?
+    private var moduleActivityTask: Task<Void, Never>?
     private let recordingSummary: TraceRecordingSummaryLabel
     private let lostSeparator: Label
     private let lostLabel: Label
@@ -48,6 +53,11 @@ final class ITraceDetailView {
         let timeline: ITraceTimeline
         let entries: ITraceEntryList
         let graph: ITraceCFGView
+    }
+
+    private struct ReaderTally {
+        let syscalls: TraceSyscallList
+        let sampleHits: TraceSampleHitList
     }
 
     private struct OpeningStatus {
@@ -122,6 +132,18 @@ final class ITraceDetailView {
         titleRow.append(child: titleLabel)
         headerLeft.append(child: titleRow)
 
+        tallyRow = Box(orientation: .horizontal, spacing: 8)
+        tallyRow.halign = .start
+        tallyRow.visible = false
+        headerLeft.append(child: tallyRow)
+
+        blockCountLabel = Label(str: "")
+        blockCountLabel.add(cssClass: "dim-label")
+        blockCountLabel.add(cssClass: "caption")
+        tallyRow.append(child: blockCountLabel)
+
+        tallyRow.append(child: moduleList.button)
+
         captionLabel = Label(str: baseCaption)
         captionLabel.halign = .start
         captionLabel.add(cssClass: "dim-label")
@@ -140,7 +162,6 @@ final class ITraceDetailView {
         patchHitsLabel.add(cssClass: "dim-label")
         patchHitsLabel.add(cssClass: "caption")
         patchHitsLabel.visible = false
-        headerLeft.append(child: patchHitsLabel)
 
         headerRow.append(child: headerLeft)
 
@@ -221,6 +242,10 @@ final class ITraceDetailView {
         }
         widget.add(controller: modeKey)
 
+        moduleList.onChoose = { [weak self] function in
+            self?.selectCall(function.firstCall)
+        }
+
         compareButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.presentComparePopover()
@@ -247,6 +272,7 @@ final class ITraceDetailView {
         ThemeWatcher.unsubscribe(handlerID: themeSignalID)
         invalidationListener?.cancel()
         refreshTask?.cancel()
+        moduleActivityTask?.cancel()
     }
 
     private func refreshReader() {
@@ -304,7 +330,7 @@ final class ITraceDetailView {
         reader = newReader
         readerRevision = refresh.target.revision
         captionLabel.setText(str: baseCaption)
-        Self.show(patchHitsOf: newReader, in: patchHitsLabel)
+        showTally(of: newReader)
         disassembler = nil
 
         guard !newReader.functionCalls.isEmpty else {
@@ -323,6 +349,43 @@ final class ITraceDetailView {
         browser.breadcrumb.show(callAt: selectedCallIndex, in: calls)
         browser.entries.update(reader: newReader, followedCall: calls[selectedCallIndex].entryRange)
         browser.graph.update(reader: newReader, selectedCallIndex: selectedCallIndex, change: refresh.change)
+    }
+
+    private func showTally(of reader: ITraceReader) {
+        tallyRow.visible = true
+        blockCountLabel.label = "\(reader.entryCount.formatted()) blocks"
+        Self.show(patchHitsOf: reader, in: patchHitsLabel)
+        summarizeModules(of: reader)
+        if let readerTally {
+            readerTally.syscalls.update(reader: reader)
+            readerTally.sampleHits.update(reader: reader)
+            return
+        }
+        let tally = ReaderTally(syscalls: TraceSyscallList(reader: reader), sampleHits: TraceSampleHitList(reader: reader))
+        tally.syscalls.onChoose = { [weak self] syscall in
+            self?.reveal(entryAt: syscall.entryIndex)
+        }
+        tally.sampleHits.onChoose = { [weak self] hit in
+            self?.reveal(entryAt: hit.entryIndex)
+        }
+        tallyRow.append(child: tally.syscalls.button)
+        tallyRow.append(child: tally.sampleHits.button)
+        tallyRow.append(child: patchHitsLabel)
+        readerTally = tally
+    }
+
+    private func summarizeModules(of reader: ITraceReader) {
+        moduleActivityTask?.cancel()
+        moduleActivityTask = Task { @MainActor [weak self] in
+            let activity = await Self.moduleActivity(of: reader)
+            guard !Task.isCancelled else { return }
+            self?.moduleList.show(activity)
+        }
+    }
+
+    @concurrent
+    private nonisolated static func moduleActivity(of reader: ITraceReader) async -> [TraceModuleActivity] {
+        reader.moduleActivity()
     }
 
     private func showBrowser(with reader: ITraceReader) {
@@ -412,6 +475,17 @@ final class ITraceDetailView {
         browser.entries.follow(call: reader.functionCalls[index].entryRange)
         if mode == .graph {
             browser.graph.setSelectedCall(index: index)
+        }
+    }
+
+    private func reveal(entryAt entryIndex: Int) {
+        guard let reader, let browser else { return }
+        selectCall(reader.callIndex(containing: entryIndex)!)
+        switch mode {
+        case .graph:
+            browser.graph.reveal(blockAt: reader.entry(at: entryIndex).blockAddress)
+        case .list:
+            browser.entries.select(entryIndex)
         }
     }
 

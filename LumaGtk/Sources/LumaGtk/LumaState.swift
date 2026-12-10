@@ -25,6 +25,11 @@ final class LumaState {
         set { stored.collaborationSashPosition = newValue; persist() }
     }
 
+    var traceModuleListOrder: String? {
+        get { stored.traceModuleListOrder }
+        set { stored.traceModuleListOrder = newValue; persist() }
+    }
+
     func saveWindowGeometry(width: Int, height: Int, maximized: Bool) {
         stored.windowWidth = width
         stored.windowHeight = height
@@ -42,6 +47,7 @@ final class LumaState {
         var windowHeight: Int?
         var windowMaximized: Bool?
         var collaborationSashPosition: Int?
+        var traceModuleListOrder: String?
     }
 
     private var stored: Stored
