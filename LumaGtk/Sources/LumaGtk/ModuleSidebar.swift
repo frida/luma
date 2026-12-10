@@ -80,11 +80,13 @@ enum ModuleSidebar {
             MainActor.assumeIsolated {
                 guard let engine else { return }
                 _ = gesture.set(state: .claimed)
-                AddressActionMenu.present(
-                    at: anchor, x: x, y: y, engine: engine, sessionID: sessionID,
-                    address: module.base, value: String(format: "0x%llx", module.base),
-                    extraSections: [analyzeSection(module: module, engine: engine, sessionID: sessionID)]
-                )
+                let copySection = [
+                    ContextMenu.Item("Copy Base Address") {
+                        AddressActionMenu.copyToClipboard(String(format: "0x%llx", module.base))
+                    }
+                ]
+                ContextMenu.present(
+                    [analyzeSection(module: module, engine: engine, sessionID: sessionID), copySection], at: anchor, x: x, y: y)
             }
         }
         anchor.add(controller: gesture)
@@ -118,7 +120,7 @@ enum ModuleSidebar {
     ) -> [ContextMenu.Item] {
         switch engine.moduleAnalysisStatus(sessionID: sessionID, modulePath: module.path) {
         case .notAnalyzed:
-            return [ContextMenu.Item("Analyze") { engine.analyzeModule(sessionID: sessionID, module: module) }]
+            return [ContextMenu.Item("Analyze Module") { engine.analyzeModule(sessionID: sessionID, module: module) }]
         case .analyzing:
             return [ContextMenu.Item("Analyzing\u{2026}", enabled: false) {}]
         case .analyzed:
