@@ -726,10 +726,12 @@ final class ITraceDetailView {
 
 @MainActor
 private final class CallBreadcrumb {
-    let widget = ScrolledWindow()
+    let widget = Box(orientation: .horizontal, spacing: 8)
     var onSelect: (Int) -> Void = { _ in }
 
+    private let scroll = ScrolledWindow()
     private let row = Box(orientation: .horizontal, spacing: 0)
+    private let countLabel = Label(str: "")
     private var crumbs: [Crumb] = []
 
     private static let labelCharacters = 40
@@ -742,9 +744,16 @@ private final class CallBreadcrumb {
 
     init() {
         widget.hexpand = true
-        widget.setPolicy(hscrollbarPolicy: .automatic, vscrollbarPolicy: .never)
-        widget.set(child: row)
-        widget.hadjustment.onChanged { adjustment in
+        scroll.hexpand = true
+        scroll.setPolicy(hscrollbarPolicy: .automatic, vscrollbarPolicy: .never)
+        scroll.set(child: row)
+        widget.append(child: scroll)
+        countLabel.valign = .center
+        countLabel.add(cssClass: "caption")
+        countLabel.add(cssClass: "numeric")
+        countLabel.add(cssClass: "dim-label")
+        widget.append(child: countLabel)
+        scroll.hadjustment.onChanged { adjustment in
             MainActor.assumeIsolated {
                 adjustment.value = adjustment.upper - adjustment.pageSize
             }
@@ -763,6 +772,8 @@ private final class CallBreadcrumb {
             crumbs.append(makeCrumb(for: call, in: calls))
         }
         crumbs.last!.label.add(cssClass: "accent")
+        countLabel.label =
+            "\(calls.entryCount(ofCallAt: position).formatted()) blocks, \(calls.ownEntryCount(ofCallAt: position).formatted()) own"
     }
 
     private func makeCrumb(for call: Int, in calls: TraceFunctionCalls) -> Crumb {
