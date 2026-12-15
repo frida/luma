@@ -17,6 +17,7 @@ struct TraceSetupSection: View {
                 .fixedSize(horizontal: false, vertical: true)
             TraceNewThreadsToggle(followsNewThreads: $setup.followsNewThreads)
             TraceFromModuleLoadField(module: $setup.tracesFromModuleLoad)
+            TraceCodeCacheToggle(codeCache: $setup.codeCache)
             TraceSampleList(samples: $setup.samples, registers: registers)
             TraceRegisterSampleList(samples: $setup.registerSamples, registers: sampleableRegisters)
             TracePatchList(patches: $setup.patches, site: patchSite)
@@ -31,6 +32,24 @@ private struct TraceNewThreadsToggle: View {
         VStack(alignment: .leading, spacing: 2) {
             Toggle("Trace new threads as they start", isOn: $followsNewThreads)
             Text("Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct TraceCodeCacheToggle: View {
+    @Binding var codeCache: TraceCodeCache
+
+    private var isOn: Binding<Bool> {
+        Binding(get: { codeCache == .onDisk }, set: { codeCache = $0 ? .onDisk : .off })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle("Cache compiled code on disk", isOn: isOn)
+            Text(TraceCodeCache.explanation)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

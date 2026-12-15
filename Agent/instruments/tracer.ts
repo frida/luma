@@ -26,7 +26,10 @@ interface FromModuleLoadConfig {
 interface TraceSetupConfig extends ProbeOptions {
     scope: ScopeOptions | null;
     registers: RegisterRecording;
+    codeCache: CodeCache;
 }
+
+type CodeCache = "off" | "on-disk";
 
 interface ThreadTraceConfig {
     id: string;
@@ -184,6 +187,7 @@ class Tracer {
 
         this.#config = next;
 
+        applyCodeCache(next.traceSetup.codeCache);
         for (const trace of this.#activeTraces.values()) {
             trace.applyProbes(next.traceSetup);
         }
@@ -572,4 +576,15 @@ function compileHandler(code: string): Handler {
 type JavaMethodAnchor = Extract<AnchorJSON, { type: "javaMethod" }>;
 
 function noop() {
+}
+
+function applyCodeCache(cache: CodeCache): void {
+    const dir = (cache === "on-disk") ? Process.getTmpDir() + "/luma-code-cache" : null;
+    if (Stalker.cacheDir === dir) {
+        return;
+    }
+    try {
+        Stalker.cacheDir = dir;
+    } catch {
+    }
 }

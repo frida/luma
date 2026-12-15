@@ -10,6 +10,7 @@ final class TraceSetupSection {
     private let onChange: (TraceSetup) -> Void
     private let newThreadsToggle: TraceNewThreadsToggle
     private let moduleLoadField: TraceFromModuleLoadField
+    private let codeCacheToggle: TraceCodeCacheToggle
     private let sampleList: TraceSampleList
     private let registerSampleList: TraceRegisterSampleList
     private let patchList: TracePatchList
@@ -22,6 +23,7 @@ final class TraceSetupSection {
         self.onChange = onChange
         newThreadsToggle = TraceNewThreadsToggle(followsNewThreads: setup.followsNewThreads)
         moduleLoadField = TraceFromModuleLoadField(module: setup.tracesFromModuleLoad)
+        codeCacheToggle = TraceCodeCacheToggle(codeCache: setup.codeCache)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
         registerSampleList = TraceRegisterSampleList(samples: setup.registerSamples, registers: sampleableRegisters)
         patchList = TracePatchList(patches: setup.patches, site: patchSite)
@@ -55,6 +57,13 @@ final class TraceSetupSection {
             self.onChange(self.setup)
         }
 
+        widget.append(child: codeCacheToggle.widget)
+        codeCacheToggle.onChange = { [weak self] codeCache in
+            guard let self else { return }
+            self.setup.codeCache = codeCache
+            self.onChange(self.setup)
+        }
+
         widget.append(child: sampleList.widget)
         sampleList.onChange = { [weak self] samples in
             guard let self else { return }
@@ -81,6 +90,7 @@ final class TraceSetupSection {
         setup = newSetup
         newThreadsToggle.update(followsNewThreads: newSetup.followsNewThreads)
         moduleLoadField.update(module: newSetup.tracesFromModuleLoad)
+        codeCacheToggle.update(codeCache: newSetup.codeCache)
         sampleList.update(samples: newSetup.samples)
         registerSampleList.update(samples: newSetup.registerSamples)
         patchList.update(patches: newSetup.patches)
@@ -151,6 +161,36 @@ private final class TraceFromModuleLoadField {
     private static func module(named text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+@MainActor
+private final class TraceCodeCacheToggle {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (TraceCodeCache) -> Void = { _ in }
+
+    private let toggle = Switch()
+
+    init(codeCache: TraceCodeCache) {
+        widget.marginTop = 8
+        toggle.active = codeCache == .onDisk
+        toggle.valign = .center
+        toggle.onStateSet { [weak self] _, state in
+            MainActor.assumeIsolated {
+                self?.onChange(state ? .onDisk : .off)
+                return false
+            }
+        }
+        widget.append(child: makeTraceSettingRow("Cache compiled code on disk", toggle))
+        widget.append(child: makeTraceNote(TraceCodeCache.explanation))
+    }
+
+    func update(codeCache: TraceCodeCache) {
+        let active = codeCache == .onDisk
+        if toggle.active != active {
+            toggle.active = active
+        }
     }
 }
 
