@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@types/frida-gum": "^19.13.0",
+    "@types/frida-gum": "^19.15.0",
     "@types/node": "^18",
     "frida-fs": "^8.1.2",
     "frida-itrace": "^9.1.0",
