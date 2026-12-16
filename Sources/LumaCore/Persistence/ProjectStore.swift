@@ -22,7 +22,7 @@ public enum ProjectStoreError: Error, LocalizedError {
 public final class ProjectStore: Sendable {
     public static let didEditNotification = Notification.Name("LumaCore.ProjectStore.didEdit")
     public static let didRecordNotification = Notification.Name("LumaCore.ProjectStore.didRecord")
-    private static let formatVersion = 10
+    private static let formatVersion = 11
 
     public let instanceID = UUID()
     private let db: DatabaseQueue

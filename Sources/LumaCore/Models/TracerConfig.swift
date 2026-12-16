@@ -172,22 +172,16 @@ public struct TracerConfig: Codable, Equatable, Sendable {
 
     public var traceSetup: TraceSetup
 
-    public var lastThreadTraceBuffer: TraceBuffer?
-
-    public init(
-        hooks: [Hook] = [], threadTraces: [ThreadTrace] = [], traceSetup: TraceSetup = TraceSetup(), lastThreadTraceBuffer: TraceBuffer? = nil
-    ) {
+    public init(hooks: [Hook] = [], threadTraces: [ThreadTrace] = [], traceSetup: TraceSetup = TraceSetup()) {
         self.hooks = hooks
         self.threadTraces = threadTraces
         self.traceSetup = traceSetup
-        self.lastThreadTraceBuffer = lastThreadTraceBuffer
     }
 
     private enum CodingKeys: String, CodingKey {
         case hooks
         case threadTraces = "thread_traces"
         case traceSetup = "trace_setup"
-        case lastThreadTraceBuffer = "last_thread_trace_buffer"
     }
 
     public init(from decoder: Decoder) throws {
@@ -196,7 +190,6 @@ public struct TracerConfig: Codable, Equatable, Sendable {
         hooks = try c.decode([Hook].self, forKey: .hooks)
         threadTraces = try c.decode([ThreadTrace].self, forKey: .threadTraces)
         traceSetup = try c.decode(TraceSetup.self, forKey: .traceSetup)
-        lastThreadTraceBuffer = try c.decodeIfPresent(TraceBuffer.self, forKey: .lastThreadTraceBuffer)
     }
 
     public func hooksByMostRecentlyEdited() -> [Hook] {

@@ -77,7 +77,8 @@ public enum MissionTools {
         registerSetTraceScope(in: catalog, engine: engine)
         registerSetTraceRegisters(in: catalog, engine: engine)
         registerSetTraceSyscallArguments(in: catalog, engine: engine)
-        registerSetTraceNewThreads(in: catalog, engine: engine)
+        registerSetTraceThreadCoverage(in: catalog, engine: engine)
+        registerSetTraceThreadBuffer(in: catalog, engine: engine)
         registerSetTraceFromModuleLoad(in: catalog, engine: engine)
         registerAddTraceSample(in: catalog, engine: engine)
         registerUpdateTraceSample(in: catalog, engine: engine)
@@ -2720,7 +2721,7 @@ public enum MissionTools {
     private static func registerReadTraceSetup(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "read_trace_setup",
-            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'registers' is all or syscalls: whether traces record every register value traced code writes, or only what syscalls are made with and return, plus the stack pointer at calls and returns. Change it with set_trace_registers. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'follows_new_threads' is whether the tracer starts a thread trace for every thread that starts from now on, each armed on the thread-creation path (before the thread runs), so a thread that detects and acts in its first instants is caught. Change it with set_trace_new_threads. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'register_samples' are the registers recorded at an instruction, as add_trace_register_sample takes them, each with its sample_id. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
+            description: "Read the tracer's trace setup, which every trace the tracer starts is recorded under, thread traces and hooks' per-call traces alike. 'scope' says what code is traced: 'selection' is everything, include (only code in 'targets') or exclude (all code except 'targets'); a target is {\"module\": name} or {\"range\": {\"start\", \"size\"}}; execution' says how code out of scope runs, followed or native. Change it with set_trace_scope. 'registers' is all or syscalls: whether traces record every register value traced code writes, or only what syscalls are made with and return, plus the stack pointer at calls and returns. Change it with set_trace_registers. 'syscall_arguments' is off or sampled: whether the paths, sysctl MIBs and sysctl names that syscalls are given are read as traced code makes them; syscalls are named either way. Change it with set_trace_syscall_arguments. 'thread_buffer' is the ring buffer every thread trace is drained from ({buffer_size, overrun}), as start_thread_trace takes it; change it with set_trace_thread_buffer. 'thread_coverage' says which threads the tracer traces by itself: chosen (only those a trace is started on), new-threads (every thread that starts, each armed on the thread-creation path before it runs, so a thread that detects and acts in its first instants is caught), or all-threads (those too, and every thread the process has when the tracer loads, which on a spawn is the main thread before it runs). Change it with set_trace_thread_coverage. 'traces_from_module_load' is the name of a module the tracer starts a thread trace from the moment it loads (armed before its initializers run, on the thread it loads on), or absent for none. Change it with set_trace_from_module_load. 'register_samples' are the registers recorded at an instruction, as add_trace_register_sample takes them, each with its sample_id. 'samples' are the memory samples taken as traced code runs, as add_trace_sample takes them, each with its sample_id. 'patches' are the instruction patches applied as traced code runs, as add_trace_patch takes them, each with its patch_id.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
@@ -2737,7 +2738,8 @@ public enum MissionTools {
                     "scope": scopeToolJSON(setup.scope),
                     "registers": setup.registers.rawValue,
                     "syscall_arguments": setup.syscallArguments.rawValue,
-                    "follows_new_threads": setup.followsNewThreads,
+                    "thread_buffer": ["buffer_size": setup.threadBuffer.size, "overrun": setup.threadBuffer.overrun.rawValue],
+                    "thread_coverage": setup.threadCoverage.rawValue,
                     "traces_from_module_load": setup.tracesFromModuleLoad as Any,
                     "register_samples": setup.registerSamples.map(registerSampleToolJSON),
                     "samples": setup.samples.map(sampleToolJSON),
@@ -2745,7 +2747,7 @@ public enum MissionTools {
                 ],
                 summary:
                     "Scope: \(setup.scope.summary ?? "everything"), registers \(setup.registers.rawValue), syscall arguments \(setup.syscallArguments.rawValue), "
-                    + "new threads \(setup.followsNewThreads ? "followed" : "not followed"), "
+                    + "threads \(setup.threadCoverage.rawValue), "
                     + "\(setup.samples.count) samples, \(setup.patches.count) patches")
         }
     }
@@ -2841,12 +2843,12 @@ public enum MissionTools {
         }
     }
 
-    private static func registerSetTraceNewThreads(in catalog: ToolCatalog, engine: Engine) {
+    private static func registerSetTraceThreadCoverage(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
-            name: "set_trace_new_threads",
-            description: "Choose whether the tracer follows threads that start from now on: when on, every new thread gets its own thread trace, under the current scope, syscall-argument and sample/patch setup, armed on the thread-creation path before the thread runs its first instruction. This catches a thread that inspects the process and acts within its first instants — too fast to attach to by listing threads and starting a trace, which the target can starve during launch. The traces appear in list_sessions like any other; read them with summarize_trace and the trace readers. Threads already traced are left alone. Turning it off stops following; traces already started keep running until stopped.",
+            name: "set_trace_thread_coverage",
+            description: "Choose which threads the tracer traces by itself, each under the current scope, syscall-argument and sample/patch setup. 'chosen': only threads a trace is started on. 'new-threads': also every thread that starts from now on, armed on the thread-creation path before it runs its first instruction, which catches a thread that inspects the process and acts within its first instants -- too fast to attach to by listing threads and starting a trace, which the target can starve during launch. 'all-threads': also every thread the process has when the setting is applied, or when the tracer loads. Set it on a spawned session's tracer before spawning, with the spawn resuming by itself, to trace the process from its first instruction without pausing it: a launch watchdog counts the paused time too. The traces appear in list_sessions like any other; read them with summarize_trace and the trace readers. Threads already traced are left alone. Going back to 'chosen' stops the traces it started.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"enabled":{"type":"boolean"}},"required":["session_id","enabled"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"coverage":{"type":"string","enum":["chosen","new-threads","all-threads"]}},"required":["session_id","coverage"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true
@@ -2855,15 +2857,45 @@ public enum MissionTools {
             guard let engine, let sessionID = parseSessionID(invocation.args) else {
                 return errorResult("missing or invalid session_id", code: .invalidInput)
             }
-            guard let enabled = invocation.args["enabled"] as? Bool else {
-                return errorResult("enabled is a boolean", code: .invalidInput)
+            guard let coverage = (invocation.args["coverage"] as? String).flatMap(TraceThreadCoverage.init(rawValue:)) else {
+                return errorResult("coverage is chosen, new-threads or all-threads", code: .invalidInput)
             }
             var setup = engine.traceSetup(sessionID: sessionID)
-            setup.followsNewThreads = enabled
+            setup.threadCoverage = coverage
             await engine.setTraceSetup(setup, sessionID: sessionID)
+            return makeResult(jsonObject: ["thread_coverage": coverage.rawValue], summary: "Tracing \(coverage.title.lowercased())")
+        }
+    }
+
+    private static func registerSetTraceThreadBuffer(in catalog: ToolCatalog, engine: Engine) {
+        let spec = ActionSpec(
+            name: "set_trace_thread_buffer",
+            description: "Set the ring buffer that thread traces are drained from: those the tracer starts by itself (set_trace_thread_coverage, set_trace_from_module_load) and start_thread_trace's default. 'buffer_size' is its size in bytes. 'overrun' says what gives way when it fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones. Traces already running keep their buffer. Omit either to leave it as it is.",
+            inputSchemaJSON: """
+                {"type":"object","properties":{"session_id":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id"],"additionalProperties":false}
+                """,
+            isObserve: false,
+            requiresSession: true
+        )
+        catalog.register(spec: spec) { [weak engine] invocation in
+            guard let engine, let sessionID = parseSessionID(invocation.args) else {
+                return errorResult("missing or invalid session_id", code: .invalidInput)
+            }
+            var setup = engine.traceSetup(sessionID: sessionID)
+            if let size = invocation.args["buffer_size"] as? Int {
+                setup.threadBuffer.size = size
+            }
+            if let overrun = invocation.args["overrun"] as? String {
+                guard let overrun = TraceOverrun(rawValue: overrun) else {
+                    return errorResult("overrun is drop_newest or keep_newest", code: .invalidInput)
+                }
+                setup.threadBuffer.overrun = overrun
+            }
+            await engine.setTraceSetup(setup, sessionID: sessionID)
+            let buffer = setup.threadBuffer
             return makeResult(
-                jsonObject: ["follows_new_threads": enabled],
-                summary: enabled ? "Following new threads" : "Not following new threads")
+                jsonObject: ["buffer_size": buffer.size, "overrun": buffer.overrun.rawValue],
+                summary: "Thread buffer \(TraceBuffer.describe(size: buffer.size)), \(buffer.overrun.title.lowercased())")
         }
     }
 
@@ -3345,7 +3377,7 @@ public enum MissionTools {
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
-            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to what the last thread trace in this session used. The trace records the code in the tracer's scope (read_trace_setup, set_trace_scope).",
+            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to the tracer's thread buffer (read_trace_setup), which then becomes what this trace used. The trace records the code in the tracer's scope (read_trace_setup, set_trace_scope).",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id","thread_id"],"additionalProperties":false}
                 """,
@@ -3360,7 +3392,7 @@ public enum MissionTools {
                 return errorResult("missing or invalid thread_id", code: .invalidInput)
             }
             let threadName = invocation.args["thread_name"] as? String
-            var buffer = engine.lastThreadTraceBuffer(sessionID: sessionID)
+            var buffer = engine.traceSetup(sessionID: sessionID).threadBuffer
             if let size = invocation.args["buffer_size"] as? Int {
                 buffer.size = size
             }

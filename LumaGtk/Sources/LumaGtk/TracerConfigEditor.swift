@@ -168,7 +168,6 @@ final class TracerConfigEditor {
                 engine: engine,
                 sessionID: sessionID,
                 layout: .emptyState,
-                hasExistingHooks: !config.hooks.isEmpty,
                 existingHookByAnchor: { [weak self] anchor in
                     self?.config.hooks.first(where: { $0.addressAnchor == anchor })
                 },
@@ -181,11 +180,19 @@ final class TracerConfigEditor {
                 }
             )
             emptyStateSearch = search
-            contentSlot.append(child: search.widget)
+            let hooksGroup = Adw.PreferencesGroup()
+            hooksGroup.title = "Function Hooks"
+            hooksGroup.description =
+                config.hooks.isEmpty
+                ? "Search for a function to hook. A hook logs each call, and can also record an instruction trace of it."
+                : "Search for another function to hook, or select a hook to edit it."
+            hooksGroup.add(child: search.widget)
 
             let (engine, sessionID) = (engine, sessionID)
             let setupSection = TraceSetupSection(
                 setup: config.traceSetup,
+                modules: { [weak engine] in engine?.modulesSnapshot(forSessionID: sessionID) ?? [] },
+                syscallsAvailable: engine?.syscallTable(sessionID: sessionID) != nil,
                 registers: { [weak engine] in engine?.traceSampleRegisters(sessionID: sessionID) ?? [] },
                 sampleableRegisters: { [weak engine] in engine?.traceRegisterSampleRegisters(sessionID: sessionID) ?? [] },
                 patchSite: { [weak engine] anchor in
@@ -198,7 +205,19 @@ final class TracerConfigEditor {
                 }
             )
             traceSetupSection = setupSection
-            contentSlot.append(child: setupSection.widget)
+
+            let page = Box(orientation: .vertical, spacing: 24)
+            page.marginStart = 24
+            page.marginEnd = 24
+            page.marginTop = 24
+            page.marginBottom = 24
+            page.append(child: hooksGroup)
+            page.append(child: setupSection.widget)
+
+            let clamp = Adw.Clamp()
+            clamp.set(maximumSize: 640)
+            clamp.set(child: page)
+            contentSlot.append(child: clamp)
             return
         }
 
@@ -534,7 +553,6 @@ private final class TracerHookSearch {
     private let installButton: Button
     private let listBox: ListBox
     private let scroll: ScrolledWindow
-    private var heroRevealer: Revealer?
 
     private var scope: TracerTargetScope = .function
     private var results: [TracerConfigEditor.ResolvedApi] = []
@@ -548,7 +566,6 @@ private final class TracerHookSearch {
         engine: Engine?,
         sessionID: UUID,
         layout: Layout,
-        hasExistingHooks: Bool = false,
         existingHookByAnchor: @escaping (AddressAnchor) -> TracerConfig.Hook?,
         hooksProvider: @escaping () -> [TracerConfig.Hook],
         onPick: @escaping ([TracerConfigEditor.ResolvedApi]) -> Void,
@@ -566,51 +583,13 @@ private final class TracerHookSearch {
         widget.vexpand = true
         switch layout {
         case .emptyState:
-            widget.valign = .center
-            widget.halign = .center
-            widget.setSizeRequest(width: 480, height: -1)
-            widget.marginStart = 24
-            widget.marginEnd = 24
-            widget.marginTop = 24
-            widget.marginBottom = 24
+            break
         case .popover:
             widget.setSizeRequest(width: 420, height: 360)
             widget.marginStart = 10
             widget.marginEnd = 10
             widget.marginTop = 10
             widget.marginBottom = 10
-        }
-
-        if layout == .emptyState {
-            let hero = Box(orientation: .vertical, spacing: 12)
-            hero.halign = .center
-
-            let icon = Image(iconName: "edit-find-symbolic")
-            icon.set(pixelSize: 48)
-            icon.add(cssClass: "dim-label")
-            hero.append(child: icon)
-
-            let title = Label(str: hasExistingHooks
-                ? "Trace another function"
-                : "Start tracing functions")
-            title.add(cssClass: "title-3")
-            hero.append(child: title)
-
-            let subtitleLabel = Label(str: hasExistingHooks
-                ? "Search for another function to trace, or select a hook to edit it."
-                : "Search for a function to start tracing it.")
-            subtitleLabel.add(cssClass: "dim-label")
-            subtitleLabel.wrap = true
-            subtitleLabel.justify = .center
-            hero.append(child: subtitleLabel)
-
-            let revealer = Revealer()
-            revealer.transitionType = .slideUp
-            revealer.transitionDuration = 200
-            revealer.revealChild = true
-            revealer.set(child: hero)
-            widget.append(child: revealer)
-            heroRevealer = revealer
         }
 
         let attached = engine?.node(forSessionID: sessionID) != nil
@@ -698,7 +677,6 @@ private final class TracerHookSearch {
 
         entry.onChanged { [anchor = self] _ in
             MainActor.assumeIsolated {
-                anchor.updateHeroVisibility()
                 anchor.scheduleSearch()
             }
         }
@@ -767,12 +745,6 @@ private final class TracerHookSearch {
         } else if (entry.text ?? "").isEmpty {
             setSearchStatus("Type a query to search.")
         }
-    }
-
-    fileprivate func updateHeroVisibility() {
-        let empty = (entry.text ?? "").isEmpty
-        heroRevealer?.revealChild = empty
-        widget.valign = empty ? .center : .fill
     }
 
     private func scheduleSearch() {

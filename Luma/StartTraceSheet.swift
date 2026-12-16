@@ -100,11 +100,13 @@ struct TraceBufferLimits: View {
                 Text(TraceBuffer.describe(size: size)).tag(size)
             }
         }
-        TraceOverrunPicker(overrun: $buffer.overrun)
-        Text(buffer.overrun.explanation)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 4) {
+            TraceOverrunPicker(overrun: $buffer.overrun)
+            Text(buffer.overrun.explanation)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

@@ -4,7 +4,8 @@ public struct TraceSetup: Codable, Equatable, Sendable {
     public var scope: TraceScope
     public var registers: TraceRegisterRecording
     public var syscallArguments: TraceSyscallArguments
-    public var followsNewThreads: Bool
+    public var threadBuffer: TraceBuffer
+    public var threadCoverage: TraceThreadCoverage
     public var tracesFromModuleLoad: String?
     public var codeCache: TraceCodeCache
     public var registerSamples: [TraceRegisterSample]
@@ -13,13 +14,14 @@ public struct TraceSetup: Codable, Equatable, Sendable {
 
     public init(
         scope: TraceScope = TraceScope(), registers: TraceRegisterRecording = .all, syscallArguments: TraceSyscallArguments = .off,
-        followsNewThreads: Bool = false, tracesFromModuleLoad: String? = nil, codeCache: TraceCodeCache = .off,
+        threadBuffer: TraceBuffer = TraceBuffer(), threadCoverage: TraceThreadCoverage = .chosen, tracesFromModuleLoad: String? = nil, codeCache: TraceCodeCache = .off,
         registerSamples: [TraceRegisterSample] = [], samples: [TraceSample] = [], patches: [TracePatch] = []
     ) {
         self.scope = scope
         self.registers = registers
         self.syscallArguments = syscallArguments
-        self.followsNewThreads = followsNewThreads
+        self.threadBuffer = threadBuffer
+        self.threadCoverage = threadCoverage
         self.tracesFromModuleLoad = tracesFromModuleLoad
         self.codeCache = codeCache
         self.registerSamples = registerSamples
@@ -31,7 +33,8 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         case scope
         case registers
         case syscallArguments = "syscall_arguments"
-        case followsNewThreads = "follows_new_threads"
+        case threadBuffer = "thread_buffer"
+        case threadCoverage = "thread_coverage"
         case tracesFromModuleLoad = "traces_from_module_load"
         case codeCache = "code_cache"
         case registerSamples = "register_samples"
@@ -45,7 +48,8 @@ public struct TraceSetup: Codable, Equatable, Sendable {
         scope = try c.decode(TraceScope.self, forKey: .scope)
         registers = try c.decodeIfPresent(TraceRegisterRecording.self, forKey: .registers) ?? .all
         syscallArguments = try c.decode(TraceSyscallArguments.self, forKey: .syscallArguments)
-        followsNewThreads = try c.decodeIfPresent(Bool.self, forKey: .followsNewThreads) ?? false
+        threadBuffer = try c.decode(TraceBuffer.self, forKey: .threadBuffer)
+        threadCoverage = try c.decodeIfPresent(TraceThreadCoverage.self, forKey: .threadCoverage) ?? .chosen
         tracesFromModuleLoad = try c.decodeIfPresent(String.self, forKey: .tracesFromModuleLoad)
         codeCache = try c.decodeIfPresent(TraceCodeCache.self, forKey: .codeCache) ?? .off
         registerSamples = try c.decodeIfPresent([TraceRegisterSample].self, forKey: .registerSamples) ?? []
@@ -59,6 +63,39 @@ public struct TraceSetup: Codable, Equatable, Sendable {
             "scope": scope.agentJSON, "registers": registers.rawValue, "codeCache": codeCache.rawValue, "registerSamples": registerSamples.map(\.agentJSON),
             "samples": samples.map(\.agentJSON) + syscallSamples, "patches": patches.map(\.agentJSON),
         ]
+    }
+}
+
+public enum TraceThreadCoverage: String, Codable, CaseIterable, Sendable {
+    case chosen
+    case newThreads = "new-threads"
+    case allThreads = "all-threads"
+
+    public var title: String {
+        switch self {
+        case .chosen: "Only threads you choose"
+        case .newThreads: "New threads as they start"
+        case .allThreads: "Every thread, from the start"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .chosen:
+            "Threads are traced as you start traces on them."
+        case .newThreads:
+            "Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught."
+        case .allThreads:
+            "Traces every thread the process has when the tracer loads, and every thread it starts. Spawn with this set to trace a process from its first instruction, without pausing it first."
+        }
+    }
+
+    var agentValue: String? {
+        switch self {
+        case .chosen: nil
+        case .newThreads: "new"
+        case .allThreads: "all"
+        }
     }
 }
 

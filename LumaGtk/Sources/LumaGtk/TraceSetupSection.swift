@@ -8,7 +8,11 @@ final class TraceSetupSection {
 
     private var setup: TraceSetup
     private let onChange: (TraceSetup) -> Void
-    private let newThreadsToggle: TraceNewThreadsToggle
+    private let scopeEditor: TraceScopeEditor
+    private let registersToggle: TraceRegistersToggle
+    private let syscallArgumentsToggle: TraceSyscallArgumentsToggle
+    private let bufferLimits: TraceBufferLimits
+    private let threadCoverageChoice: TraceThreadCoverageChoice
     private let moduleLoadField: TraceFromModuleLoadField
     private let codeCacheToggle: TraceCodeCacheToggle
     private let sampleList: TraceSampleList
@@ -16,79 +20,114 @@ final class TraceSetupSection {
     private let patchList: TracePatchList
 
     init(
-        setup: TraceSetup, registers: @escaping () -> [String], sampleableRegisters: @escaping () -> [String],
-        patchSite: @escaping (AddressAnchor) async -> TracePatchSite, onChange: @escaping (TraceSetup) -> Void
+        setup: TraceSetup, modules: @escaping () -> [ProcessModule], syscallsAvailable: Bool, registers: @escaping () -> [String],
+        sampleableRegisters: @escaping () -> [String], patchSite: @escaping (AddressAnchor) async -> TracePatchSite,
+        onChange: @escaping (TraceSetup) -> Void
     ) {
         self.setup = setup
         self.onChange = onChange
-        newThreadsToggle = TraceNewThreadsToggle(followsNewThreads: setup.followsNewThreads)
+        scopeEditor = TraceScopeEditor(scope: setup.scope, modules: modules)
+        registersToggle = TraceRegistersToggle(registers: setup.registers)
+        syscallArgumentsToggle = TraceSyscallArgumentsToggle(syscallArguments: setup.syscallArguments, isAvailable: syscallsAvailable)
+        bufferLimits = TraceBufferLimits(buffer: setup.threadBuffer)
+        threadCoverageChoice = TraceThreadCoverageChoice(coverage: setup.threadCoverage)
         moduleLoadField = TraceFromModuleLoadField(module: setup.tracesFromModuleLoad)
         codeCacheToggle = TraceCodeCacheToggle(codeCache: setup.codeCache)
         sampleList = TraceSampleList(samples: setup.samples, registers: registers)
         registerSampleList = TraceRegisterSampleList(samples: setup.registerSamples, registers: sampleableRegisters)
         patchList = TracePatchList(patches: setup.patches, site: patchSite)
 
-        widget = Box(orientation: .vertical, spacing: 8)
-        widget.halign = .center
-        widget.setSizeRequest(width: 480, height: -1)
-        widget.marginStart = 24
-        widget.marginEnd = 24
-        widget.marginBottom = 24
+        widget = Box(orientation: .vertical, spacing: 24)
 
-        let heading = Label(str: "Samples & Patches")
-        heading.halign = .start
-        heading.add(cssClass: "heading")
-        widget.append(child: heading)
+        let instructionTraces = TraceGroup(
+            title: "Instruction Traces",
+            description: "What a thread trace records, and a hook that traces its calls. Applies to every trace started from now on.")
+        let threadTraces = TraceGroup(title: "Thread Traces", description: "Each thread trace is drained from a buffer of its own, of this size.")
+        let samplesAndPatches = TraceGroup(
+            title: "Samples & Patches", description: "Apply to running traces as they change, and to every trace started from now on.")
 
-        widget.append(
-            child: makeTraceNote("Apply to running traces as they change, and to every trace started from now on."))
-
-        widget.append(child: newThreadsToggle.widget)
-        newThreadsToggle.onChange = { [weak self] followsNewThreads in
+        instructionTraces.append(child: scopeEditor.widget)
+        scopeEditor.onChange = { [weak self] scope in
             guard let self else { return }
-            self.setup.followsNewThreads = followsNewThreads
+            self.setup.scope = scope
             self.onChange(self.setup)
         }
 
-        widget.append(child: moduleLoadField.widget)
-        moduleLoadField.onChange = { [weak self] module in
+        instructionTraces.append(child: registersToggle.widget)
+        registersToggle.onChange = { [weak self] registers in
             guard let self else { return }
-            self.setup.tracesFromModuleLoad = module
+            self.setup.registers = registers
             self.onChange(self.setup)
         }
 
-        widget.append(child: codeCacheToggle.widget)
+        instructionTraces.append(child: syscallArgumentsToggle.widget)
+        syscallArgumentsToggle.onChange = { [weak self] syscallArguments in
+            guard let self else { return }
+            self.setup.syscallArguments = syscallArguments
+            self.onChange(self.setup)
+        }
+
+        instructionTraces.append(child: codeCacheToggle.widget)
         codeCacheToggle.onChange = { [weak self] codeCache in
             guard let self else { return }
             self.setup.codeCache = codeCache
             self.onChange(self.setup)
         }
 
-        widget.append(child: sampleList.widget)
+        threadTraces.append(child: threadCoverageChoice.widget)
+        threadCoverageChoice.onChange = { [weak self] coverage in
+            guard let self else { return }
+            self.setup.threadCoverage = coverage
+            self.onChange(self.setup)
+        }
+
+        threadTraces.append(child: moduleLoadField.widget)
+        moduleLoadField.onChange = { [weak self] module in
+            guard let self else { return }
+            self.setup.tracesFromModuleLoad = module
+            self.onChange(self.setup)
+        }
+
+        threadTraces.append(child: bufferLimits.widget)
+        bufferLimits.onChange = { [weak self] buffer in
+            guard let self else { return }
+            self.setup.threadBuffer = buffer
+            self.onChange(self.setup)
+        }
+
+        samplesAndPatches.append(child: sampleList.widget)
         sampleList.onChange = { [weak self] samples in
             guard let self else { return }
             self.setup.samples = samples
             self.onChange(self.setup)
         }
 
-        widget.append(child: registerSampleList.widget)
+        samplesAndPatches.append(child: registerSampleList.widget)
         registerSampleList.onChange = { [weak self] samples in
             guard let self else { return }
             self.setup.registerSamples = samples
             self.onChange(self.setup)
         }
 
-        widget.append(child: patchList.widget)
+        samplesAndPatches.append(child: patchList.widget)
         patchList.onChange = { [weak self] patches in
             guard let self else { return }
             self.setup.patches = patches
             self.onChange(self.setup)
         }
+
+        for group in [instructionTraces, threadTraces, samplesAndPatches] {
+            widget.append(child: group.widget)
+        }
     }
 
     func update(setup newSetup: TraceSetup) {
         setup = newSetup
-        newThreadsToggle.update(followsNewThreads: newSetup.followsNewThreads)
+        scopeEditor.update(scope: newSetup.scope)
+        registersToggle.update(registers: newSetup.registers)
+        syscallArgumentsToggle.update(syscallArguments: newSetup.syscallArguments)
+        bufferLimits.update(buffer: newSetup.threadBuffer)
+        threadCoverageChoice.update(coverage: newSetup.threadCoverage)
         moduleLoadField.update(module: newSetup.tracesFromModuleLoad)
         codeCacheToggle.update(codeCache: newSetup.codeCache)
         sampleList.update(samples: newSetup.samples)
@@ -98,34 +137,52 @@ final class TraceSetupSection {
 }
 
 @MainActor
-private final class TraceNewThreadsToggle {
-    let widget = Box(orientation: .vertical, spacing: 2)
+private final class TraceGroup {
+    let widget = Adw.PreferencesGroup()
 
-    var onChange: (Bool) -> Void = { _ in }
+    private let controls = Box(orientation: .vertical, spacing: 12)
 
-    private let toggle = Switch()
-
-    init(followsNewThreads: Bool) {
-        widget.marginTop = 8
-        toggle.active = followsNewThreads
-        toggle.valign = .center
-        toggle.onStateSet { [weak self] _, state in
-            MainActor.assumeIsolated {
-                self?.onChange(state)
-                return false
-            }
-        }
-        widget.append(child: makeTraceSettingRow("Trace new threads as they start", toggle))
-        widget.append(
-            child: makeTraceNote(
-                "Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught."
-            ))
+    init(title: String, description: String) {
+        widget.title = title
+        widget.description = description
+        widget.add(child: controls)
     }
 
-    func update(followsNewThreads: Bool) {
-        if toggle.active != followsNewThreads {
-            toggle.active = followsNewThreads
+    func append(child: WidgetProtocol) {
+        controls.append(child: child)
+    }
+}
+
+@MainActor
+private final class TraceThreadCoverageChoice {
+    let widget = Box(orientation: .vertical, spacing: 2)
+
+    var onChange: (TraceThreadCoverage) -> Void = { _ in }
+
+    private let dropdown: DropDown
+    private let note: Label
+
+    init(coverage: TraceThreadCoverage) {
+        widget.marginTop = 8
+        note = makeTraceNote(coverage.explanation)
+        dropdown = DropDown.listing(TraceThreadCoverage.allCases.map(\.title))
+        dropdown.selected = TraceThreadCoverage.allCases.firstIndex(of: coverage) ?? 0
+        dropdown.valign = .center
+        dropdown.onNotifySelected { [weak self] dropdown, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let coverage = TraceThreadCoverage.allCases[Int(dropdown.selected)]
+                self.note.label = coverage.explanation
+                self.onChange(coverage)
+            }
         }
+        widget.append(child: makeTraceSettingRow("Threads to trace", dropdown))
+        widget.append(child: note)
+    }
+
+    func update(coverage: TraceThreadCoverage) {
+        guard let index = TraceThreadCoverage.allCases.firstIndex(of: coverage), Int(dropdown.selected) != index else { return }
+        dropdown.selected = index
     }
 }
 

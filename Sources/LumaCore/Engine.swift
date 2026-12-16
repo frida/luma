@@ -4475,7 +4475,7 @@ public final class Engine {
 
     private func proposeThreadTrace(sessionID: UUID, threadID: UInt, threadName: String?) async -> TraceBuffer? {
         answerThreadTraceProposal(with: nil)
-        let buffer = lastThreadTraceBuffer(sessionID: sessionID)
+        let buffer = traceSetup(sessionID: sessionID).threadBuffer
         return await withCheckedContinuation { answer in
             threadTraceProposalAnswer = answer
             threadTraceProposal = ThreadTraceProposal(sessionID: sessionID, threadID: threadID, threadName: threadName, buffer: buffer)
@@ -4487,12 +4487,6 @@ public final class Engine {
         let answer = threadTraceProposalAnswer
         threadTraceProposalAnswer = nil
         answer?.resume(returning: buffer)
-    }
-
-    public func lastThreadTraceBuffer(sessionID: UUID) -> TraceBuffer {
-        tracerInstance(forSessionID: sessionID)
-            .flatMap { try? TracerConfig.decode(from: $0.configJSON) }?
-            .lastThreadTraceBuffer ?? TraceBuffer()
     }
 
     @discardableResult
@@ -4533,12 +4527,12 @@ public final class Engine {
         if let existing = tracerInstance(forSessionID: sessionID) {
             var config = (try? TracerConfig.decode(from: existing.configJSON)) ?? TracerConfig()
             config.threadTraces.append(threadTrace)
-            config.lastThreadTraceBuffer = threadTrace.buffer
+            config.traceSetup.threadBuffer = threadTrace.buffer
             await applyInstrumentConfig(existing, configJSON: config.encode())
             return
         }
 
-        let initialConfig = TracerConfig(threadTraces: [threadTrace], lastThreadTraceBuffer: threadTrace.buffer)
+        let initialConfig = TracerConfig(threadTraces: [threadTrace], traceSetup: TraceSetup(threadBuffer: threadTrace.buffer))
         _ = await addInstrument(
             kind: .tracer,
             sourceIdentifier: "builtin.tracer",
@@ -4801,11 +4795,11 @@ public final class Engine {
             "threadTraces": config.threadTraces.map(threadTraceJSON),
             "traceSetup": config.traceSetup.agentJSON(syscallTable: syscallTable),
         ]
-        if config.traceSetup.followsNewThreads {
-            dict["newThreadTrace"] = ["buffer": (config.lastThreadTraceBuffer ?? TraceBuffer()).agentJSON]
+        if let threads = config.traceSetup.threadCoverage.agentValue {
+            dict["autoThreadTrace"] = ["threads": threads, "buffer": config.traceSetup.threadBuffer.agentJSON]
         }
         if let module = config.traceSetup.tracesFromModuleLoad {
-            dict["fromModuleLoad"] = ["module": module, "buffer": (config.lastThreadTraceBuffer ?? TraceBuffer()).agentJSON]
+            dict["fromModuleLoad"] = ["module": module, "buffer": config.traceSetup.threadBuffer.agentJSON]
         }
         return dict
     }

@@ -8,15 +8,18 @@ import { onThreadAdded } from '../core/threads.js';
 interface TracerConfig {
     hooks: TracerHookConfig[];
     threadTraces?: ThreadTraceConfig[];
-    newThreadTrace?: NewThreadTraceConfig | null;
+    autoThreadTrace?: AutoThreadTraceConfig | null;
     fromModuleLoad?: FromModuleLoadConfig | null;
     traceSetup: TraceSetupConfig;
     callCounters?: Record<string, number>;
 }
 
-interface NewThreadTraceConfig {
+interface AutoThreadTraceConfig {
+    threads: AutoTracedThreads;
     buffer: BufferOptions;
 }
+
+type AutoTracedThreads = "new" | "all";
 
 interface FromModuleLoadConfig {
     module: string;
@@ -78,7 +81,9 @@ type CutPoint = ">" | "|" | "<";
 
 export const instrument: Instrument<TracerConfig> = {
     async create(ctx, initialConfig) {
-        return new Tracer(ctx, initialConfig);
+        const tracer = new Tracer(ctx, initialConfig);
+        await tracer.updateConfig(initialConfig);
+        return tracer;
     }
 };
 
@@ -93,7 +98,7 @@ class Tracer {
     #callCounters = new Map<string, number>();
     #activeTraces = new Map<string, Trace>();
     #autoThreadTraces = new Set<string>();
-    #newThreadTrace: NewThreadTraceConfig | null = null;
+    #autoThreadTrace: AutoThreadTraceConfig | null = null;
     #unfollowNewThreads: (() => void) | null = null;
     #moduleLoadTraces = new Set<string>();
     #fromModuleLoad: FromModuleLoadConfig | null = null;
@@ -111,12 +116,10 @@ class Tracer {
                 this.#callCounters.set(id, count);
             }
         }
-
-        this.#apply(config);
     }
 
     async dispose() {
-        this.#applyNewThreadTrace(null);
+        this.#applyAutoThreadTrace(null);
         this.#applyFromModuleLoad(null);
 
         for (const [, hook] of this.#hooks) {
@@ -192,7 +195,7 @@ class Tracer {
             trace.applyProbes(next.traceSetup);
         }
         this.#applyThreadTraces(next.threadTraces ?? []);
-        this.#applyNewThreadTrace(next.newThreadTrace ?? null);
+        this.#applyAutoThreadTrace(next.autoThreadTrace ?? null);
         this.#applyFromModuleLoad(next.fromModuleLoad ?? null);
     }
 
@@ -437,8 +440,9 @@ class Tracer {
         }
     }
 
-    #applyNewThreadTrace(next: NewThreadTraceConfig | null) {
-        this.#newThreadTrace = next;
+    #applyAutoThreadTrace(next: AutoThreadTraceConfig | null) {
+        const tracedExistingThreads = this.#autoThreadTrace?.threads === "all";
+        this.#autoThreadTrace = next;
 
         if (next === null) {
             this.#unfollowNewThreads?.();
@@ -452,10 +456,16 @@ class Tracer {
         if (this.#unfollowNewThreads === null) {
             this.#unfollowNewThreads = onThreadAdded(thread => this.#traceNewThread(thread.id, thread.name ?? null));
         }
+
+        if (next.threads === "all" && !tracedExistingThreads) {
+            for (const thread of Process.enumerateThreads()) {
+                this.#startAutoThreadTrace(thread.id, thread.name ?? null, next.buffer, this.#autoThreadTraces);
+            }
+        }
     }
 
     #traceNewThread(threadId: number, threadName: string | null) {
-        const config = this.#newThreadTrace;
+        const config = this.#autoThreadTrace;
         if (config !== null) {
             this.#startAutoThreadTrace(threadId, threadName, config.buffer, this.#autoThreadTraces);
         }

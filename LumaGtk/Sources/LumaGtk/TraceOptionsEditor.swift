@@ -94,6 +94,14 @@ final class TraceScopeEditor {
         refresh()
     }
 
+    func update(scope newScope: TraceScope) {
+        guard newScope != scope else { return }
+        scope = newScope
+        selectionToggles.activeName = newScope.selection.rawValue
+        executionToggles.activeName = newScope.execution.rawValue
+        refresh()
+    }
+
     private func add(_ target: TraceScopeTarget) {
         guard !scope.targets.contains(target) else { return }
         scope.targets.append(target)
@@ -173,14 +181,14 @@ final class TraceRegistersToggle {
             }
         }
         widget.append(child: makeTraceSettingRow("Record register values", toggle))
+        widget.append(child: makeTraceNote(TraceRegisterRecording.explanation))
+    }
 
-        let note = Label(str: TraceRegisterRecording.explanation)
-        note.halign = .start
-        note.xalign = 0
-        note.wrap = true
-        note.add(cssClass: "dim-label")
-        note.add(cssClass: "caption")
-        widget.append(child: note)
+    func update(registers: TraceRegisterRecording) {
+        let active = registers == .all
+        if toggle.active != active {
+            toggle.active = active
+        }
     }
 }
 
@@ -204,14 +212,14 @@ final class TraceSyscallArgumentsToggle {
             }
         }
         widget.append(child: makeTraceSettingRow("Sample syscall arguments", toggle))
+        widget.append(child: makeTraceNote(isAvailable ? TraceSyscallArguments.explanation : TraceSyscallArguments.unavailable))
+    }
 
-        let note = Label(str: isAvailable ? TraceSyscallArguments.explanation : TraceSyscallArguments.unavailable)
-        note.halign = .start
-        note.xalign = 0
-        note.wrap = true
-        note.add(cssClass: "dim-label")
-        note.add(cssClass: "caption")
-        widget.append(child: note)
+    func update(syscallArguments: TraceSyscallArguments) {
+        let active = syscallArguments == .sampled
+        if toggle.active != active {
+            toggle.active = active
+        }
     }
 }
 

@@ -1,37 +1,75 @@
 import LumaCore
 import SwiftUI
 
-struct TraceSetupSection: View {
+struct TraceSetupSections: View {
     @Binding var setup: TraceSetup
+    let modules: [ProcessModule]
+    let syscallsAvailable: Bool
     let registers: [String]
     let sampleableRegisters: [String]
     let patchSite: (AddressAnchor) async -> TracePatchSite
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Samples & Patches")
-                .font(.headline)
-            Text("Apply to running traces as they change, and to every trace started from now on.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TraceNewThreadsToggle(followsNewThreads: $setup.followsNewThreads)
-            TraceFromModuleLoadField(module: $setup.tracesFromModuleLoad)
+        Section {
+            TraceScopeEditor(scope: $setup.scope, modules: modules)
+            TraceRegistersToggle(registers: $setup.registers)
+            TraceSyscallToggle(syscallArguments: $setup.syscallArguments, isAvailable: syscallsAvailable)
             TraceCodeCacheToggle(codeCache: $setup.codeCache)
+        } header: {
+            Text("Instruction Traces")
+        } footer: {
+            TraceSectionNote(
+                "What a thread trace records, and a hook that traces its calls. Applies to every trace started from now on.")
+        }
+
+        Section {
+            TraceThreadCoveragePicker(coverage: $setup.threadCoverage)
+            TraceFromModuleLoadField(module: $setup.tracesFromModuleLoad)
+            TraceBufferLimits(buffer: $setup.threadBuffer)
+        } header: {
+            Text("Thread Traces")
+        } footer: {
+            TraceSectionNote("Each thread trace is drained from a buffer of its own, of this size.")
+        }
+
+        Section {
             TraceSampleList(samples: $setup.samples, registers: registers)
             TraceRegisterSampleList(samples: $setup.registerSamples, registers: sampleableRegisters)
             TracePatchList(patches: $setup.patches, site: patchSite)
+        } header: {
+            Text("Samples & Patches")
+        } footer: {
+            TraceSectionNote("Apply to running traces as they change, and to every trace started from now on.")
         }
     }
 }
 
-private struct TraceNewThreadsToggle: View {
-    @Binding var followsNewThreads: Bool
+struct TraceSectionNote: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct TraceThreadCoveragePicker: View {
+    @Binding var coverage: TraceThreadCoverage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Toggle("Trace new threads as they start", isOn: $followsNewThreads)
-            Text("Arms a thread trace on the thread-creation path, before the thread runs, so a thread that inspects the process and acts within its first instants is caught.")
+            Picker("Threads to trace", selection: $coverage) {
+                ForEach(TraceThreadCoverage.allCases, id: \.self) { coverage in
+                    Text(coverage.title).tag(coverage)
+                }
+            }
+            Text(coverage.explanation)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -71,8 +109,7 @@ private struct TraceFromModuleLoadField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            TextField("Trace from the load of module…", text: text)
-                .textFieldStyle(.roundedBorder)
+            TextField("Trace from module load", text: text, prompt: Text("Module name"))
             Text("Arms a thread trace the moment the named module loads, before its initializers run, so a module that inspects the process from a static initializer at launch is caught.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

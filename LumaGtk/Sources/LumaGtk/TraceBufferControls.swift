@@ -17,6 +17,61 @@ extension DropDownProtocol {
 }
 
 @MainActor
+final class TraceBufferLimits {
+    let widget = Box(orientation: .vertical, spacing: 12)
+
+    var onChange: (TraceBuffer) -> Void = { _ in }
+
+    private(set) var buffer: TraceBuffer
+
+    private let sizeSlot = Box(orientation: .vertical, spacing: 0)
+    private let overrunDropdown: DropDown
+    private let explanation: Label
+
+    init(buffer: TraceBuffer) {
+        self.buffer = buffer
+        overrunDropdown = DropDown.overrunChoices(selecting: buffer.overrun)
+        explanation = makeTraceNote(buffer.overrun.explanation)
+
+        widget.append(child: sizeSlot)
+        showSizeChoices()
+        widget.append(child: makeOverrunRow(overrunDropdown))
+        widget.append(child: explanation)
+
+        overrunDropdown.onNotifySelected { [weak self] dropdown, _ in
+            MainActor.assumeIsolated {
+                guard let self, dropdown.selectedOverrun != self.buffer.overrun else { return }
+                self.buffer.overrun = dropdown.selectedOverrun
+                self.explanation.label = self.buffer.overrun.explanation
+                self.onChange(self.buffer)
+            }
+        }
+    }
+
+    func update(buffer newBuffer: TraceBuffer) {
+        guard newBuffer != buffer else { return }
+        buffer = newBuffer
+        showSizeChoices()
+        overrunDropdown.selectedOverrun = newBuffer.overrun
+        explanation.label = newBuffer.overrun.explanation
+    }
+
+    private func showSizeChoices() {
+        while let child = sizeSlot.firstChild {
+            sizeSlot.remove(child: child)
+        }
+        let sizes = TraceBuffer.sizeChoices(including: buffer.size)
+        let dropdown = makeChoiceDropdown(sizes, labels: sizes.map(TraceBuffer.describe(size:)), initial: buffer.size) {
+            [weak self] size in
+            guard let self, size != self.buffer.size else { return }
+            self.buffer.size = size
+            self.onChange(self.buffer)
+        }
+        sizeSlot.append(child: makeTraceSettingRow("Buffer", dropdown))
+    }
+}
+
+@MainActor
 func makeOverrunRow(_ dropdown: DropDown) -> Box {
     makeTraceSettingRow("When full", dropdown)
 }

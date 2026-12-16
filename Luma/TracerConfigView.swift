@@ -256,25 +256,29 @@ struct TracerConfigView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            if shouldShowEmptyHero {
-                Spacer(minLength: 0)
-                heroBlock
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+        Form {
+            Section {
+                searchSection(results: .boundedTo(Self.inlineSearchResultsHeight))
+            } header: {
+                Text("Function Hooks")
+            } footer: {
+                TraceSectionNote(hooksNote)
             }
-            searchSection
-                .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .top)
-                .frame(maxHeight: shouldShowEmptyHero ? nil : .infinity, alignment: .top)
-            if shouldShowEmptyHero {
-                Spacer(minLength: 0)
-            }
-            TraceSetupSection(
-                setup: $config.traceSetup, registers: sampleRegisters, sampleableRegisters: registerSampleRegisters, patchSite: patchSite)
-                .frame(maxWidth: isCompactWidth ? .infinity : 520, alignment: .leading)
-                .padding([.horizontal, .bottom], 16)
+            TraceSetupSections(
+                setup: $config.traceSetup, modules: sessionModules, syscallsAvailable: sessionSyscallTable != nil, registers: sampleRegisters,
+                sampleableRegisters: registerSampleRegisters, patchSite: patchSite)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeInOut(duration: 0.3), value: shouldShowEmptyHero)
+        .formStyle(.grouped)
+        .frame(maxWidth: isCompactWidth ? .infinity : 680)
+        .frame(maxWidth: .infinity)
+    }
+
+    private static let inlineSearchResultsHeight: CGFloat = 320
+
+    private var hooksNote: String {
+        config.hooks.isEmpty
+            ? "Search for a function to hook. A hook logs each call, and can also record an instruction trace of it."
+            : "Search for another function to hook, or select a hook to edit it."
     }
 
     private var sessionModules: [ProcessModule] {
@@ -299,39 +303,6 @@ struct TracerConfigView: View {
     private func patchSite(_ anchor: AddressAnchor) async -> TracePatchSite {
         guard let session = instrumentSession else { return TracePatchSite(registers: [], instruction: nil) }
         return await engine.tracePatchSite(sessionID: session.id, anchor: anchor)
-    }
-
-    private var shouldShowEmptyHero: Bool {
-        searchQuery.isEmpty && resolveResults.isEmpty && !isResolving && searchError == nil
-    }
-
-    private var heroBlock: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "scope")
-                .font(.system(size: 40, weight: .regular))
-                .foregroundStyle(.secondary)
-
-            VStack(spacing: 4) {
-                Text(heroTitle)
-                    .font(.title3.weight(.semibold))
-
-                Text(heroSubtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .padding(.top, 24)
-    }
-
-    private var heroTitle: String {
-        config.hooks.isEmpty ? "Start tracing functions" : "Trace another function"
-    }
-
-    private var heroSubtitle: String {
-        config.hooks.isEmpty
-            ? "Search for a function to start tracing it."
-            : "Search for another function to trace, or select a hook to edit it."
     }
 
     private var hookLayout: some View {
@@ -483,7 +454,7 @@ struct TracerConfigView: View {
             if isCompactWidth {
                 NavigationStack {
                     VStack(alignment: .leading, spacing: 0) {
-                        searchSection
+                        searchSection(results: .filling)
                         Spacer(minLength: 0)
                     }
                     .padding(12)
@@ -508,18 +479,31 @@ struct TracerConfigView: View {
     }
 
     private var desktopSearchPopover: some View {
-        searchSection
+        searchSection(results: .filling)
             .frame(width: 520, height: 400, alignment: .top)
             .padding(12)
             .id("tracer.searchPopover")
             .transaction { $0.animation = nil }
     }
 
-    private var searchSection: some View {
+    private enum SearchResultsHeight {
+        case filling
+        case boundedTo(CGFloat)
+
+        var fixedHeight: CGFloat? {
+            switch self {
+            case .filling: nil
+            case .boundedTo(let height): height
+            }
+        }
+    }
+
+    private func searchSection(results resultsHeight: SearchResultsHeight) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 TextField(searchScope.placeholder, text: $searchQuery)
                     .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
                     .accessibilityIdentifier("tracer.searchQuery")
                     #if canImport(UIKit)
                     .textInputAutocapitalization(.never)
@@ -598,6 +582,7 @@ struct TracerConfigView: View {
                     }
                 }
                 .listStyle(.plain)
+                .frame(height: resultsHeight.fixedHeight)
                 .frame(maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
