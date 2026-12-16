@@ -59,6 +59,10 @@ nonisolated extension ITraceReader {
         return enclosingCalls(from: innermost).dropFirst(anchor.levelAboveInnermost).first { _ in true }
     }
 
+    func walkInvocation(ofCallAt position: Int, _ visit: (InvocationStep) -> Void) {
+        _ = walkInvocation(ofCallAt: position, ownEntryLimit: .max, visit)
+    }
+
     func walkInvocation(ofCallAt position: Int, ownEntryLimit: Int, _ visit: (InvocationStep) -> Void) -> InvocationCoverage {
         let calls = functionCalls
         var ownEntriesRead = 0
@@ -67,9 +71,10 @@ nonisolated extension ITraceReader {
         func readOwnEntries(upTo end: Int) -> InvocationCoverage {
             let available = end - cursor
             let wanted = min(available, ownEntryLimit - ownEntriesRead)
-            if wanted > 0 {
-                for (offset, entry) in entries(in: cursor..<(cursor + wanted)).enumerated() {
-                    visit(.block(entryIndex: cursor + offset, entry: entry))
+            for chunkStart in stride(from: cursor, to: cursor + wanted, by: Self.invocationReadChunk) {
+                let chunk = chunkStart..<min(chunkStart + Self.invocationReadChunk, cursor + wanted)
+                for (offset, entry) in entries(in: chunk).enumerated() {
+                    visit(.block(entryIndex: chunk.lowerBound + offset, entry: entry))
                 }
             }
             ownEntriesRead += wanted
@@ -86,6 +91,8 @@ nonisolated extension ITraceReader {
         }
         return readOwnEntries(upTo: calls[position].endIndex)
     }
+
+    private static let invocationReadChunk = 65_536
 
     fileprivate func enclosingCalls(from position: Int) -> UnfoldFirstSequence<Int> {
         sequence(first: position) { functionCalls.parent(ofCallAt: $0) }

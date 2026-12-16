@@ -316,9 +316,6 @@ struct ITraceDetailView: View {
 
                 if let invocationGraph {
                     cfgView(invocationGraph, reader: reader)
-                        .overlay(alignment: .topTrailing) {
-                            truncationNotice(of: invocationGraph)
-                        }
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,22 +355,6 @@ struct ITraceDetailView: View {
             onOpenCallee: { selectedCallIndex = $0 },
             onNavigate: { selection = $0 }
         )
-    }
-
-    @ViewBuilder
-    private func truncationNotice(of invocation: InvocationGraph) -> some View {
-        if case .truncated(let shown) = invocation.coverage {
-            Label(
-                "Showing the first \(shown.formatted()) of \(invocation.ownEntryCount.formatted()) blocks",
-                systemImage: "exclamationmark.triangle"
-            )
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-            .padding(8)
-        }
     }
 
     private var openReader: ITraceReader? {
@@ -721,18 +702,14 @@ nonisolated private struct InvocationGraph {
     let readerOpening: Int
     let callees: [CFGGraph.NodeKey: CFGCallee]
     let traceMarks: TraceMarks
-    let coverage: InvocationCoverage
-    let ownEntryCount: Int
     let functionEntries: Set<UInt64>
     private let lastVisits: [CFGGraph.NodeKey: Int]
-
-    private static let ownEntryLimit = 100_000
 
     @concurrent
     static func build(from reader: ITraceReader, opening readerOpening: Int, callIndex: Int) async -> sending InvocationGraph {
         let calls = reader.functionCalls
         var builder = InvocationGraphBuilder(section: callIndex)
-        let coverage = reader.walkInvocation(ofCallAt: callIndex, ownEntryLimit: ownEntryLimit) { step in
+        reader.walkInvocation(ofCallAt: callIndex) { step in
             switch step {
             case .block(let entryIndex, let entry):
                 builder.visit(entry, at: entryIndex)
@@ -745,8 +722,6 @@ nonisolated private struct InvocationGraph {
             readerOpening: readerOpening,
             callees: builder.callees,
             traceMarks: reader.marks(ofCallAt: callIndex),
-            coverage: coverage,
-            ownEntryCount: calls.ownEntryCount(ofCallAt: callIndex),
             functionEntries: builder.firstBlockAddress.map { [$0] } ?? [],
             lastVisits: builder.lastVisits
         )

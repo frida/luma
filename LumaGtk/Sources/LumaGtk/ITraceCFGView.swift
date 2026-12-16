@@ -39,7 +39,6 @@ final class ITraceCFGView {
     private var buildTask: Task<Void, Never>?
     private var pendingReveal: CFGGraph.NodeKey?
 
-    private let coverageLabel: Label
     private let overlay: Overlay
     private let drawingArea: DrawingArea
     private let fixed: Fixed
@@ -76,9 +75,8 @@ final class ITraceCFGView {
     private static let narrowestNodeWidth = measuredNodeWidth(columns: instructionColumns)
     private static let widestNodeWidth = measuredNodeWidth(columns: markedLineColumns)
 
-    private nonisolated static let ownEntryLimit = 100_000
-    private nonisolated static let ownStretchLimit = 4_096
     private nonisolated static let readThroughGap = 64
+    private nonisolated static let readBatchLimit = 65_536
 
     private enum Restoration {
         case fresh
@@ -113,15 +111,6 @@ final class ITraceCFGView {
         root.vexpand = true
         root.focusable = true
         self.container = root
-
-        coverageLabel = Label(str: "")
-        coverageLabel.halign = .start
-        coverageLabel.marginStart = 4
-        coverageLabel.marginBottom = 4
-        coverageLabel.add(cssClass: "dim-label")
-        coverageLabel.add(cssClass: "caption")
-        coverageLabel.visible = false
-        root.append(child: coverageLabel)
 
         let overlayWidget = Overlay()
         overlayWidget.hexpand = true
@@ -228,7 +217,6 @@ final class ITraceCFGView {
         traceMarks = built.traceMarks
         functionEntry = built.functionEntry
         shownEntries = built.entries
-        showCoverage(built.coverage)
         buildNodeWidgets()
         relayout()
 
@@ -258,29 +246,16 @@ final class ITraceCFGView {
         fetchDisasmForNodes()
     }
 
-    private func showCoverage(_ coverage: GraphCoverage) {
-        switch coverage {
-        case .complete:
-            coverageLabel.visible = false
-        case .truncated(let shown, let total):
-            coverageLabel.setText(str: "Showing the first \(shown.formatted()) of \(total.formatted()) own entries")
-            coverageLabel.visible = true
-        }
-    }
-
     @concurrent
     private nonisolated static func buildGraph(ofCallAt position: Int, in reader: ITraceReader) async -> InvocationGraph? {
         let calls = reader.functionCalls
         let call = calls[position]
         let ownRanges = calls.ownEntryRanges(ofCallAt: position)
-        let totalOwnEntries = ownRanges.reduce(0) { $0 + $1.count }
-        let shownRanges = limitedRanges(ownRanges)
-        let shownOwnEntries = shownRanges.reduce(0) { $0 + $1.count }
 
         var builder = InvocationGraphBuilder()
         var children = calls.children(ofCallAt: position).makeIterator()
         var pendingChild = children.next()
-        for batch in readBatches(of: shownRanges) {
+        for batch in readBatches(of: ownRanges) {
             guard !Task.isCancelled else { return nil }
             let entries = reader.entries(in: batch.span)
             for range in batch.ranges {
@@ -294,43 +269,34 @@ final class ITraceCFGView {
             }
         }
 
-        let coverage: GraphCoverage
-        if shownOwnEntries < totalOwnEntries {
-            coverage = .truncated(shown: shownOwnEntries, total: totalOwnEntries)
-        } else {
-            coverage = .complete
-            while let child = pendingChild {
-                builder.visitCall(at: child, in: calls)
-                pendingChild = children.next()
-            }
+        while let child = pendingChild {
+            builder.visitCall(at: child, in: calls)
+            pendingChild = children.next()
         }
         return InvocationGraph(
             graph: builder.graph(), blockEntries: builder.blockEntries, callSites: builder.callSites,
-            traceMarks: reader.marks(ofCallAt: position), functionEntry: builder.firstBlockAddress, coverage: coverage,
+            traceMarks: reader.marks(ofCallAt: position), functionEntry: builder.firstBlockAddress,
             entries: call.startIndex..<call.endIndex)
-    }
-
-    private nonisolated static func limitedRanges(_ ranges: [Swift.Range<Int>]) -> [Swift.Range<Int>] {
-        var limited: [Swift.Range<Int>] = []
-        var budget = ownEntryLimit
-        for range in ranges.prefix(ownStretchLimit) where budget > 0 {
-            let taken = range.lowerBound..<(range.lowerBound + min(range.count, budget))
-            limited.append(taken)
-            budget -= taken.count
-        }
-        return limited
     }
 
     private nonisolated static func readBatches(of ranges: [Swift.Range<Int>]) -> [ReadBatch] {
         var batches: [ReadBatch] = []
-        for range in ranges {
-            if let last = batches.last, range.lowerBound - last.span.upperBound <= readThroughGap {
+        for range in ranges.flatMap(splitForReading) {
+            if let last = batches.last, range.lowerBound - last.span.upperBound <= readThroughGap,
+                range.upperBound - last.span.lowerBound <= readBatchLimit
+            {
                 batches[batches.count - 1] = ReadBatch(span: last.span.lowerBound..<range.upperBound, ranges: last.ranges + [range])
             } else {
                 batches.append(ReadBatch(span: range, ranges: [range]))
             }
         }
         return batches
+    }
+
+    private nonisolated static func splitForReading(_ range: Swift.Range<Int>) -> [Swift.Range<Int>] {
+        stride(from: range.lowerBound, to: range.upperBound, by: readBatchLimit).map {
+            $0..<min($0 + readBatchLimit, range.upperBound)
+        }
     }
 
     // MARK: - Node widgets
@@ -1329,13 +1295,7 @@ private struct InvocationGraph: @unchecked Sendable {
     let callSites: [CFGGraph.NodeKey: CallSite]
     let traceMarks: TraceMarks
     let functionEntry: UInt64?
-    let coverage: GraphCoverage
     let entries: Swift.Range<Int>
-}
-
-private enum GraphCoverage {
-    case complete
-    case truncated(shown: Int, total: Int)
 }
 
 private struct InvocationGraphBuilder {
