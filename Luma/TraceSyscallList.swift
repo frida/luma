@@ -5,7 +5,7 @@ struct TraceSyscallList: View {
     let reader: ITraceReader
     let choose: (TraceSyscall) -> Void
 
-    @State private var syscalls: [TraceSyscall]?
+    @State private var runs: [TraceSyscallRun]?
     @State private var query = ""
 
     var body: some View {
@@ -14,8 +14,8 @@ struct TraceSyscallList: View {
                 .textFieldStyle(.roundedBorder)
                 .padding(8)
             Divider()
-            if let syscalls {
-                list(of: matching(syscalls))
+            if let runs {
+                list(of: matching(runs))
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -23,16 +23,16 @@ struct TraceSyscallList: View {
         }
         .frame(width: 520, height: 420)
         .task {
-            syscalls = await Self.load(from: reader)
+            runs = await Self.load(from: reader)
         }
     }
 
-    private func list(of shown: [TraceSyscall]) -> some View {
-        List(shown, id: \.listID) { syscall in
+    private func list(of shown: [TraceSyscallRun]) -> some View {
+        List(shown, id: \.listID) { run in
             Button {
-                choose(syscall)
+                choose(run.first)
             } label: {
-                row(syscall)
+                row(run)
             }
             .buttonStyle(.plain)
         }
@@ -45,43 +45,53 @@ struct TraceSyscallList: View {
         }
     }
 
-    private func row(_ syscall: TraceSyscall) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func row(_ run: TraceSyscallRun) -> some View {
+        let syscall = run.first
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
                 Text(syscall.call)
                     .font(.callout.monospaced())
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if run.count > 1 {
+                    Text(run.repetition)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .background(.quaternary, in: Capsule())
+                }
                 Spacer(minLength: 8)
                 Text(syscall.result.map { "\u{2192} \($0.description)" } ?? "did not return")
                     .font(.callout.monospaced())
                     .foregroundStyle(syscall.isFailure ? .red : .secondary)
                     .lineLimit(1)
             }
-            Text("block \(syscall.entryIndex) \u{00B7} \(HexAddress.string(syscall.instruction))")
+            Text("\(run.blocks) \u{00B7} \(HexAddress.string(syscall.instruction))")
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
     }
 
-    private func matching(_ syscalls: [TraceSyscall]) -> [TraceSyscall] {
+    private func matching(_ runs: [TraceSyscallRun]) -> [TraceSyscallRun] {
         let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return syscalls }
-        return syscalls.filter { $0.summary.localizedCaseInsensitiveContains(needle) }
+        guard !needle.isEmpty else { return runs }
+        return runs.filter { $0.first.summary.localizedCaseInsensitiveContains(needle) }
     }
 
     @concurrent
-    private static func load(from reader: ITraceReader) async -> [TraceSyscall] {
-        reader.syscalls(offset: 0, limit: reader.syscallCount)
+    private static func load(from reader: ITraceReader) async -> [TraceSyscallRun] {
+        TraceSyscallRun.runs(of: reader.syscalls(offset: 0, limit: reader.syscallCount))
+    }
+}
+
+extension TraceSyscallRun {
+    fileprivate var listID: String {
+        "\(first.entryIndex):\(first.instruction)"
     }
 }
 
 extension TraceSyscall {
-    fileprivate var listID: String {
-        "\(entryIndex):\(instruction)"
-    }
-
     fileprivate var isFailure: Bool {
         if case .failed = result { return true }
         return false

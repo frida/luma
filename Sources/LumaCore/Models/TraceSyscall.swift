@@ -43,6 +43,32 @@ public struct TraceSyscall: Sendable {
     }
 }
 
+public struct TraceSyscallRun: Sendable {
+    public let first: TraceSyscall
+    public let lastEntryIndex: Int
+    public let count: Int
+
+    public var repetition: String {
+        "\u{00D7}\(count.formatted())"
+    }
+
+    public var blocks: String {
+        count > 1 ? "blocks \(first.entryIndex)\u{2013}\(lastEntryIndex)" : "block \(first.entryIndex)"
+    }
+
+    public static func runs(of syscalls: [TraceSyscall]) -> [TraceSyscallRun] {
+        var runs: [TraceSyscallRun] = []
+        for syscall in syscalls {
+            if let run = runs.last, run.first.instruction == syscall.instruction, run.first.summary == syscall.summary {
+                runs[runs.count - 1] = TraceSyscallRun(first: run.first, lastEntryIndex: syscall.entryIndex, count: run.count + 1)
+            } else {
+                runs.append(TraceSyscallRun(first: syscall, lastEntryIndex: syscall.entryIndex, count: 1))
+            }
+        }
+        return runs
+    }
+}
+
 public struct TraceSyscallArgument: Sendable {
     public let index: Int
     public let name: String?

@@ -9,10 +9,10 @@ final class TraceSyscallList {
     var onChoose: (TraceSyscall) -> Void = { _ in }
 
     private var reader: ITraceReader
-    private let drillDown = TraceDrillDown<TraceSyscall>(
+    private let drillDown = TraceDrillDown<TraceSyscallRun>(
         tooltip: "Show the syscalls", placeholder: "Name, argument or result", emptyMessage: "No matching syscalls",
         makeRow: TraceSyscallList.makeRow)
-    private var syscalls: [TraceSyscall]?
+    private var runs: [TraceSyscallRun]?
     private var query = ""
     private var loadTask: Task<Void, Never>?
 
@@ -24,10 +24,10 @@ final class TraceSyscallList {
             self.query = query
             self.refresh()
         }
-        drillDown.onActivate = { [weak self] syscall in
+        drillDown.onActivate = { [weak self] run in
             guard let self else { return }
             self.drillDown.dismiss()
-            self.onChoose(syscall)
+            self.onChoose(run.first)
         }
         update(reader: reader)
     }
@@ -40,29 +40,30 @@ final class TraceSyscallList {
     }
 
     private func load() {
-        syscalls = nil
+        runs = nil
         drillDown.showLoading()
         let reader = reader
         loadTask?.cancel()
         loadTask = Task { @MainActor [weak self] in
             let loaded = await Self.load(from: reader)
             guard !Task.isCancelled, let self else { return }
-            self.syscalls = loaded
+            self.runs = loaded
             self.refresh()
         }
     }
 
     private func refresh() {
-        guard let syscalls else { return }
-        drillDown.show(query.isEmpty ? syscalls : syscalls.filter { $0.summary.localizedCaseInsensitiveContains(query) })
+        guard let runs else { return }
+        drillDown.show(query.isEmpty ? runs : runs.filter { $0.first.summary.localizedCaseInsensitiveContains(query) })
     }
 
     @concurrent
-    private nonisolated static func load(from reader: ITraceReader) async -> [TraceSyscall] {
-        reader.syscalls(offset: 0, limit: reader.syscallCount)
+    private nonisolated static func load(from reader: ITraceReader) async -> [TraceSyscallRun] {
+        TraceSyscallRun.runs(of: reader.syscalls(offset: 0, limit: reader.syscallCount))
     }
 
-    private static func makeRow(_ syscall: TraceSyscall) -> Widget {
+    private static func makeRow(_ run: TraceSyscallRun) -> Widget {
+        let syscall = run.first
         let call = Label(str: syscall.call)
         call.halign = .start
         call.hexpand = true
@@ -75,9 +76,16 @@ final class TraceSyscallList {
 
         let summary = Box(orientation: .horizontal, spacing: 8)
         summary.append(child: call)
+        if run.count > 1 {
+            let repetition = Label(str: run.repetition)
+            repetition.add(cssClass: "caption")
+            repetition.add(cssClass: "numeric")
+            repetition.add(cssClass: "dim-label")
+            summary.append(child: repetition)
+        }
         summary.append(child: result)
 
-        let location = Label(str: "block \(syscall.entryIndex) \u{00B7} \(HexAddress.string(syscall.instruction))")
+        let location = Label(str: "\(run.blocks) \u{00B7} \(HexAddress.string(syscall.instruction))")
         location.halign = .start
         location.add(cssClass: "monospace")
         location.add(cssClass: "caption")
