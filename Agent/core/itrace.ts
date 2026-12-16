@@ -108,6 +108,7 @@ export interface StartDetails {
 }
 
 const DRAIN_INTERVAL_MS = 100;
+const MAX_CHUNKS_PER_DRAIN_TICK = 16;
 
 let nextToken = 1;
 
@@ -193,9 +194,8 @@ export class Trace {
         this.#session.close();
 
         if (this.#reader !== null) {
-            const chunk = this.#reader.read();
-            this.#post("itrace:stop", { sessionId: this.sessionId, lost: this.#reader.lost },
-                chunk.byteLength > 0 ? chunk : null);
+            this.#drainPending(this.#reader);
+            this.#post("itrace:stop", { sessionId: this.sessionId, lost: this.#reader.lost });
         } else {
             this.#post("itrace:stop", { sessionId: this.sessionId });
         }
@@ -263,15 +263,22 @@ export class Trace {
 
     #startDrainTimer(reader: TraceBufferReader, requestStop: () => void): void {
         this.#drainTimer = setInterval(() => {
-            const chunk = reader.read();
-            if (chunk.byteLength > 0) {
-                this.#bytesDrained += chunk.byteLength;
-                this.#post("itrace:chunk", { sessionId: this.sessionId, lost: reader.lost }, chunk);
-            }
+            this.#drainPending(reader, MAX_CHUNKS_PER_DRAIN_TICK);
             if (this.#maxBytes > 0 && this.#bytesDrained >= this.#maxBytes) {
                 requestStop();
             }
         }, DRAIN_INTERVAL_MS);
+    }
+
+    #drainPending(reader: TraceBufferReader, maxChunks = Infinity): void {
+        for (let i = 0; i !== maxChunks; i++) {
+            const chunk = reader.read();
+            if (chunk.byteLength === 0) {
+                return;
+            }
+            this.#bytesDrained += chunk.byteLength;
+            this.#post("itrace:chunk", { sessionId: this.sessionId, lost: reader.lost }, chunk);
+        }
     }
 
     #addPatch(options: PatchOptions): number {

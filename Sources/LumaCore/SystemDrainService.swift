@@ -35,8 +35,8 @@ public final class SystemDrainService {
         (try? await script?.exports.getLost(sessionId)) as? Int ?? 0
     }
 
-    func close(sessionId: String) async throws -> [UInt8]? {
-        try await script?.exports.close(sessionId) as? [UInt8]
+    func close(sessionId: String) async throws {
+        _ = try await script?.exports.close(sessionId)
     }
 
     func trackSymbols(pid: UInt) async -> Bool {

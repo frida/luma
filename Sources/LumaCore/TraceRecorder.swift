@@ -50,7 +50,8 @@ actor TraceRecorder {
     private enum DrainState {
         case idle
         case draining
-        case stopping
+        case finishing
+        case abandoning
     }
 
     init(
@@ -96,21 +97,15 @@ actor TraceRecorder {
         progressChanged()
     }
 
-    func finish(drainedBy drainService: SystemDrainService?, agentLost: Int, finalAgentChunk: [UInt8]?) async -> Recording {
-        await stopDraining()
+    func finish(drainedBy drainService: SystemDrainService?, agentLost: Int) async -> Recording {
+        await stopDraining(.finishing)
         if let drainService {
-            let drainLost = await drainService.lost(sessionId: sessionId)
-            if let finalChunk = try? await drainService.close(sessionId: sessionId) {
-                ingest(finalChunk)
-            }
-            recordLost(drainLost)
+            recordLost(await drainService.lost(sessionId: sessionId))
+            try? await drainService.close(sessionId: sessionId)
         }
 
         agentChunksContinuation.finish()
         await agentChunkIntake?.value
-        if let finalAgentChunk {
-            ingest(finalAgentChunk)
-        }
         recordLost(agentLost)
 
         stopUpdates()
@@ -124,7 +119,7 @@ actor TraceRecorder {
     }
 
     func abandon() async {
-        await stopDraining()
+        await stopDraining(.abandoning)
         agentChunksContinuation.finish()
         stopUpdates()
         try? file?.close()
@@ -137,16 +132,19 @@ actor TraceRecorder {
             do {
                 chunk = try await nextChunk.value
             } catch {
+                if case .abandoning = await drainState {
+                    return
+                }
                 await reportDrainFailure(error)
                 return
             }
 
-            guard await isDraining else {
-                await ingest(chunk)
+            let state = await drainState
+            if case .abandoning = state {
                 return
             }
-
             if chunk.isEmpty {
+                guard case .draining = state else { return }
                 try? await Task.sleep(nanoseconds: Self.idleDrainInterval)
                 nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
                 continue
@@ -167,11 +165,6 @@ actor TraceRecorder {
         Task { await drainService.lost(sessionId: sessionId) }
     }
 
-    private var isDraining: Bool {
-        guard case .draining = drainState else { return false }
-        return true
-    }
-
     private func ingest(_ chunk: [UInt8]) {
         guard !chunk.isEmpty else { return }
         let records = stream.records(from: chunk)
@@ -185,9 +178,9 @@ actor TraceRecorder {
         updatesContinuation.yield(.drainFailed(error.localizedDescription))
     }
 
-    private func stopDraining() async {
+    private func stopDraining(_ ending: DrainState) async {
         guard case .draining = drainState else { return }
-        drainState = .stopping
+        drainState = ending
         await drainLoop?.value
     }
 

@@ -1,6 +1,8 @@
 import { TraceBuffer, TraceBufferReader } from "frida-itrace";
 import { ProcessSymbolicator } from "../core/process-symbolicator.js";
 
+const DRAIN_CHUNK_SIZE = 16 * 1024 * 1024;
+
 const readers = new Map<string, TraceBufferReader>();
 const trackedTargets = new Set<number>();
 const symbolicators = new Map<number, ProcessSymbolicator>();
@@ -10,7 +12,7 @@ rpc.exports = {
     openBuffer(sessionId: string, location: string) {
         const buffer = TraceBuffer.open(location);
         trackedTargets.add(JSON.parse(location).pid);
-        readers.set(sessionId, new TraceBufferReader(buffer));
+        readers.set(sessionId, new TraceBufferReader(buffer, { chunkSize: DRAIN_CHUNK_SIZE }));
     },
 
     drain(sessionId: string): ArrayBuffer | null {
@@ -26,14 +28,8 @@ rpc.exports = {
         return readers.get(sessionId)?.lost ?? 0;
     },
 
-    close(sessionId: string): ArrayBuffer | null {
-        const reader = readers.get(sessionId);
-        if (reader === undefined) {
-            return null;
-        }
-        const chunk = reader.read();
+    close(sessionId: string) {
         readers.delete(sessionId);
-        return chunk.byteLength > 0 ? chunk : null;
     },
 
     trackSymbols(pid: number) {

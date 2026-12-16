@@ -457,7 +457,7 @@ public final class ProcessNode: Identifiable {
                 guard let sessionId = dict["sessionId"] as? String else { return false }
                 let lost = dict["lost"] as? Int ?? 0
                 Task { @MainActor in
-                    await self.handleITraceStop(sessionId: sessionId, lost: lost, data: data)
+                    await self.handleITraceStop(sessionId: sessionId, lost: lost)
                 }
                 return true
 
@@ -2197,19 +2197,21 @@ public final class ProcessNode: Identifiable {
         pendingTraces[sessionId]?.recorder.enqueueAgentChunk(data, lost: lost)
     }
 
-    func handleITraceStop(sessionId: String, lost: Int, data: [UInt8]?) async {
-        await finalizeTrace(sessionId: sessionId, agentLost: lost, finalAgentChunk: data)
+    func handleITraceStop(sessionId: String, lost: Int) async {
+        await finalizeTrace(sessionId: sessionId, agentLost: lost)
     }
 
     private func followUpdates(of pending: PendingTrace, sessionId: String) {
         Task { @MainActor [weak self] in
             for await update in pending.recorder.updates {
-                guard let self, self.pendingTraces[sessionId]?.id == pending.id else { return }
+                guard let self else { return }
                 switch update {
                 case .progress(let progress):
+                    guard self.pendingTraces[sessionId]?.id == pending.id else { continue }
                     self.emitRunningTrace(pending, progress: progress)
                 case .drainFailed(let reason):
-                    self.yieldEngineEvent(subsystem: "itrace", level: .error, text: "Draining the trace failed: \(reason)")
+                    self.yieldEngineEvent(
+                        subsystem: "itrace", level: .error, text: "Reading the trace failed, so it ends early: \(reason)")
                 }
             }
         }
@@ -2241,10 +2243,9 @@ public final class ProcessNode: Identifiable {
         }
     }
 
-    private func finalizeTrace(sessionId: String, agentLost: Int, finalAgentChunk: [UInt8]?) async {
+    private func finalizeTrace(sessionId: String, agentLost: Int) async {
         guard let pending = pendingTraces.removeValue(forKey: sessionId) else { return }
-        let recording = await pending.recorder.finish(
-            drainedBy: pending.drain.service, agentLost: agentLost, finalAgentChunk: finalAgentChunk)
+        let recording = await pending.recorder.finish(drainedBy: pending.drain.service, agentLost: agentLost)
 
         var metadataJSON = recording.metadataJSON
         var dataSize = recording.dataSize
@@ -2411,7 +2412,7 @@ public final class ProcessNode: Identifiable {
         // start arrived in the same event-loop tick as the detach.
         try? await Task.sleep(nanoseconds: 250_000_000)
         for sessionId in Array(pendingTraces.keys) {
-            await finalizeTrace(sessionId: sessionId, agentLost: 0, finalAgentChunk: nil)
+            await finalizeTrace(sessionId: sessionId, agentLost: 0)
         }
     }
 
@@ -2429,7 +2430,7 @@ public final class ProcessNode: Identifiable {
     private func discard(_ pending: PendingTrace, sessionId: String) async {
         await pending.recorder.abandon()
         blobStore.delete(id: pending.id, kind: .trace)
-        _ = try? await pending.drain.service?.close(sessionId: sessionId)
+        try? await pending.drain.service?.close(sessionId: sessionId)
     }
 
     private func retireAgentAsSymbolSource() {
