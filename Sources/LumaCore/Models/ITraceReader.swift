@@ -227,8 +227,22 @@ public struct ITraceReader: Sendable {
 
     private func syscalls(at positions: Range<Int>) -> [TraceSyscall] {
         guard !positions.isEmpty, let table = layout.syscallTable, let registers = layout.syscallRegisters else { return [] }
+        var found: [TraceSyscall] = []
+        var position = positions.lowerBound
+        while position < positions.upperBound {
+            let firstEntry = Int(index.syscalls.entries[position])
+            let nextCheckpoint = (firstEntry / TraceIndex.checkpointInterval + 1) * TraceIndex.checkpointInterval
+            let spanEnd = Swift.min(index.syscalls.positions(in: nextCheckpoint..<nextCheckpoint).lowerBound, positions.upperBound)
+            let lastEntry = Int(index.syscalls.entries[spanEnd - 1])
+            found += syscalls(from: firstEntry, through: lastEntry, table: table, registers: registers)
+            position = spanEnd
+        }
         let firstEntry = Int(index.syscalls.entries[positions.lowerBound])
-        let lastEntry = Int(index.syscalls.entries[positions.upperBound - 1])
+        let leading = positions.lowerBound - index.syscalls.positions(in: firstEntry..<firstEntry).lowerBound
+        return Array(found.dropFirst(leading).prefix(positions.count))
+    }
+
+    private func syscalls(from firstEntry: Int, through lastEntry: Int, table: SyscallTable, registers: SyscallRegisters) -> [TraceSyscall] {
         var values = Array(index.checkpointValues[checkpointRegisters(of: firstEntry)])
         var found: [TraceSyscall] = []
         walk(from: firstEntry, through: lastEntry) { entryIndex, block, record in
@@ -239,8 +253,7 @@ public struct ITraceReader: Sendable {
                 values[layout.stepRegisters[step]] = layout.value(of: step, in: record)
             }
         }
-        let leading = positions.lowerBound - index.syscalls.positions(in: firstEntry..<firstEntry).lowerBound
-        return Array(found.dropFirst(leading).prefix(positions.count))
+        return found
     }
 
     private func syscalls(
