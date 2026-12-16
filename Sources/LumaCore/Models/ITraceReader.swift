@@ -37,7 +37,7 @@ public struct ITraceReader: Sendable {
     ) async throws -> ITraceReader {
         let layout = try TraceLayout(metadataJSON: metadataJSON, knownCallNames: [])
         var index = TraceIndex()
-        index.scan(file, layout: layout, upTo: dataSize, onProgress: onProgress)
+        await index.scan(file, layout: layout, upTo: dataSize, onProgress: onProgress)
         return ITraceReader(file: file, layout: layout, index: index)
     }
 
@@ -49,7 +49,7 @@ public struct ITraceReader: Sendable {
     ) async throws -> ITraceReader {
         let grownLayout = try TraceLayout(metadataJSON: metadataJSON, knownCallNames: layout.callNames)
         var grownIndex = index
-        grownIndex.scan(file, layout: grownLayout, upTo: dataSize, onProgress: onProgress)
+        await grownIndex.scan(file, layout: grownLayout, upTo: dataSize, onProgress: onProgress)
         return ITraceReader(file: file, layout: grownLayout, index: grownIndex)
     }
 
@@ -76,9 +76,9 @@ public struct ITraceReader: Sendable {
 
     public func registerState(before entryIndex: Int) -> RegisterState {
         guard entryIndex > 0 else {
-            let registers = checkpointRegisters(of: 0)
+            let registers = index.checkpoints.registers(at: 0)
             return RegisterState(
-                values: Self.knownValues(Array(index.checkpointValues[registers]), written: Array(index.checkpointWritten[registers])),
+                values: Self.knownValues(Array(index.checkpoints.values[registers]), written: Array(index.checkpoints.written[registers])),
                 changed: [])
         }
         return registerState(at: entryIndex - 1)
@@ -86,8 +86,8 @@ public struct ITraceReader: Sendable {
 
     public func registerState(at entryIndex: Int) -> RegisterState {
         let registers = checkpointRegisters(of: entryIndex)
-        var values = Array(index.checkpointValues[registers])
-        var written = Array(index.checkpointWritten[registers])
+        var values = Array(index.checkpoints.values[registers])
+        var written = Array(index.checkpoints.written[registers])
         var changed = Set<Int>()
         walk(from: entryIndex, through: entryIndex) { walkedIndex, block, record in
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
@@ -208,10 +208,10 @@ public struct ITraceReader: Sendable {
     }
 
     private func walk(from firstIndex: Int, through lastIndex: Int, _ visit: (Int, Int, UnsafeRawPointer) -> Void) {
-        let checkpoint = firstIndex / TraceIndex.checkpointInterval
+        let checkpoint = index.checkpoints.position(of: firstIndex)
         let cursor = TraceCursor(
-            file: file, at: index.checkpointOffsets[checkpoint], end: index.scannedSize, capacity: TraceCursor.readCapacity)
-        var entryIndex = checkpoint * TraceIndex.checkpointInterval
+            file: file, at: index.checkpoints.offsets[checkpoint], end: index.scannedSize, capacity: TraceCursor.readCapacity)
+        var entryIndex = Int(index.checkpoints.entries[checkpoint])
         while entryIndex <= lastIndex {
             let header = cursor.bytes(count: 8)!.loadUnaligned(as: UInt64.self)
             guard let block = layout.blockIndicesByKey[header] else {
@@ -231,7 +231,9 @@ public struct ITraceReader: Sendable {
         var position = positions.lowerBound
         while position < positions.upperBound {
             let firstEntry = Int(index.syscalls.entries[position])
-            let nextCheckpoint = (firstEntry / TraceIndex.checkpointInterval + 1) * TraceIndex.checkpointInterval
+            let checkpoint = index.checkpoints.position(of: firstEntry)
+            let nextCheckpoint =
+                checkpoint + 1 < index.checkpoints.count ? Int(index.checkpoints.entries[checkpoint + 1]) : index.entryCount
             let spanEnd = Swift.min(index.syscalls.positions(in: nextCheckpoint..<nextCheckpoint).lowerBound, positions.upperBound)
             let lastEntry = Int(index.syscalls.entries[spanEnd - 1])
             found += syscalls(from: firstEntry, through: lastEntry, table: table, registers: registers)
@@ -243,7 +245,7 @@ public struct ITraceReader: Sendable {
     }
 
     private func syscalls(from firstEntry: Int, through lastEntry: Int, table: SyscallTable, registers: SyscallRegisters) -> [TraceSyscall] {
-        var values = Array(index.checkpointValues[checkpointRegisters(of: firstEntry)])
+        var values = Array(index.checkpoints.values[checkpointRegisters(of: firstEntry)])
         var found: [TraceSyscall] = []
         walk(from: firstEntry, through: lastEntry) { entryIndex, block, record in
             if entryIndex >= firstEntry, !layout.blockSyscalls[block].isEmpty {
@@ -306,9 +308,7 @@ public struct ITraceReader: Sendable {
     }
 
     private func checkpointRegisters(of entryIndex: Int) -> Range<Int> {
-        let registerCount = layout.registerNames.count
-        let first = entryIndex / TraceIndex.checkpointInterval * registerCount
-        return first..<(first + registerCount)
+        index.checkpoints.registers(at: index.checkpoints.position(of: entryIndex))
     }
 
     private func sampleHit(at position: Int) -> TraceSampleHit {
@@ -711,6 +711,34 @@ private struct TraceLayout: Sendable {
         return value
     }
 
+    func transitionMovesCalls(from source: Int, to target: Int) -> Bool {
+        let exit = blockExits[source]
+        switch exit.terminator {
+        case .call: return blockAddresses[target] != exit.returnAddress
+        case .return: return true
+        case .jump: return jumpIsTailCall(from: source, to: target)
+        case .other: return false
+        }
+    }
+
+    func recordSize(ofHeader header: UInt64) -> Int? {
+        if let block = blockIndicesByKey[header] {
+            return recordLengths[block]
+        }
+        let id = ITraceDecoder.probeID(ofHeader: header)
+        let size = ITraceDecoder.recordSize(ofHeader: header)
+        switch TraceRecordKind(header: header) {
+        case .probe(.sample) where size >= 8 && samplesByID[id] != nil, .probe(.patch) where size >= 8 && patchesByID[id] != nil:
+            return size
+        default:
+            return nil
+        }
+    }
+
+    func addressRange(of block: Int) -> Range<UInt64> {
+        blockAddresses[block]..<(blockAddresses[block] + UInt64(blockSizes[block]))
+    }
+
     func jumpIsTailCall(from source: Int, to target: Int) -> Bool {
         switch (blockRoles[source], blockRoles[target]) {
         case (.stub, _): true
@@ -741,83 +769,313 @@ private struct TraceLayout: Sendable {
 private struct TraceIndex: Sendable {
     private(set) var entryCount = 0
     private(set) var scannedSize = 0
-    private(set) var checkpointOffsets: [Int] = []
-    private(set) var checkpointValues: [UInt64] = []
-    private(set) var checkpointWritten: [Bool] = []
+    private(set) var checkpoints = TraceCheckpoints()
     private(set) var calls = CallTreeBuilder()
     private(set) var samples = SampleRecordIndex()
     private(set) var patches = PatchRecordIndex()
     private(set) var syscalls = SyscallSiteIndex()
-    private var values: [UInt64] = []
-    private var written: [Bool] = []
+    private var registers = RegisterFile()
     private var stackPointerIsCurrent = true
+    private var lastBlock: Int?
 
     static let checkpointInterval = 1024
-    private static let progressInterval = 32 << 20
+    private static let chunkSize = 8 << 20
 
-    mutating func scan(_ file: BlobReader, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) {
-        if values.isEmpty {
-            values = layout.startValues ?? Array(repeating: 0, count: layout.registerNames.count)
-            written = Array(repeating: layout.startValues != nil, count: layout.registerNames.count)
+    mutating func scan(_ file: BlobReader, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) async {
+        if registers.isEmpty {
+            registers = layout.startValues.map(RegisterFile.init(startValues:)) ?? RegisterFile(count: layout.registerNames.count)
         }
-        let cursor = TraceCursor(file: file, at: scannedSize, end: dataSize, capacity: TraceCursor.scanCapacity)
-        var nextProgress = scannedSize + Self.progressInterval
+        let starts = Array(stride(from: scannedSize, to: dataSize, by: Self.chunkSize))
+        let ends = Array(starts.dropFirst()) + [dataSize]
+        let concurrency = ProcessInfo.processInfo.activeProcessorCount
+        var unattachedProbes: [ProbeRecord] = []
+        await withTaskGroup(of: (Int, TraceChunk).self) { group in
+            func launch(_ chunk: Int) {
+                let origin: TraceChunk.Origin = chunk == 0 ? .recordAt(starts[0]) : .recordAfter(starts[chunk])
+                group.addTask { (chunk, TraceChunk.scan(file, layout: layout, from: origin, before: ends[chunk], dataSize: dataSize)) }
+            }
+            var launched = 0
+            while launched < Swift.min(concurrency, starts.count) {
+                launch(launched)
+                launched += 1
+            }
+            var scanned: [Int: TraceChunk] = [:]
+            var joined = 0
+            var ending = TraceChunk.Ending.boundary
+            while ending == .boundary, let (chunk, result) = await group.next() {
+                scanned[chunk] = result
+                while ending == .boundary, let result = scanned.removeValue(forKey: joined) {
+                    let verified =
+                        result.start == scannedSize
+                        ? result
+                        : TraceChunk.scan(file, layout: layout, from: .recordAt(scannedSize), before: ends[joined], dataSize: dataSize)
+                    absorb(verified, layout: layout, unattachedProbes: &unattachedProbes)
+                    onProgress(scannedSize)
+                    ending = verified.ending
+                    joined += 1
+                    if launched < starts.count {
+                        launch(launched)
+                        launched += 1
+                    }
+                }
+            }
+            group.cancelAll()
+        }
+        scannedSize = unattachedProbes.first?.offset ?? scannedSize
+        onProgress(scannedSize)
+    }
+
+    private mutating func absorb(_ chunk: TraceChunk, layout: TraceLayout, unattachedProbes: inout [ProbeRecord]) {
+        let base = entryCount
+        if let firstBlock = chunk.firstBlock, !unattachedProbes.isEmpty {
+            attach(unattachedProbes, to: base, block: firstBlock, layout: layout)
+            unattachedProbes.removeAll()
+        }
+        checkpoints.append(chunk.checkpoints, shiftedBy: base, over: registers)
+        samples.append(chunk.samples, shiftedBy: base)
+        patches.append(chunk.patches, shiftedBy: base)
+        syscalls.append(chunk.syscalls, shiftedBy: base)
+        for step in chunk.callSteps {
+            calls.enter(
+                entry: base + Int(step.entry), after: step.source >= 0 ? Int(step.source) : lastBlock, block: Int(step.target),
+                layout: layout, stackPointer: stackPointer(step.stackPointer, layout: layout))
+        }
+        registers.overlay(chunk.registers)
+        if let lastBlock = chunk.lastBlock {
+            self.lastBlock = lastBlock
+            stackPointerIsCurrent = layout.blockLeavesStackPointerCurrent[lastBlock]
+        }
+        unattachedProbes += chunk.trailingProbes
+        entryCount += chunk.entryCount
+        scannedSize = chunk.end
+    }
+
+    private mutating func attach(_ probes: [ProbeRecord], to entry: Int, block: Int, layout: TraceLayout) {
+        samples.attach(probes.filter { $0.kind == .sample }, to: entry, block: block, layout: layout)
+        patches.attach(probes.filter { $0.kind == .patch }, to: entry, block: block, layout: layout)
+    }
+
+    private func stackPointer(_ source: StackPointerSource, layout: TraceLayout) -> StackPointerReading? {
+        guard let register = layout.stackPointer else { return nil }
+        let value: UInt64?
+        switch source {
+        case .unavailable:
+            value = nil
+        case .recorded(let recorded):
+            value = recorded
+        case .carriedIn:
+            value = registers.value(of: register.index)
+        case .carriedInIfCurrent:
+            value = stackPointerIsCurrent ? registers.value(of: register.index) : nil
+        }
+        return value.map { StackPointerReading(value: $0, convention: register.convention) }
+    }
+}
+
+private struct TraceChunk: Sendable {
+    let start: Int?
+    private(set) var end: Int
+    private(set) var ending = Ending.boundary
+    private(set) var entryCount = 0
+    private(set) var firstBlock: Int?
+    private(set) var lastBlock: Int?
+    private(set) var trailingProbes: [ProbeRecord] = []
+    private(set) var checkpoints = TraceCheckpoints()
+    private(set) var registers: RegisterFile
+    private(set) var samples = SampleRecordIndex()
+    private(set) var patches = PatchRecordIndex()
+    private(set) var syscalls = SyscallSiteIndex()
+    private(set) var callSteps: [CallStep] = []
+
+    enum Origin {
+        case recordAt(Int)
+        case recordAfter(Int)
+    }
+
+    enum Ending {
+        case boundary
+        case halt
+    }
+
+    private static let recordsConfirmingStart = 16
+
+    static func scan(_ file: BlobReader, layout: TraceLayout, from origin: Origin, before end: Int, dataSize: Int) -> TraceChunk {
+        let start: Int?
+        switch origin {
+        case .recordAt(let offset):
+            start = offset
+        case .recordAfter(let offset):
+            start = firstRecordStart(in: file, layout: layout, from: offset, before: end, dataSize: dataSize)
+        }
+        var chunk = TraceChunk(start: start, end: start ?? end, registers: RegisterFile(count: layout.registerNames.count))
+        if let start {
+            chunk.scan(TraceCursor(file: file, at: start, end: dataSize, capacity: TraceCursor.scanCapacity), layout: layout, before: end)
+        }
+        return chunk
+    }
+
+    private static func firstRecordStart(in file: BlobReader, layout: TraceLayout, from offset: Int, before end: Int, dataSize: Int) -> Int? {
+        let cursor = TraceCursor(file: file, at: offset, end: dataSize, capacity: TraceCursor.readCapacity)
+        return (offset..<end).first { candidate in
+            cursor.seek(to: candidate)
+            for confirmed in 0..<recordsConfirmingStart {
+                guard let header = cursor.bytes(count: 8)?.loadUnaligned(as: UInt64.self) else { return confirmed > 0 }
+                guard let size = layout.recordSize(ofHeader: header), cursor.bytes(count: size) != nil else { return false }
+                cursor.advance(by: size)
+            }
+            return true
+        }
+    }
+
+    private mutating func scan(_ cursor: TraceCursor, layout: TraceLayout, before end: Int) {
         var pendingProbes: [ProbeRecord] = []
-        while let header = cursor.bytes(count: 8)?.loadUnaligned(as: UInt64.self) {
+        var stackPointerIsCurrent = false
+        while cursor.offset < end {
+            guard let header = cursor.bytes(count: 8)?.loadUnaligned(as: UInt64.self) else {
+                ending = .halt
+                break
+            }
             guard let block = layout.blockIndicesByKey[header] else {
                 let size = ITraceDecoder.recordSize(ofHeader: header)
-                guard case .probe(let kind) = TraceRecordKind(header: header), cursor.bytes(count: size) != nil else { break }
+                guard case .probe(let kind) = TraceRecordKind(header: header), size >= 8, cursor.bytes(count: size) != nil else {
+                    ending = .halt
+                    break
+                }
                 pendingProbes.append(ProbeRecord(kind: kind, offset: cursor.offset, id: ITraceDecoder.probeID(ofHeader: header)))
                 cursor.advance(by: size)
                 continue
             }
-            guard let record = cursor.bytes(count: layout.recordLengths[block]) else { break }
-            if entryCount % Self.checkpointInterval == 0 {
-                checkpointOffsets.append(cursor.offset)
-                checkpointValues.append(contentsOf: values)
-                checkpointWritten.append(contentsOf: written)
+            guard let record = cursor.bytes(count: layout.recordLengths[block]) else {
+                ending = .halt
+                break
             }
-            calls.enter(entry: entryCount, block: block, layout: layout, stackPointer: stackPointerIsCurrent ? stackPointer(in: layout) : nil)
+            if entryCount % TraceIndex.checkpointInterval == 0 {
+                checkpoints.append(entry: entryCount, offset: cursor.offset, registers: registers)
+            }
+            if let lastBlock {
+                if layout.transitionMovesCalls(from: lastBlock, to: block) {
+                    callSteps.append(
+                        CallStep(
+                            entry: UInt32(entryCount), source: Int32(lastBlock), target: Int32(block),
+                            stackPointer: stackPointerIsCurrent ? stackPointer(in: layout) : .unavailable))
+                }
+            } else {
+                firstBlock = block
+                callSteps.append(CallStep(entry: 0, source: -1, target: Int32(block), stackPointer: .carriedInIfCurrent))
+            }
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
-                let register = layout.stepRegisters[step]
-                values[register] = layout.value(of: step, in: record)
-                written[register] = true
+                registers.record(layout.value(of: step, in: record), in: layout.stepRegisters[step])
             }
             stackPointerIsCurrent = layout.blockLeavesStackPointerCurrent[block]
             if !pendingProbes.isEmpty {
-                attach(pendingProbes, to: entryCount, block: block, layout: layout)
+                samples.attach(pendingProbes.filter { $0.kind == .sample }, to: entryCount, block: block, layout: layout)
+                patches.attach(pendingProbes.filter { $0.kind == .patch }, to: entryCount, block: block, layout: layout)
                 pendingProbes.removeAll(keepingCapacity: true)
             }
             syscalls.record(layout.blockSyscalls[block].count, at: entryCount)
             cursor.advance(by: layout.recordLengths[block])
             entryCount += 1
-            if cursor.offset >= nextProgress {
-                onProgress(cursor.offset)
-                nextProgress = cursor.offset + Self.progressInterval
-            }
+            lastBlock = block
         }
-        scannedSize = pendingProbes.first?.offset ?? cursor.offset
-        onProgress(scannedSize)
+        self.end = cursor.offset
+        trailingProbes = pendingProbes
     }
 
-    private mutating func attach(_ probes: [ProbeRecord], to entry: Int, block: Int, layout: TraceLayout) {
-        let blockStart = layout.blockAddresses[block]
-        let blockRange = blockStart..<(blockStart + UInt64(layout.blockSizes[block]))
-        for probe in probes {
-            switch probe.kind {
-            case .sample: samples.attach(probe, to: entry, in: blockRange, layout: layout)
-            case .patch: patches.attach(probe, to: entry, in: blockRange, layout: layout)
-            }
-        }
-    }
-
-    private func stackPointer(in layout: TraceLayout) -> StackPointerReading? {
-        guard let register = layout.stackPointer, written[register.index] else { return nil }
-        return StackPointerReading(value: values[register.index], convention: register.convention)
+    private func stackPointer(in layout: TraceLayout) -> StackPointerSource {
+        guard let register = layout.stackPointer else { return .unavailable }
+        return registers.value(of: register.index).map(StackPointerSource.recorded) ?? .carriedIn
     }
 }
 
-private struct ProbeRecord {
+private struct CallStep: Sendable {
+    let entry: UInt32
+    let source: Int32
+    let target: Int32
+    let stackPointer: StackPointerSource
+}
+
+private enum StackPointerSource: Sendable {
+    case unavailable
+    case recorded(UInt64)
+    case carriedIn
+    case carriedInIfCurrent
+}
+
+private struct RegisterFile: Sendable {
+    private(set) var values: [UInt64]
+    private(set) var written: [Bool]
+
+    var isEmpty: Bool { values.isEmpty }
+
+    init() {
+        values = []
+        written = []
+    }
+
+    init(count: Int) {
+        values = Array(repeating: 0, count: count)
+        written = Array(repeating: false, count: count)
+    }
+
+    init(startValues: [UInt64]) {
+        values = startValues
+        written = Array(repeating: true, count: startValues.count)
+    }
+
+    func value(of register: Int) -> UInt64? {
+        written[register] ? values[register] : nil
+    }
+
+    mutating func record(_ value: UInt64, in register: Int) {
+        values[register] = value
+        written[register] = true
+    }
+
+    mutating func overlay(_ later: RegisterFile) {
+        for register in later.values.indices where later.written[register] {
+            record(later.values[register], in: register)
+        }
+    }
+}
+
+private struct TraceCheckpoints: Sendable {
+    private(set) var entries: [UInt32] = []
+    private(set) var offsets: [Int] = []
+    private(set) var values: [UInt64] = []
+    private(set) var written: [Bool] = []
+    private var registerCount = 0
+
+    var count: Int { entries.count }
+
+    func position(of entryIndex: Int) -> Int {
+        firstPosition(atOrAfter: entryIndex + 1, among: entries) - 1
+    }
+
+    func registers(at position: Int) -> Range<Int> {
+        (position * registerCount)..<((position + 1) * registerCount)
+    }
+
+    mutating func append(entry: Int, offset: Int, registers: RegisterFile) {
+        registerCount = registers.values.count
+        entries.append(UInt32(entry))
+        offsets.append(offset)
+        values.append(contentsOf: registers.values)
+        written.append(contentsOf: registers.written)
+    }
+
+    mutating func append(_ later: TraceCheckpoints, shiftedBy base: Int, over registers: RegisterFile) {
+        for position in later.entries.indices {
+            let first = later.registers(at: position).lowerBound
+            var state = registers
+            for register in 0..<later.registerCount where later.written[first + register] {
+                state.record(later.values[first + register], in: register)
+            }
+            append(entry: base + Int(later.entries[position]), offset: later.offsets[position], registers: state)
+        }
+    }
+}
+
+private struct ProbeRecord: Sendable {
     let kind: TraceProbeKind
     let offset: Int
     let id: UInt32
@@ -832,14 +1090,23 @@ private struct SampleRecordIndex: Sendable {
 
     var count: Int { entries.count }
 
-    mutating func attach(_ record: ProbeRecord, to entry: Int, in blockRange: Range<UInt64>, layout: TraceLayout) {
-        guard let definition = layout.samplesByID[record.id] else { return }
-        if case .instruction(let address) = definition.site, !blockRange.contains(address) {
-            return
+    mutating func attach(_ records: [ProbeRecord], to entry: Int, block: Int, layout: TraceLayout) {
+        let blockRange = layout.addressRange(of: block)
+        for record in records {
+            guard let definition = layout.samplesByID[record.id] else { continue }
+            if case .instruction(let address) = definition.site, !blockRange.contains(address) {
+                continue
+            }
+            entries.append(UInt32(entry))
+            offsets.append(record.offset)
+            ids.append(record.id)
         }
-        entries.append(UInt32(entry))
-        offsets.append(record.offset)
-        ids.append(record.id)
+    }
+
+    mutating func append(_ later: SampleRecordIndex, shiftedBy base: Int) {
+        entries += later.entries.map { $0 + UInt32(base) }
+        offsets += later.offsets
+        ids += later.ids
     }
 
     func positions(in range: Range<Int>) -> Range<Int> {
@@ -853,10 +1120,18 @@ private struct PatchRecordIndex: Sendable {
 
     var count: Int { entries.count }
 
-    mutating func attach(_ record: ProbeRecord, to entry: Int, in blockRange: Range<UInt64>, layout: TraceLayout) {
-        guard let definition = layout.patchesByID[record.id], blockRange.contains(definition.instruction) else { return }
-        entries.append(UInt32(entry))
-        ids.append(record.id)
+    mutating func attach(_ records: [ProbeRecord], to entry: Int, block: Int, layout: TraceLayout) {
+        let blockRange = layout.addressRange(of: block)
+        for record in records {
+            guard let definition = layout.patchesByID[record.id], blockRange.contains(definition.instruction) else { continue }
+            entries.append(UInt32(entry))
+            ids.append(record.id)
+        }
+    }
+
+    mutating func append(_ later: PatchRecordIndex, shiftedBy base: Int) {
+        entries += later.entries.map { $0 + UInt32(base) }
+        ids += later.ids
     }
 
     func positions(in range: Range<Int>) -> Range<Int> {
@@ -873,6 +1148,10 @@ private struct SyscallSiteIndex: Sendable {
         for _ in 0..<sites {
             entries.append(UInt32(entry))
         }
+    }
+
+    mutating func append(_ later: SyscallSiteIndex, shiftedBy base: Int) {
+        entries += later.entries.map { $0 + UInt32(base) }
     }
 
     func positions(in range: Range<Int>) -> Range<Int> {
@@ -902,19 +1181,17 @@ private struct CallTreeBuilder: Sendable {
     private(set) var table = CallTable()
     private var frames: [CallFrame] = []
     private var bottomStackPointer: UInt64?
-    private var previousBlock: Int?
 
-    mutating func enter(entry: Int, block: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
-        if let previousBlock {
-            follow(from: previousBlock, to: block, entry: entry, layout: layout, stackPointer: stackPointer)
-        } else {
+    mutating func enter(entry: Int, after source: Int?, block: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
+        guard let source else {
             let root = table.open(start: entry, parent: CallTable.ancestor(0), depth: 0, nameID: layout.blockCallNameIDs[block])
             frames.append(
                 CallFrame(
                     invocation: root, depth: 0, arrival: .call, role: layout.blockRoles[block], returnAddress: nil,
                     returnStackPointer: nil))
+            return
         }
-        previousBlock = block
+        follow(from: source, to: block, entry: entry, layout: layout, stackPointer: stackPointer)
     }
 
     private mutating func follow(from source: Int, to target: Int, entry: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
@@ -1230,7 +1507,7 @@ private final class TraceCursor {
 
     func bytes(count: Int) -> UnsafeRawPointer? {
         guard offset + count <= end else { return nil }
-        if offset + count > bufferStart + bufferCount {
+        if offset < bufferStart || offset + count > bufferStart + bufferCount {
             bufferStart = offset
             let wanted = min(buffer.count, end - offset)
             bufferCount = file.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[0..<wanted]), at: offset)
@@ -1242,4 +1519,9 @@ private final class TraceCursor {
     func advance(by count: Int) {
         offset += count
     }
+
+    func seek(to offset: Int) {
+        self.offset = offset
+    }
 }
+
