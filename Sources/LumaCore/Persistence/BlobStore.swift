@@ -4,6 +4,7 @@ import Foundation
 /// Pharo result's Fuel and its snapshot rather than a store per kind.
 public enum BlobKind: String, Sendable, Codable, CaseIterable {
     case trace
+    case traceIndex = "trace_index"
     case pharoFuel = "pharo_fuel"
     case pharoSnapshot = "pharo_snapshot"
     case viewState = "view_state"

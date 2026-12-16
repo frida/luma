@@ -1109,7 +1109,7 @@ public final class Engine {
 
     private func applyRemoteSessionTraceRemoved(sessionID: UUID, traceID: UUID) {
         try? store.deleteITrace(id: traceID)
-        blobs.delete(id: traceID, kind: .trace)
+        deleteTraceBlobs(id: traceID)
         onSessionListChanged?(.traceRemoved(id: traceID, sessionID: sessionID))
     }
 
@@ -3451,7 +3451,7 @@ public final class Engine {
     public func deleteITrace(id: UUID, sessionID: UUID) {
         if localUserHosts(sessionID) {
             try? store.deleteITrace(id: id)
-            blobs.delete(id: id, kind: .trace)
+            deleteTraceBlobs(id: id)
             lastUploadedTraceSize.removeValue(forKey: id)
             onSessionListChanged?(.traceRemoved(id: id, sessionID: sessionID))
         }
@@ -3466,9 +3466,16 @@ public final class Engine {
     ) async throws -> ITraceReader {
         try await fetchMissingTraceData(of: trace, onProgress: onProgress)
         let file = try blobs.reader(id: trace.id, kind: .trace)
-        return try await ITraceReader.open(file, metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
+        if let savedIndex = try? blobs.load(id: trace.id, kind: .traceIndex),
+            let reader = try? await ITraceReader.open(file, metadataJSON: trace.metadataJSON, dataSize: trace.dataSize, savedIndex: savedIndex)
+        {
+            return reader
+        }
+        let reader = try await ITraceReader.open(file, metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
             Task { @MainActor in onProgress(.indexing(scanned: scanned, total: trace.dataSize)) }
         }
+        saveIndex(of: reader, for: trace)
+        return reader
     }
 
     public func extendTrace(
@@ -3477,9 +3484,24 @@ public final class Engine {
         onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void = { _ in }
     ) async throws -> ITraceReader {
         try await fetchMissingTraceData(of: trace, onProgress: onProgress)
-        return try await reader.extended(metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
+        let extended = try await reader.extended(metadataJSON: trace.metadataJSON, dataSize: trace.dataSize) { scanned in
             Task { @MainActor in onProgress(.indexing(scanned: scanned, total: trace.dataSize)) }
         }
+        saveIndex(of: extended, for: trace)
+        return extended
+    }
+
+    private func saveIndex(of reader: ITraceReader, for trace: ITrace) {
+        guard trace.stoppedAt != nil, runningTraces[trace.id] == nil else { return }
+        let blobs = blobs
+        Task.detached(priority: .utility) {
+            try? blobs.write(reader.savedIndex(metadataJSON: trace.metadataJSON, dataSize: trace.dataSize), id: trace.id, kind: .traceIndex)
+        }
+    }
+
+    private func deleteTraceBlobs(id: UUID) {
+        blobs.delete(id: id, kind: .trace)
+        blobs.delete(id: id, kind: .traceIndex)
     }
 
     private func fetchMissingTraceData(of trace: ITrace, onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void) async throws {

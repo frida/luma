@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+
 public struct ITraceReader: Sendable {
     public let functionCalls: TraceFunctionCalls
     private let file: BlobReader
@@ -51,6 +57,23 @@ public struct ITraceReader: Sendable {
         var grownIndex = index
         await grownIndex.scan(file, layout: grownLayout, upTo: dataSize, onProgress: onProgress)
         return ITraceReader(file: file, layout: grownLayout, index: grownIndex)
+    }
+
+    @concurrent
+    public static func open(_ file: BlobReader, metadataJSON: Data, dataSize: Int, savedIndex: Data) async throws -> ITraceReader {
+        var archive = TraceIndexArchive.Reading(savedIndex)
+        guard try TraceIndexStamp(from: &archive) == TraceIndexStamp(file: file, metadataJSON: metadataJSON, dataSize: dataSize) else {
+            throw TraceIndexArchive.Mismatch()
+        }
+        let layout = try TraceLayout(metadataJSON: metadataJSON, knownCallNames: [])
+        return ITraceReader(file: file, layout: layout, index: try TraceIndex(from: &archive))
+    }
+
+    public func savedIndex(metadataJSON: Data, dataSize: Int) -> Data {
+        var archive = TraceIndexArchive.Writing()
+        TraceIndexStamp(file: file, metadataJSON: metadataJSON, dataSize: dataSize).write(to: &archive)
+        index.write(to: &archive)
+        return archive.data
     }
 
     private init(file: BlobReader, layout: TraceLayout, index: TraceIndex) {
@@ -1525,3 +1548,220 @@ private final class TraceCursor {
     }
 }
 
+private struct TraceIndexStamp: Equatable {
+    let version: [UInt8]
+    let dataSize: Int
+    let metadataDigest: [UInt8]
+    let dataDigest: [UInt8]
+
+    private static let sampledDataSize = 64 << 10
+
+    init(file: BlobReader, metadataJSON: Data, dataSize: Int) {
+        version = Array(LumaVersion.string.utf8)
+        self.dataSize = dataSize
+        metadataDigest = Array(SHA256.hash(data: metadataJSON))
+        let head = file.read(0..<Swift.min(dataSize, Self.sampledDataSize))
+        let tail = file.read(Swift.max(0, dataSize - Self.sampledDataSize)..<dataSize)
+        dataDigest = Array(SHA256.hash(data: head + tail))
+    }
+
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        guard try archive.read(UInt64.self) == TraceIndexArchive.magic else { throw TraceIndexArchive.Mismatch() }
+        version = try archive.readArray()
+        dataSize = try archive.read()
+        metadataDigest = try archive.readArray()
+        dataDigest = try archive.readArray()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(TraceIndexArchive.magic)
+        archive.write(version)
+        archive.write(dataSize)
+        archive.write(metadataDigest)
+        archive.write(dataDigest)
+    }
+}
+
+private enum TraceIndexArchive {
+    static let magic: UInt64 = 0x3158_4544_4e49_414c
+
+    struct Mismatch: Error {}
+
+    struct Writing {
+        private(set) var data = Data()
+
+        mutating func write<T: BitwiseCopyable>(_ value: T) {
+            withUnsafeBytes(of: value) { data.append(contentsOf: $0) }
+        }
+
+        mutating func write<T: BitwiseCopyable>(_ values: [T]) {
+            write(values.count)
+            values.withUnsafeBytes { data.append(contentsOf: $0) }
+        }
+    }
+
+    struct Reading {
+        private let data: Data
+        private var offset = 0
+
+        init(_ data: Data) {
+            self.data = data
+        }
+
+        mutating func read<T: BitwiseCopyable>(_: T.Type = T.self) throws -> T {
+            let size = MemoryLayout<T>.size
+            guard size <= data.count - offset else { throw Mismatch() }
+            let value = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: T.self) }
+            offset += size
+            return value
+        }
+
+        mutating func readArray<T: BitwiseCopyable>(_: T.Type = T.self) throws -> [T] {
+            let count: Int = try read()
+            let stride = MemoryLayout<T>.stride
+            guard count >= 0, count <= (data.count - offset) / Swift.max(stride, 1) else { throw Mismatch() }
+            let byteCount = count * stride
+            let start = offset
+            let values = [T](unsafeUninitializedCapacity: count) { buffer, initialized in
+                data.withUnsafeBytes { source in
+                    UnsafeMutableRawBufferPointer(buffer).copyMemory(from: UnsafeRawBufferPointer(rebasing: source[start..<(start + byteCount)]))
+                }
+                initialized = count
+            }
+            offset += byteCount
+            return values
+        }
+    }
+}
+
+extension TraceIndex {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        entryCount = try archive.read()
+        scannedSize = try archive.read()
+        checkpoints = try TraceCheckpoints(from: &archive)
+        calls = try CallTreeBuilder(from: &archive)
+        samples = try SampleRecordIndex(from: &archive)
+        patches = try PatchRecordIndex(from: &archive)
+        syscalls = try SyscallSiteIndex(from: &archive)
+        registers = try RegisterFile(from: &archive)
+        stackPointerIsCurrent = try archive.read()
+        lastBlock = try archive.read()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(entryCount)
+        archive.write(scannedSize)
+        checkpoints.write(to: &archive)
+        calls.write(to: &archive)
+        samples.write(to: &archive)
+        patches.write(to: &archive)
+        syscalls.write(to: &archive)
+        registers.write(to: &archive)
+        archive.write(stackPointerIsCurrent)
+        archive.write(lastBlock)
+    }
+}
+
+extension TraceCheckpoints {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        entries = try archive.readArray()
+        offsets = try archive.readArray()
+        values = try archive.readArray()
+        written = try archive.readArray()
+        registerCount = try archive.read()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(entries)
+        archive.write(offsets)
+        archive.write(values)
+        archive.write(written)
+        archive.write(registerCount)
+    }
+}
+
+extension CallTreeBuilder {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        table = try CallTable(from: &archive)
+        frames = try archive.readArray()
+        bottomStackPointer = try archive.read()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        table.write(to: &archive)
+        archive.write(frames)
+        archive.write(bottomStackPointer)
+    }
+}
+
+extension CallTable {
+    fileprivate init(from archive: inout TraceIndexArchive.Reading) throws {
+        starts = try archive.readArray()
+        ends = try archive.readArray()
+        parents = try archive.readArray()
+        depths = try archive.readArray()
+        nameIDs = try archive.readArray()
+        ancestorEnds = try archive.readArray()
+        ancestorNameIDs = try archive.readArray()
+        deepest = try archive.read()
+    }
+
+    fileprivate func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(starts)
+        archive.write(ends)
+        archive.write(parents)
+        archive.write(depths)
+        archive.write(nameIDs)
+        archive.write(ancestorEnds)
+        archive.write(ancestorNameIDs)
+        archive.write(deepest)
+    }
+}
+
+extension SampleRecordIndex {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        entries = try archive.readArray()
+        offsets = try archive.readArray()
+        ids = try archive.readArray()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(entries)
+        archive.write(offsets)
+        archive.write(ids)
+    }
+}
+
+extension PatchRecordIndex {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        entries = try archive.readArray()
+        ids = try archive.readArray()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(entries)
+        archive.write(ids)
+    }
+}
+
+extension SyscallSiteIndex {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        entries = try archive.readArray()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(entries)
+    }
+}
+
+extension RegisterFile {
+    init(from archive: inout TraceIndexArchive.Reading) throws {
+        values = try archive.readArray()
+        written = try archive.readArray()
+    }
+
+    func write(to archive: inout TraceIndexArchive.Writing) {
+        archive.write(values)
+        archive.write(written)
+    }
+}
