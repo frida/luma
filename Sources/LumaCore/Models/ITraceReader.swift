@@ -527,6 +527,7 @@ private struct TraceLayout: Sendable {
     let blockNames: [String]
     let blockCode: [String?]
     let blockCallNameIDs: [UInt32]
+    let blockEntryNameIDs: [UInt32]
     let blockRoles: [BlockRole]
     let blockSyscalls: [[SyscallSite]]
     let blockExits: [BlockExit]
@@ -571,6 +572,7 @@ private struct TraceLayout: Sendable {
         var blockNames: [String] = []
         var blockCode: [String?] = []
         var blockCallNameIDs: [UInt32] = []
+        var blockEntryNameIDs: [UInt32] = []
         var blockRoles: [BlockRole] = []
         var blockSyscalls: [[SyscallSite]] = []
         var blockExits: [BlockExit] = []
@@ -604,19 +606,22 @@ private struct TraceLayout: Sendable {
                 codeBlockIndicesByAddress[address] = block
             }
 
-            let callName = ITraceDecoder.baseSymbol(of: spec.name)
-            if let known = callNameIDs[callName] {
-                blockCallNameIDs.append(known)
-                if callNameModulePaths[Int(known)] == nil {
-                    callNameModulePaths[Int(known)] = spec.module?.path
+            func callNameID(_ name: String) -> UInt32 {
+                if let known = callNameIDs[name] {
+                    if callNameModulePaths[Int(known)] == nil {
+                        callNameModulePaths[Int(known)] = spec.module?.path
+                    }
+                    return known
                 }
-            } else {
                 let id = UInt32(callNames.count)
-                callNameIDs[callName] = id
-                callNames.append(callName)
+                callNameIDs[name] = id
+                callNames.append(name)
                 callNameModulePaths.append(spec.module?.path)
-                blockCallNameIDs.append(id)
+                return id
             }
+            let functionNameID = callNameID(ITraceDecoder.baseSymbol(of: spec.name))
+            blockCallNameIDs.append(functionNameID)
+            blockEntryNameIDs.append(Self.unnamedFunctionName(enteredAt: spec, address: address).map(callNameID) ?? functionNameID)
 
             let firstStep = stepRegisters.count
             var valueOffset = 8
@@ -638,6 +643,7 @@ private struct TraceLayout: Sendable {
         self.blockNames = blockNames
         self.blockCode = blockCode
         self.blockCallNameIDs = blockCallNameIDs
+        self.blockEntryNameIDs = blockEntryNameIDs
         self.blockRoles = blockRoles
         self.blockSyscalls = blockSyscalls
         self.blockExits = blockExits
@@ -653,6 +659,16 @@ private struct TraceLayout: Sendable {
         self.codeAddresses = codeBlockIndicesByAddress.keys.sorted()
         self.callNames = callNames
         self.callNameModulePaths = callNameModulePaths
+    }
+
+    private static func unnamedFunctionName(enteredAt spec: ITraceMetadata.BlockSpec, address: UInt64) -> String? {
+        guard let module = spec.module, let base = ITraceDecoder.parseHexAddress(module.base) else {
+            return spec.name == AddressAnchor.absolute(address).displayString ? "sub_\(String(address, radix: 16))" : nil
+        }
+        let offset = address &- base
+        guard spec.name == AddressAnchor.moduleOffset(name: module.path, offset: offset).displayString else { return nil }
+        let moduleName = module.path.split(separator: "/").last.map(String.init) ?? module.path
+        return "\(moduleName)!sub_\(String(offset, radix: 16))"
     }
 
     private static func values(in context: Data, sizes: [Int]) -> [UInt64] {
@@ -891,18 +907,19 @@ private struct CallTreeBuilder: Sendable {
     private mutating func follow(from source: Int, to target: Int, entry: Int, layout: TraceLayout, stackPointer: StackPointerReading?) {
         let exit = layout.blockExits[source]
         let address = layout.blockAddresses[target]
-        let callee = Callee(nameID: layout.blockCallNameIDs[target], role: layout.blockRoles[target])
+        let enteredFunction = Callee(nameID: layout.blockEntryNameIDs[target], role: layout.blockRoles[target])
         switch exit.terminator {
         case .call:
             guard address != exit.returnAddress else { return }
-            call(callee, returningTo: exit.returnAddress, entry: entry, stackPointer: stackPointer?.value)
+            call(enteredFunction, returningTo: exit.returnAddress, entry: entry, stackPointer: stackPointer?.value)
         case .return:
-            returned(to: address, entry: entry, callee: callee, stackPointer: stackPointer)
+            let resumedFunction = Callee(nameID: layout.blockCallNameIDs[target], role: layout.blockRoles[target])
+            returned(to: address, entry: entry, callee: resumedFunction, stackPointer: stackPointer)
         case .jump:
             if layout.blockRoles[source] == .stub, let frame = frame(returningTo: address) {
                 unwind(keeping: frameReturning(from: frame), at: entry)
             } else if layout.jumpIsTailCall(from: source, to: target) {
-                tailCall(callee, entry: entry, stackPointer: stackPointer?.value)
+                tailCall(enteredFunction, entry: entry, stackPointer: stackPointer?.value)
             }
         case .other:
             break
