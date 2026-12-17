@@ -130,11 +130,11 @@ actor TraceRecorder {
     }
 
     private nonisolated func drain(from drainService: SystemDrainService) async {
-        var nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+        var nextChunks = Self.requestChunks(from: drainService, sessionId: sessionId)
         while true {
-            let chunk: [UInt8]
+            let chunks: [[UInt8]]
             do {
-                chunk = try await nextChunk.value
+                chunks = try await nextChunks.value
             } catch {
                 if case .abandoning = await drainState {
                     return
@@ -147,22 +147,24 @@ actor TraceRecorder {
             if case .abandoning = state {
                 return
             }
-            if chunk.isEmpty {
+            if chunks.isEmpty {
                 guard case .draining = state else { return }
                 try? await Task.sleep(nanoseconds: Self.idleDrainInterval)
-                nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+                nextChunks = Self.requestChunks(from: drainService, sessionId: sessionId)
                 continue
             }
 
-            nextChunk = Self.requestChunk(from: drainService, sessionId: sessionId)
+            nextChunks = Self.requestChunks(from: drainService, sessionId: sessionId)
             let lostQuery = Self.queryLost(from: drainService, sessionId: sessionId)
-            await ingest(chunk)
+            for chunk in chunks {
+                await ingest(chunk)
+            }
             await recordLost(lostQuery.value)
         }
     }
 
-    private static func requestChunk(from drainService: SystemDrainService, sessionId: String) -> Task<[UInt8], Error> {
-        Task { try await drainService.drain(sessionId: sessionId) ?? [] }
+    private static func requestChunks(from drainService: SystemDrainService, sessionId: String) -> Task<[[UInt8]], Error> {
+        Task { TraceFrames.unpacked(try await drainService.drain(sessionId: sessionId) ?? []) }
     }
 
     private static func queryLost(from drainService: SystemDrainService, sessionId: String) -> Task<Int, Never> {

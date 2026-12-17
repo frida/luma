@@ -175,6 +175,7 @@ let lumaTargets: [Target] = [
             .product(name: "NIOHPACK", package: "swift-nio-http2"),
             .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             "CLumaAudio",
+            "CLZ4",
             "CZstd",
         ] + lumaCoreSoupDeps + lumaCoreCompressionDeps + shaderTranslateDeps,
         path: "Sources/LumaCore",
@@ -214,6 +215,12 @@ let lumaTargets: [Target] = [
         swiftSettings: [
             .swiftLanguageMode(.v6),
         ]
+    ),
+
+    .target(
+        name: "CLZ4",
+        path: "Sources/CLZ4",
+        publicHeadersPath: "include"
     ),
 
     .target(
