@@ -8,7 +8,7 @@ import Crypto
 
 public struct ITraceReader: Sendable {
     public let functionCalls: TraceFunctionCalls
-    private let file: BlobReader
+    private let file: TraceFile
     private let layout: TraceLayout
     private let index: TraceIndex
 
@@ -36,7 +36,7 @@ public struct ITraceReader: Sendable {
 
     @concurrent
     public static func open(
-        _ file: BlobReader,
+        _ file: TraceFile,
         metadataJSON: Data,
         dataSize: Int,
         onProgress: @Sendable (Int) -> Void = { _ in }
@@ -60,7 +60,7 @@ public struct ITraceReader: Sendable {
     }
 
     @concurrent
-    public static func open(_ file: BlobReader, metadataJSON: Data, dataSize: Int, savedIndex: Data) async throws -> ITraceReader {
+    public static func open(_ file: TraceFile, metadataJSON: Data, dataSize: Int, savedIndex: Data) async throws -> ITraceReader {
         var archive = TraceIndexArchive.Reading(savedIndex)
         guard try TraceIndexStamp(from: &archive) == TraceIndexStamp(file: file, metadataJSON: metadataJSON, dataSize: dataSize) else {
             throw TraceIndexArchive.Mismatch()
@@ -76,7 +76,7 @@ public struct ITraceReader: Sendable {
         return archive.data
     }
 
-    private init(file: BlobReader, layout: TraceLayout, index: TraceIndex) {
+    private init(file: TraceFile, layout: TraceLayout, index: TraceIndex) {
         self.file = file
         self.layout = layout
         self.index = index
@@ -806,7 +806,7 @@ private struct TraceIndex: Sendable {
     static let checkpointInterval = 1024
     private static let chunkSize = 8 << 20
 
-    mutating func scan(_ file: BlobReader, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) async {
+    mutating func scan(_ file: TraceFile, layout: TraceLayout, upTo dataSize: Int, onProgress: (Int) -> Void) async {
         if registers.isEmpty {
             registers = layout.startValues.map(RegisterFile.init(startValues:)) ?? RegisterFile(count: layout.registerNames.count)
         }
@@ -948,7 +948,7 @@ private struct TraceChunk: Sendable {
 
     private static let recordsConfirmingStart = 16
 
-    static func scan(_ file: BlobReader, layout: TraceLayout, from origin: Origin, before end: Int, dataSize: Int) -> TraceChunk {
+    static func scan(_ file: TraceFile, layout: TraceLayout, from origin: Origin, before end: Int, dataSize: Int) -> TraceChunk {
         let start: Int?
         switch origin {
         case .recordAt(let offset):
@@ -963,7 +963,9 @@ private struct TraceChunk: Sendable {
         return chunk
     }
 
-    private static func firstRecordStart(in file: BlobReader, layout: TraceLayout, from offset: Int, before end: Int, dataSize: Int) -> Int? {
+    private static func firstRecordStart(
+        in file: TraceFile, layout: TraceLayout, from offset: Int, before end: Int, dataSize: Int
+    ) -> Int? {
         let cursor = TraceCursor(file: file, at: offset, end: dataSize, capacity: TraceCursor.readCapacity)
         return (offset..<end).first { candidate in
             cursor.seek(to: candidate)
@@ -1555,7 +1557,7 @@ private enum ReturnConvention: Sendable {
 }
 
 private final class TraceCursor {
-    private let file: BlobReader
+    private let file: TraceFile
     private let end: Int
     private let buffer: UnsafeMutableRawBufferPointer
     private var bufferStart: Int
@@ -1565,7 +1567,7 @@ private final class TraceCursor {
     static let scanCapacity = 8 << 20
     static let readCapacity = 256 << 10
 
-    init(file: BlobReader, at offset: Int, end: Int, capacity: Int) {
+    init(file: TraceFile, at offset: Int, end: Int, capacity: Int) {
         self.file = file
         self.end = end
         self.offset = offset
@@ -1605,7 +1607,7 @@ private struct TraceIndexStamp: Equatable {
 
     private static let sampledDataSize = 64 << 10
 
-    init(file: BlobReader, metadataJSON: Data, dataSize: Int) {
+    init(file: TraceFile, metadataJSON: Data, dataSize: Int) {
         version = Array(LumaVersion.string.utf8)
         self.dataSize = dataSize
         metadataDigest = Array(SHA256.hash(data: metadataJSON))

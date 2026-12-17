@@ -1114,8 +1114,7 @@ public final class Engine {
     }
 
     private func applyRemoteTraceDataProgressed(sessionID: UUID, traceID: UUID, totalSize: Int) {
-        let cachedSize = blobs.size(id: traceID, kind: .trace) ?? 0
-        guard cachedSize < totalSize else { return }
+        guard cachedTraceSize(id: traceID) ?? 0 < totalSize else { return }
         _traceCacheInvalidations.yield(TraceCacheInvalidation(traceID: traceID, knownTotalSize: totalSize))
     }
 
@@ -3465,7 +3464,7 @@ public final class Engine {
         onProgress: @escaping @MainActor (TraceOpeningProgress) -> Void = { _ in }
     ) async throws -> ITraceReader {
         try await fetchMissingTraceData(of: trace, onProgress: onProgress)
-        let file = try blobs.reader(id: trace.id, kind: .trace)
+        let file = TraceFile(try blobs.reader(id: trace.id, kind: .trace))
         if let savedIndex = try? blobs.load(id: trace.id, kind: .traceIndex),
             let reader = try? await ITraceReader.open(file, metadataJSON: trace.metadataJSON, dataSize: trace.dataSize, savedIndex: savedIndex)
         {
@@ -3512,7 +3511,7 @@ public final class Engine {
     }
 
     private func downloadTrace(id: UUID, collabSessionID: UUID, size: Int, onProgress: @MainActor (Int, Int) -> Void) async throws {
-        let cachedSize = blobs.size(id: id, kind: .trace)
+        let cachedSize = cachedTraceSize(id: id)
         guard cachedSize != size else { return }
 
         var cursor = cachedSize.flatMap { $0 < size ? $0 : nil } ?? 0
@@ -3527,10 +3526,14 @@ public final class Engine {
                 length: min(size - cursor, Self.traceDataPageSize)
             )
             if chunk.isEmpty { break }
-            try file.append(chunk)
+            try file.append(TraceFrames.packed(chunk))
             cursor += chunk.count
             onProgress(cursor, size)
         }
+    }
+
+    private func cachedTraceSize(id: UUID) -> Int? {
+        (try? blobs.reader(id: id, kind: .trace)).map { TraceFile($0).size }
     }
 
     private func effectiveLastUploadedSize(traceID: UUID, collabSessionID: UUID) async -> Int {
@@ -3618,7 +3621,7 @@ public final class Engine {
         let traceID = trace.id
         let knownUploaded = await effectiveLastUploadedSize(traceID: traceID, collabSessionID: collabSessionID)
         let startOffset = (trace.dataSize < knownUploaded) ? 0 : knownUploaded
-        guard trace.dataSize > startOffset, let file = try? blobs.reader(id: traceID, kind: .trace) else { return }
+        guard trace.dataSize > startOffset, let file = (try? blobs.reader(id: traceID, kind: .trace)).map(TraceFile.init) else { return }
 
         let endIndex = min(file.size, trace.dataSize)
         guard endIndex > startOffset else { return }

@@ -2290,10 +2290,11 @@ public final class ProcessNode: Identifiable {
     private func cleanedUpFunctionCallCapture(id: UUID, metadataJSON: Data, dataSize: Int) async -> (metadataJSON: Data, dataSize: Int) {
         let blobStore = blobStore
         return await Task.detached {
-            guard var traceData = try? blobStore.load(id: id, kind: .trace) else { return (metadataJSON, dataSize) }
+            guard let file = (try? blobStore.reader(id: id, kind: .trace)).map(TraceFile.init) else { return (metadataJSON, dataSize) }
+            var traceData = file.read(0..<file.size)
             var cleanedMetadataJSON = metadataJSON
             ITraceDecoder.cleanupAfterCapture(traceData: &traceData, metadataJSON: &cleanedMetadataJSON)
-            try? blobStore.write(traceData, id: id, kind: .trace)
+            try? blobStore.write(TraceFrames.packed(traceData), id: id, kind: .trace)
             return (cleanedMetadataJSON, traceData.count)
         }.value
     }

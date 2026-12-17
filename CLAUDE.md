@@ -293,10 +293,17 @@ is gitignored — it is produced at build time.
   decoded is the one decode view, and decoding itself is the engine's.
   The lab's web page cannot decode, so a pinned entry also sends a
   `PlacementSnapshot` of what its placements decode to.
-- **`TraceStore`** — file-backed blob store for raw ITrace data.
-  Engine routes reads through `loadTraceData(traceID:sessionID:expectedSize:)`,
-  which checks live in-memory pending state, then the local file,
-  then falls back to a paginated server fetch via `CollaborationSession`.
+- **`TraceFile` / `TraceFrames`** — a trace's records are kept in the
+  `BlobStore` as LZ4 frames of up to 1 MiB, each behind the size it
+  unpacks to and the size it takes: a trace is mostly loops and shrinks
+  some fifty times. `TraceFile` reads them by offset into the unpacked
+  records, which is what `ITrace.dataSize`, the index and a lab's
+  transfer count in; a lab carries the records unpacked. The drain sends
+  its chunks across the link as the same frames, packed on the device,
+  since a traced thread writes several times what the link carries. A
+  buffer's overrun is what gives way when it fills faster than it is
+  drained: new records, the oldest unread ones, or with `keepEverything`
+  the traced thread, which waits, so the trace is complete.
 - **`CollaborationSession`** — portal bus, rooms, notebook sync,
   chat. `GitHubAuth` is a separate `@Observable` actor that owns
   the OAuth device flow and token storage; `Engine.startCollaboration`
@@ -627,6 +634,8 @@ both configurations; a passing Release build says nothing about Debug.
 - `swift-crypto` — collaboration crypto
 - `SwiftyPharo` — Pharo VM, image and the `<gtView>` builder shim
 - `miniaudio` — vendored in `Sources/CLumaAudio`, device layer only
+- `lz4` — vendored in `Sources/CLZ4`; the frames a trace crosses the
+  drain link in and is stored as
 - `liblzma` — unpacks the Barebone agent off Apple, where
   Compression is not there to do it
 - `glslang` + `spirv-cross` — GLSL to Metal, at build time and at

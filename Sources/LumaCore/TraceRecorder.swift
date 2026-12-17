@@ -174,7 +174,7 @@ actor TraceRecorder {
     private func ingest(_ chunk: [UInt8]) {
         guard !chunk.isEmpty else { return }
         let records = stream.records(from: chunk)
-        if (try? file?.append(records)) != nil {
+        if (try? file?.append(TraceFrames.packed(records))) != nil {
             dataSize += records.count
         }
         progressChanged()
