@@ -753,6 +753,8 @@ private struct TraceLayout: Sendable {
         switch TraceRecordKind(header: header) {
         case .probe(.sample) where size >= 8 && samplesByID[id] != nil, .probe(.patch) where size >= 8 && patchesByID[id] != nil:
             return size
+        case .gap where size == ITraceDecoder.gapRecordSize:
+            return size
         default:
             return nil
         }
@@ -799,7 +801,7 @@ private struct TraceIndex: Sendable {
     private(set) var syscalls = SyscallSiteIndex()
     private var registers = RegisterFile()
     private var stackPointerIsCurrent = true
-    private var lastBlock: Int?
+    private var predecessor = Predecessor.outside
 
     static let checkpointInterval = 1024
     private static let chunkSize = 8 << 20
@@ -850,23 +852,46 @@ private struct TraceIndex: Sendable {
 
     private mutating func absorb(_ chunk: TraceChunk, layout: TraceLayout, unattachedProbes: inout [ProbeRecord]) {
         let base = entryCount
+        if chunk.firstEntryAfterGap == 0 {
+            unattachedProbes.removeAll()
+        }
         if let firstBlock = chunk.firstBlock, !unattachedProbes.isEmpty {
             attach(unattachedProbes, to: base, block: firstBlock, layout: layout)
             unattachedProbes.removeAll()
         }
-        checkpoints.append(chunk.checkpoints, shiftedBy: base, over: registers)
+        checkpoints.append(chunk.checkpoints, shiftedBy: base, over: registers, carriedBefore: chunk.firstEntryAfterGap)
         samples.append(chunk.samples, shiftedBy: base)
         patches.append(chunk.patches, shiftedBy: base)
         syscalls.append(chunk.syscalls, shiftedBy: base)
         for step in chunk.callSteps {
+            let source: Int?
+            if step.source >= 0 {
+                source = Int(step.source)
+            } else {
+                switch predecessor {
+                case .outside: source = nil
+                case .block(let block): source = block
+                case .gap: continue
+                }
+            }
             calls.enter(
-                entry: base + Int(step.entry), after: step.source >= 0 ? Int(step.source) : lastBlock, block: Int(step.target),
-                layout: layout, stackPointer: stackPointer(step.stackPointer, layout: layout))
+                entry: base + Int(step.entry), after: source, block: Int(step.target), layout: layout,
+                stackPointer: stackPointer(step.stackPointer, layout: layout))
         }
-        registers.overlay(chunk.registers)
-        if let lastBlock = chunk.lastBlock {
-            self.lastBlock = lastBlock
-            stackPointerIsCurrent = layout.blockLeavesStackPointerCurrent[lastBlock]
+        if chunk.firstEntryAfterGap != nil {
+            registers = chunk.registers
+        } else {
+            registers.overlay(chunk.registers)
+        }
+        switch chunk.predecessor {
+        case .outside:
+            break
+        case .block(let block):
+            predecessor = .block(block)
+            stackPointerIsCurrent = layout.blockLeavesStackPointerCurrent[block]
+        case .gap:
+            predecessor = .gap
+            stackPointerIsCurrent = false
         }
         unattachedProbes += chunk.trailingProbes
         entryCount += chunk.entryCount
@@ -901,7 +926,8 @@ private struct TraceChunk: Sendable {
     private(set) var ending = Ending.boundary
     private(set) var entryCount = 0
     private(set) var firstBlock: Int?
-    private(set) var lastBlock: Int?
+    private(set) var predecessor = Predecessor.outside
+    private(set) var firstEntryAfterGap: Int?
     private(set) var trailingProbes: [ProbeRecord] = []
     private(set) var checkpoints = TraceCheckpoints()
     private(set) var registers: RegisterFile
@@ -960,11 +986,16 @@ private struct TraceChunk: Sendable {
             }
             guard let block = layout.blockIndicesByKey[header] else {
                 let size = ITraceDecoder.recordSize(ofHeader: header)
-                guard case .probe(let kind) = TraceRecordKind(header: header), size >= 8, cursor.bytes(count: size) != nil else {
+                switch TraceRecordKind(header: header) {
+                case .probe(let kind) where size >= 8 && cursor.bytes(count: size) != nil:
+                    pendingProbes.append(ProbeRecord(kind: kind, offset: cursor.offset, id: ITraceDecoder.probeID(ofHeader: header)))
+                case .gap where size == ITraceDecoder.gapRecordSize && cursor.bytes(count: size) != nil:
+                    pendingProbes.removeAll()
+                    breakContinuity()
+                default:
                     ending = .halt
-                    break
                 }
-                pendingProbes.append(ProbeRecord(kind: kind, offset: cursor.offset, id: ITraceDecoder.probeID(ofHeader: header)))
+                guard ending == .boundary else { break }
                 cursor.advance(by: size)
                 continue
             }
@@ -972,19 +1003,22 @@ private struct TraceChunk: Sendable {
                 ending = .halt
                 break
             }
-            if entryCount % TraceIndex.checkpointInterval == 0 {
+            if entryCount % TraceIndex.checkpointInterval == 0 || predecessor == .gap {
                 checkpoints.append(entry: entryCount, offset: cursor.offset, registers: registers)
             }
-            if let lastBlock {
+            switch predecessor {
+            case .block(let lastBlock):
                 if layout.transitionMovesCalls(from: lastBlock, to: block) {
                     callSteps.append(
                         CallStep(
                             entry: UInt32(entryCount), source: Int32(lastBlock), target: Int32(block),
                             stackPointer: stackPointerIsCurrent ? stackPointer(in: layout) : .unavailable))
                 }
-            } else {
+            case .outside:
                 firstBlock = block
                 callSteps.append(CallStep(entry: 0, source: -1, target: Int32(block), stackPointer: .carriedInIfCurrent))
+            case .gap:
+                firstBlock = firstBlock ?? block
             }
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
                 registers.record(layout.value(of: step, in: record), in: layout.stepRegisters[step])
@@ -998,16 +1032,29 @@ private struct TraceChunk: Sendable {
             syscalls.record(layout.blockSyscalls[block].count, at: entryCount)
             cursor.advance(by: layout.recordLengths[block])
             entryCount += 1
-            lastBlock = block
+            predecessor = .block(block)
         }
         self.end = cursor.offset
         trailingProbes = pendingProbes
     }
 
+    private mutating func breakContinuity() {
+        predecessor = .gap
+        firstEntryAfterGap = firstEntryAfterGap ?? entryCount
+        registers = RegisterFile(count: registers.values.count)
+    }
+
     private func stackPointer(in layout: TraceLayout) -> StackPointerSource {
         guard let register = layout.stackPointer else { return .unavailable }
-        return registers.value(of: register.index).map(StackPointerSource.recorded) ?? .carriedIn
+        let carriedIn: StackPointerSource = firstEntryAfterGap == nil ? .carriedIn : .unavailable
+        return registers.value(of: register.index).map(StackPointerSource.recorded) ?? carriedIn
     }
+}
+
+private enum Predecessor: Equatable, Sendable {
+    case outside
+    case block(Int)
+    case gap
 }
 
 private struct CallStep: Sendable {
@@ -1086,10 +1133,12 @@ private struct TraceCheckpoints: Sendable {
         written.append(contentsOf: registers.written)
     }
 
-    mutating func append(_ later: TraceCheckpoints, shiftedBy base: Int, over registers: RegisterFile) {
+    mutating func append(_ later: TraceCheckpoints, shiftedBy base: Int, over registers: RegisterFile, carriedBefore end: Int?) {
+        let cleared = RegisterFile(count: registers.values.count)
         for position in later.entries.indices {
             let first = later.registers(at: position).lowerBound
-            var state = registers
+            let carriesRegisters = end.map { Int(later.entries[position]) < $0 } ?? true
+            var state = carriesRegisters ? registers : cleared
             for register in 0..<later.registerCount where later.written[first + register] {
                 state.record(later.values[first + register], in: register)
             }
@@ -1645,7 +1694,7 @@ extension TraceIndex {
         syscalls = try SyscallSiteIndex(from: &archive)
         registers = try RegisterFile(from: &archive)
         stackPointerIsCurrent = try archive.read()
-        lastBlock = try archive.read()
+        predecessor = try archive.read()
     }
 
     func write(to archive: inout TraceIndexArchive.Writing) {
@@ -1658,7 +1707,7 @@ extension TraceIndex {
         syscalls.write(to: &archive)
         registers.write(to: &archive)
         archive.write(stackPointerIsCurrent)
-        archive.write(lastBlock)
+        archive.write(predecessor)
     }
 }
 

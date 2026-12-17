@@ -4040,6 +4040,7 @@ public enum MissionTools {
             "buffer_size": trace.buffer.size,
             "overrun": trace.buffer.overrun.rawValue,
             "lost_records": trace.lost,
+            "skipped_bytes": trace.skipped,
             "scope": scopeToolJSON(trace.scope),
         ]
         switch trace.status {

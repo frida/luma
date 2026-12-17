@@ -134,12 +134,14 @@ struct TracePatchIdentity: Sendable {
 enum TraceRecordKind {
     case block
     case probe(TraceProbeKind)
+    case gap
 
     init?(header: UInt64) {
         switch (header >> 48) & 7 {
         case 0: self = .block
         case 1: self = .probe(.sample)
         case 2: self = .probe(.patch)
+        case 3: self = .gap
         default: return nil
         }
     }
@@ -157,6 +159,7 @@ public enum ITraceDecoder {
     struct RawStream {
         private(set) var panics: [String] = []
         private(set) var undescribedRecords = 0
+        private(set) var skippedBytes = 0
         private var scope: [String: Any]?
         private var sampleEvents: [SampleEvent] = []
         private var patchEvents: [PatchEvent] = []
@@ -232,7 +235,7 @@ public enum ITraceDecoder {
                         appendBlockRecord(record, header: header)
                     case .probe:
                         records.append(record.baseAddress!.assumingMemoryBound(to: UInt8.self), count: record.count)
-                    case nil:
+                    case .gap, nil:
                         break
                     }
                     offset += recordSize
@@ -281,9 +284,18 @@ public enum ITraceDecoder {
             case 7:
                 scope = parseScopeEvent(payload)
 
+            case 8:
+                appendGapRecord(skipping: Int(readUInt64(payload, at: 0)))
+
             default:
                 break
             }
+        }
+
+        private mutating func appendGapRecord(skipping bytes: Int) {
+            skippedBytes += bytes
+            withUnsafeBytes(of: ITraceDecoder.gapRecordHeader.littleEndian) { records.append($0.bindMemory(to: UInt8.self)) }
+            withUnsafeBytes(of: UInt64(bytes).littleEndian) { records.append($0.bindMemory(to: UInt8.self)) }
         }
 
         private mutating func describe(_ block: [String: Any]) {
@@ -386,6 +398,9 @@ public enum ITraceDecoder {
     }
 
     private static let relaidBlockKeys: UInt64 = 0x7fff_0000_0000_0000
+
+    static let gapRecordSize = 16
+    static let gapRecordHeader: UInt64 = UInt64(gapRecordSize | 3) << recordSizeShift
 
     private struct PatchEvent {
         let id: UInt32
@@ -688,7 +703,12 @@ public enum ITraceDecoder {
             let recordKey = readUInt64(bytes, at: offset)
 
             guard let block = blocksByKey[recordKey] else {
-                guard case .probe = TraceRecordKind(header: recordKey) else { break }
+                switch TraceRecordKind(header: recordKey) {
+                case .probe, .gap:
+                    break
+                case .block, nil:
+                    return (entries, recordKeys, probeRecords)
+                }
                 let recordEnd = offset + recordSize(ofHeader: recordKey)
                 pendingProbeRecords.append(contentsOf: bytes[offset..<recordEnd])
                 offset = recordEnd

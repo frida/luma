@@ -674,8 +674,8 @@ final class ITraceDetailView {
 
     private static func show(lostOf trace: ITrace, in label: Label, after separator: Label) {
         label.label = trace.lostSummary
-        separator.visible = trace.lost > 0
-        label.visible = trace.lost > 0
+        separator.visible = trace.hasLosses
+        label.visible = trace.hasLosses
     }
 
     private static func isThreadOrigin(_ origin: ITrace.Origin) -> Bool {

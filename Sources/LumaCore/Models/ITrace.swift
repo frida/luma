@@ -16,6 +16,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
     public var metadataJSON: Data
     public var dataSize: Int
     public var lost: Int
+    public var skipped: Int
 
     public enum Origin: Codable, Sendable, Hashable {
         case functionCall(hookID: UUID, callIndex: Int)
@@ -78,6 +79,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         case metadataJSON = "metadata_json"
         case dataSize = "data_size"
         case lost
+        case skipped
     }
 
     public init(
@@ -92,7 +94,8 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         failureReason: String? = nil,
         metadataJSON: Data = Data(),
         dataSize: Int = 0,
-        lost: Int = 0
+        lost: Int = 0,
+        skipped: Int = 0
     ) {
         self.id = id
         self.sessionID = sessionID
@@ -106,6 +109,7 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         self.metadataJSON = metadataJSON
         self.dataSize = dataSize
         self.lost = lost
+        self.skipped = skipped
     }
 
     public var isRunning: Bool { stoppedAt == nil }
@@ -132,7 +136,20 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         return "\(Self.formatElapsed(duration(at: now))) \u{00B7} \(size)"
     }
 
+    public var hasLosses: Bool { lost > 0 || skipped > 0 }
+
     public var lostSummary: String {
+        var parts: [String] = []
+        if lost > 0 {
+            parts.append(lostRecordsSummary)
+        }
+        if skipped > 0 {
+            parts.append("\(ByteCountFormatter.string(fromByteCount: Int64(skipped), countStyle: .file)) skipped to catch up")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private var lostRecordsSummary: String {
         let count = lost.formatted(.number.notation(.compactName))
         switch buffer.overrun {
         case .dropNewest:

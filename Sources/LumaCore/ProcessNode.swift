@@ -2230,7 +2230,8 @@ public final class ProcessNode: Identifiable {
                 stoppedAt: nil,
                 metadataJSON: progress.metadataJSON,
                 dataSize: progress.dataSize,
-                lost: progress.missingRecords
+                lost: progress.missingRecords,
+                skipped: progress.skippedBytes
             ))
     }
 
@@ -2269,7 +2270,8 @@ public final class ProcessNode: Identifiable {
             stoppedAt: Date(),
             metadataJSON: metadataJSON,
             dataSize: dataSize,
-            lost: recording.missingRecords
+            lost: recording.missingRecords,
+            skipped: recording.skippedBytes
         )
         _traceUpdates.yield(trace)
     }

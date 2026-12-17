@@ -180,7 +180,7 @@ struct ITraceDetailView: View {
     private func recordingStatus(_ live: LumaCore.ITrace) -> some View {
         HStack(spacing: 4) {
             TraceRecordingSummary(trace: live)
-            if live.lost > 0 {
+            if live.hasLosses {
                 Text("\u{00B7}")
                 Text(live.lostSummary)
                     .foregroundStyle(.red)

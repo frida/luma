@@ -32,6 +32,7 @@ actor TraceRecorder {
     struct Progress: Sendable {
         let dataSize: Int
         let missingRecords: Int
+        let skippedBytes: Int
         let metadataJSON: Data
     }
 
@@ -40,6 +41,7 @@ actor TraceRecorder {
         let dataSize: Int
         let panics: [String]
         let missingRecords: Int
+        let skippedBytes: Int
     }
 
     private struct AgentChunk: Sendable {
@@ -67,6 +69,7 @@ actor TraceRecorder {
         initialProgress = Progress(
             dataSize: 0,
             missingRecords: 0,
+            skippedBytes: 0,
             metadataJSON: ITraceDecoder.RawStream().metadataJSON(
                 hookTarget: hookTarget, prologueBytes: prologueBytes, registers: registers, syscallTable: syscallTable)
         )
@@ -114,7 +117,8 @@ actor TraceRecorder {
             metadataJSON: metadataJSON,
             dataSize: dataSize,
             panics: stream.panics,
-            missingRecords: missingRecords
+            missingRecords: missingRecords,
+            skippedBytes: stream.skippedBytes
         )
     }
 
@@ -200,7 +204,8 @@ actor TraceRecorder {
     private func deliverProgress() {
         progressDelivery = nil
         updatesContinuation.yield(
-            .progress(Progress(dataSize: dataSize, missingRecords: missingRecords, metadataJSON: metadataJSON)))
+            .progress(
+                Progress(dataSize: dataSize, missingRecords: missingRecords, skippedBytes: stream.skippedBytes, metadataJSON: metadataJSON)))
     }
 
     private func stopUpdates() {
