@@ -270,9 +270,15 @@ public struct ITraceReader: Sendable {
     private func syscalls(from firstEntry: Int, through lastEntry: Int, table: SyscallTable, registers: SyscallRegisters) -> [TraceSyscall] {
         var values = Array(index.checkpoints.values[checkpointRegisters(of: firstEntry)])
         var found: [TraceSyscall] = []
-        walk(from: firstEntry, through: lastEntry) { entryIndex, block, record in
-            if entryIndex >= firstEntry, !layout.blockSyscalls[block].isEmpty {
+        var returnAddress: UInt64?
+        walk(from: firstEntry, through: Swift.min(lastEntry + 1, index.entryCount - 1)) { entryIndex, block, record in
+            if let address = returnAddress.take(), layout.blockAddresses[block] == address {
+                found[found.count - 1] = found[found.count - 1].returning(
+                    syscallResult(in: block, record: record, table: table, registers: registers))
+            }
+            if entryIndex >= firstEntry, entryIndex <= lastEntry, !layout.blockSyscalls[block].isEmpty {
                 found += syscalls(of: block, at: entryIndex, record: record, valuesBefore: values, table: table, registers: registers)
+                returnAddress = layout.blockAddresses[block] + UInt64(layout.blockSizes[block])
             }
             for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
                 values[layout.stepRegisters[step]] = layout.value(of: step, in: record)
@@ -288,18 +294,8 @@ public struct ITraceReader: Sendable {
         let argumentHits = sampleHits(in: entryIndex..<(entryIndex + 1)).filter { $0.definition.instructionAddress == nil }
         return layout.blockSyscalls[block].map { site in
             var values = valuesBefore
-            var result: UInt64?
-            var flags: UInt64?
-            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 {
-                let register = layout.stepRegisters[step]
-                let offset = layout.stepBlockOffsets[step]
-                if offset <= site.offset {
-                    values[register] = layout.value(of: step, in: record)
-                } else if offset == site.end, register == registers.result {
-                    result = layout.value(of: step, in: record)
-                } else if offset == site.end, register == registers.flags {
-                    flags = layout.value(of: step, in: record)
-                }
+            for step in layout.stepRanges[block] where layout.stepRegisters[step] >= 0 && layout.stepBlockOffsets[step] <= site.offset {
+                values[layout.stepRegisters[step]] = layout.value(of: step, in: record)
             }
             let resolved = table.resolve(number: values[registers.number], firstArgument: values[registers.firstArgument])
             let shift = resolved.form == .indirect ? 1 : 0
@@ -325,9 +321,27 @@ public struct ITraceReader: Sendable {
                 name: resolved.title,
                 form: resolved.form,
                 arguments: arguments.values.sorted { $0.index < $1.index },
-                result: result.map { table.result(value: $0, flags: flags) }
+                result: nil
             )
         }
+    }
+
+    private func syscallResult(
+        in block: Int, record: UnsafeRawPointer, table: SyscallTable, registers: SyscallRegisters
+    ) -> TraceSyscallResult? {
+        var result: UInt64?
+        var flags: UInt64?
+        for step in layout.stepRanges[block] where layout.stepBlockOffsets[step] == 0 {
+            switch layout.stepRegisters[step] {
+            case registers.result:
+                result = layout.value(of: step, in: record)
+            case registers.flags:
+                flags = layout.value(of: step, in: record)
+            default:
+                break
+            }
+        }
+        return result.map { table.result(value: $0, flags: flags) }
     }
 
     private func checkpointRegisters(of entryIndex: Int) -> Range<Int> {
@@ -1473,43 +1487,34 @@ private struct SyscallRegisters: Sendable {
     let firstArgument: Int
     let arguments: [Int?]
     let result: Int
-    let secondResult: Int
     let flags: Int?
 
     init?(table: SyscallTable, registerNames: [String]) {
         let index = { (name: String) in registerNames.firstIndex(of: name) }
         guard let number = index(table.numberRegister), let firstArgument = index(table.argumentRegisters[0]),
-            let result = index(table.resultRegisters.0), let secondResult = index(table.resultRegisters.1)
+            let result = index(table.resultRegister)
         else { return nil }
         instruction = table.instruction
         self.number = number
         self.firstArgument = firstArgument
         arguments = table.argumentRegisters.map(index)
         self.result = result
-        self.secondResult = secondResult
         flags = table.flagsRegister.flatMap(index)
     }
 }
 
 private struct SyscallSite: Sendable {
     let offset: Int
-    let end: Int
 
     static func sites(in spec: ITraceMetadata.BlockSpec, registers: SyscallRegisters) -> [SyscallSite] {
-        guard let code = spec.bytes.flatMap(ITraceDecoder.hexToData).map(Array.init) else { return [] }
+        guard spec.terminator == .other, let code = spec.bytes.flatMap(ITraceDecoder.hexToData).map(Array.init) else { return [] }
         switch registers.instruction {
         case .svc:
-            return stride(from: 0, to: code.count - 3, by: 4).filter { offset in
-                let word = code[offset..<(offset + 4)].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-                return word & svcMask == svcPattern
-            }.map { SyscallSite(offset: $0, end: $0 + 4) }
+            guard code.count >= 4 else { return [] }
+            let word = code.suffix(4).reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            return word & svcMask == svcPattern ? [SyscallSite(offset: code.count - 4)] : []
         case .syscall:
-            let writes = spec.writes.filter { $0.count == 2 }
-            let resultEnds = Set(writes.filter { $0[1] == registers.result }.map { $0[0] })
-                .intersection(writes.filter { $0[1] == registers.secondResult }.map { $0[0] })
-            return (0..<Swift.max(0, code.count - 1)).filter { offset in
-                code[offset] == 0x0f && code[offset + 1] == 0x05 && resultEnds.contains(offset + 2)
-            }.map { SyscallSite(offset: $0, end: $0 + 2) }
+            return code.suffix(2) == [0x0f, 0x05] ? [SyscallSite(offset: code.count - 2)] : []
         }
     }
 

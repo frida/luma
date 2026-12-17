@@ -102,10 +102,10 @@ public enum SyscallTable: String, Codable, Sendable {
         }
     }
 
-    var resultRegisters: (String, String) {
+    var resultRegister: String {
         switch self {
-        case .darwinArm64, .linuxArm64: ("x0", "x1")
-        case .darwinX64, .linuxX64: ("rax", "rdx")
+        case .darwinArm64, .linuxArm64: "x0"
+        case .darwinX64, .linuxX64: "rax"
         }
     }
 

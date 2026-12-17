@@ -13,6 +13,10 @@ public struct TraceSyscall: Sendable {
         case indirect
     }
 
+    func returning(_ result: TraceSyscallResult?) -> TraceSyscall {
+        TraceSyscall(entryIndex: entryIndex, instruction: instruction, name: name, form: form, arguments: arguments, result: result)
+    }
+
     public var call: String {
         guard !arguments.isEmpty else { return name }
         var shown: [String] = []
