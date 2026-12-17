@@ -10,7 +10,7 @@ public final class SystemDrainService {
     private let agentSource: String
     private var session: Session?
     private var script: Script?
-    private var capable: Bool?
+    private var acquisition: Task<Script?, Never>?
 
     public init(device: Device, agentSource: String) {
         self.device = device
@@ -74,18 +74,21 @@ public final class SystemDrainService {
             try? await session.detach()
             self.session = nil
         }
+        acquisition = nil
     }
 
     private func acquire() async -> Script? {
-        if let script { return script }
-        guard capable != false else { return nil }
+        let acquisition = self.acquisition ?? Task { await attachScript() }
+        self.acquisition = acquisition
+        return await acquisition.value
+    }
 
+    private func attachScript() async -> Script? {
         do {
             guard let system = SystemParameters(raw: try await device.querySystemParameters()),
                 system.platform == "darwin",
                 system.access == .full
             else {
-                capable = false
                 return nil
             }
 
@@ -101,7 +104,6 @@ public final class SystemDrainService {
             script = sysScript
             return sysScript
         } catch {
-            capable = false
             return nil
         }
     }
