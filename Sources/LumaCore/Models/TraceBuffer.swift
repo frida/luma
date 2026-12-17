@@ -61,11 +61,13 @@ public struct TraceBuffer: Codable, Equatable, Sendable {
 public enum TraceOverrun: String, Codable, CaseIterable, Sendable {
     case dropNewest = "drop_newest"
     case keepNewest = "keep_newest"
+    case keepEverything = "keep_everything"
 
     public var title: String {
         switch self {
         case .dropNewest: "Drop newest"
         case .keepNewest: "Keep newest"
+        case .keepEverything: "Keep everything"
         }
     }
 
@@ -74,6 +76,8 @@ public enum TraceOverrun: String, Codable, CaseIterable, Sendable {
         case .dropNewest: "When records arrive faster than they are read, new ones are dropped."
         case .keepNewest:
             "When records arrive faster than they are read, the oldest unread ones are discarded, so what led up to the stop is kept."
+        case .keepEverything:
+            "When records arrive faster than they are read, the traced thread waits, so nothing is lost and it runs no faster than it is read."
         }
     }
 
@@ -86,6 +90,7 @@ public enum TraceOverrun: String, Codable, CaseIterable, Sendable {
         switch self {
         case .dropNewest: "drop-newest"
         case .keepNewest: "drop-oldest"
+        case .keepEverything: "wait"
         }
     }
 }

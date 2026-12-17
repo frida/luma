@@ -156,6 +156,8 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
             return lost == 1 ? "1 record lost" : "\(count) records lost"
         case .keepNewest:
             return lost == 1 ? "1 older record discarded" : "\(count) older records discarded"
+        case .keepEverything:
+            return lost == 1 ? "1 record lost after the wait ran out" : "\(count) records lost after the wait ran out"
         }
     }
 

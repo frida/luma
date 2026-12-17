@@ -1664,9 +1664,9 @@ public enum MissionTools {
     private static func registerUpdateTracerHook(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "update_tracer_hook",
-            description: "Update one or more fields of a tracer hook. Only fields you pass change. Pass 'code' to swap the JS handler. Pass 'state' (\"enabled\" or \"disabled\") to toggle the hook. Pass 'itrace_arming' to arm instruction tracing for this hook with safety caps (max_invocations stops new captures once it's reached; max_bytes_per_invocation is each capture's buffer size). 'overrun' says what gives way when a capture outgrows its buffer: drop_newest (the default) drops new records and stops the capture once it has recorded max_bytes_per_invocation; keep_newest discards the oldest unread records instead and runs to the end of the call, so its end is always kept. Pass null to disarm.",
+            description: "Update one or more fields of a tracer hook. Only fields you pass change. Pass 'code' to swap the JS handler. Pass 'state' (\"enabled\" or \"disabled\") to toggle the hook. Pass 'itrace_arming' to arm instruction tracing for this hook with safety caps (max_invocations stops new captures once it's reached; max_bytes_per_invocation is each capture's buffer size). 'overrun' says what gives way when a capture outgrows its buffer: drop_newest (the default) drops new records and stops the capture once it has recorded max_bytes_per_invocation; keep_newest discards the oldest unread records instead and runs to the end of the call, so its end is always kept; keep_everything has the traced thread wait for the reader instead, so nothing is lost and the call runs no faster than it is read. Pass null to disarm.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"hook_id":{"type":"string"},"code":{"type":"string"},"display_name":{"type":"string"},"state":{"type":"string","enum":["enabled","disabled"]},"itrace_arming":{"type":["object","null"],"properties":{"max_invocations":{"type":"integer","minimum":1,"default":5},"max_bytes_per_invocation":{"type":"integer","minimum":65536,"maximum":536870912,"default":1000000},"overrun":{"type":"string","enum":["drop_newest","keep_newest"],"default":"drop_newest"}},"additionalProperties":false}},"required":["session_id","hook_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"hook_id":{"type":"string"},"code":{"type":"string"},"display_name":{"type":"string"},"state":{"type":"string","enum":["enabled","disabled"]},"itrace_arming":{"type":["object","null"],"properties":{"max_invocations":{"type":"integer","minimum":1,"default":5},"max_bytes_per_invocation":{"type":"integer","minimum":65536,"maximum":536870912,"default":1000000},"overrun":{"type":"string","enum":["drop_newest","keep_newest","keep_everything"],"default":"drop_newest"}},"additionalProperties":false}},"required":["session_id","hook_id"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true,
@@ -2870,9 +2870,9 @@ public enum MissionTools {
     private static func registerSetTraceThreadBuffer(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "set_trace_thread_buffer",
-            description: "Set the ring buffer that thread traces are drained from: those the tracer starts by itself (set_trace_thread_coverage, set_trace_from_module_load) and start_thread_trace's default. 'buffer_size' is its size in bytes. 'overrun' says what gives way when it fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones. Traces already running keep their buffer. Omit either to leave it as it is.",
+            description: "Set the ring buffer that thread traces are drained from: those the tracer starts by itself (set_trace_thread_coverage, set_trace_from_module_load) and start_thread_trace's default. 'buffer_size' is its size in bytes. 'overrun' says what gives way when it fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, keep_everything has the traced thread wait for the reader, so nothing is lost and the thread runs no faster than it is read. Traces that have recorded anything keep their buffer. Omit either to leave it as it is.",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest","keep_everything"]}},"required":["session_id"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true
@@ -2887,7 +2887,7 @@ public enum MissionTools {
             }
             if let overrun = invocation.args["overrun"] as? String {
                 guard let overrun = TraceOverrun(rawValue: overrun) else {
-                    return errorResult("overrun is drop_newest or keep_newest", code: .invalidInput)
+                    return errorResult("overrun is drop_newest, keep_newest or keep_everything", code: .invalidInput)
                 }
                 setup.threadBuffer.overrun = overrun
             }
@@ -3377,9 +3377,9 @@ public enum MissionTools {
     private static func registerStartThreadTrace(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "start_thread_trace",
-            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept. Both default to the tracer's thread buffer (read_trace_setup), which then becomes what this trace used. The trace records the code in the tracer's scope (read_trace_setup, set_trace_scope).",
+            description: "Start an instruction trace for a specific thread. Returns trace_id, or an error saying why the trace could not start; pair with stop_trace once you've triggered the behavior you want to observe. The trace is drained from a ring buffer of buffer_size bytes as it runs, so the longer it runs the more is captured — keep it short. 'overrun' says what gives way when the ring fills faster than it is drained: drop_newest drops new records, keep_newest discards the oldest unread ones, so what led up to the stop is always kept, keep_everything has the traced thread wait for the reader, so nothing is lost and the thread runs no faster than it is read. Both default to the tracer's thread buffer (read_trace_setup), which then becomes what this trace used. The trace records the code in the tracer's scope (read_trace_setup, set_trace_scope).",
             inputSchemaJSON: """
-                {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest"]}},"required":["session_id","thread_id"],"additionalProperties":false}
+                {"type":"object","properties":{"session_id":{"type":"string"},"thread_id":{"type":"integer","minimum":0},"thread_name":{"type":"string"},"buffer_size":{"type":"integer","minimum":65536,"maximum":536870912},"overrun":{"type":"string","enum":["drop_newest","keep_newest","keep_everything"]}},"required":["session_id","thread_id"],"additionalProperties":false}
                 """,
             isObserve: false,
             requiresSession: true
@@ -3437,7 +3437,7 @@ public enum MissionTools {
     private static func registerListTraces(in catalog: ToolCatalog, engine: Engine) {
         let spec = ActionSpec(
             name: "list_traces",
-            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded, the ring buffer it was drained from (buffer_size, overrun) and lost_records: records that never reached the trace, the newest at the time under drop_newest and the oldest unread under keep_newest, and the scope it was recorded under (as set_trace_scope takes it, less any module that was not loaded when it started). Use summarize_trace before reading raw entries.",
+            description: "List instruction traces saved on this session — id, origin (functionCall hookID/callIndex or thread tid), display name, status (running, stopped, or failed with its failure_reason), byte size, seconds recorded, the ring buffer it was drained from (buffer_size, overrun) and lost_records: records that never reached the trace, the newest at the time under drop_newest, the oldest unread under keep_newest, and under keep_everything those written after a wait for the reader ran out, skipped_bytes: what the drain skipped to catch up with a writer it could not keep up with, leaving a gap in the trace, and the scope it was recorded under (as set_trace_scope takes it, less any module that was not loaded when it started). Use summarize_trace before reading raw entries.",
             inputSchemaJSON: """
                 {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false}
                 """,
