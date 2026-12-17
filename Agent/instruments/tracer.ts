@@ -2,7 +2,7 @@ import type _Java from "frida-java-bridge";
 import type { OverrunPolicy, RegisterRecording } from "frida-itrace";
 import type { Instrument, InstrumentContext } from '../core/instrument.js';
 import { loadJavaBridge, resolveAnchor, type AnchorJSON } from '../core/resolver.js';
-import { Trace, type BufferOptions, type ProbeOptions, type ScopeOptions, type StartDetails, type TraceOptions } from '../core/itrace.js';
+import { Trace, type BufferOptions, type ProbeOptions, type ScopeOptions, type StartDetails, type ThreadOrigin, type TraceOptions } from '../core/itrace.js';
 import { onThreadAdded } from '../core/threads.js';
 
 interface TracerConfig {
@@ -462,6 +462,8 @@ class Tracer {
                 this.#startAutoThreadTrace(thread.id, thread.name ?? null, next.buffer, this.#autoThreadTraces);
             }
         }
+
+        this.#restartUnrecordedThreadTraces(this.#autoThreadTraces, next.buffer);
     }
 
     #traceNewThread(threadId: number, threadName: string | null) {
@@ -488,6 +490,8 @@ class Tracer {
                 onAdded: module => this.#onModuleAdded(module),
             });
         }
+
+        this.#restartUnrecordedThreadTraces(this.#moduleLoadTraces, next.buffer);
     }
 
     #onModuleAdded(module: Module) {
@@ -496,6 +500,21 @@ class Tracer {
             return;
         }
         this.#startAutoThreadTrace(Process.getCurrentThreadId(), null, config.buffer, this.#moduleLoadTraces);
+    }
+
+    #restartUnrecordedThreadTraces(bucket: Set<string>, buffer: BufferOptions) {
+        const { scope, registers } = this.#config.traceSetup;
+        for (const sessionId of [...bucket]) {
+            const trace = this.#activeTraces.get(sessionId)!;
+            if (trace.startedWith({ buffer, scope, registers }) || trace.hasRecorded) {
+                continue;
+            }
+            const { threadId, threadName } = trace.origin as ThreadOrigin;
+            this.#activeTraces.delete(sessionId);
+            bucket.delete(sessionId);
+            trace.abandon();
+            this.#startAutoThreadTrace(threadId, threadName, buffer, bucket);
+        }
     }
 
     #startAutoThreadTrace(threadId: number, threadName: string | null, buffer: BufferOptions, bucket: Set<string>) {

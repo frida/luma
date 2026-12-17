@@ -89,14 +89,14 @@ public final class ProcessNode: Identifiable {
 
     private let _events = AsyncEventSource<RuntimeEvent>()
     private let _replResults = AsyncEventSource<REPLResult>()
-    private let _traceUpdates = AsyncEventSource<ITrace>()
+    private let _traceUpdates = AsyncEventSource<TraceUpdate>()
     private let _moduleDeltas = AsyncEventSource<ModuleDelta>()
     private let _threadDeltas = AsyncEventSource<ThreadDelta>()
     private let _detachEvents = AsyncEventSource<SessionDetachReason>()
 
     public var events: AsyncStream<RuntimeEvent> { _events.makeStream() }
     public var replResults: AsyncStream<REPLResult> { _replResults.makeStream() }
-    public var traceUpdates: AsyncStream<ITrace> { _traceUpdates.makeStream() }
+    public var traceUpdates: AsyncStream<TraceUpdate> { _traceUpdates.makeStream() }
     public var moduleDeltas: AsyncStream<ModuleDelta> { _moduleDeltas.makeStream() }
     public var threadDeltas: AsyncStream<ThreadDelta> { _threadDeltas.makeStream() }
     public var detachEvents: AsyncStream<SessionDetachReason> { _detachEvents.makeStream() }
@@ -456,8 +456,13 @@ public final class ProcessNode: Identifiable {
             case "itrace:stop":
                 guard let sessionId = dict["sessionId"] as? String else { return false }
                 let lost = dict["lost"] as? Int ?? 0
+                let abandoned = dict["abandoned"] as? Bool ?? false
                 Task { @MainActor in
-                    await self.handleITraceStop(sessionId: sessionId, lost: lost)
+                    if abandoned {
+                        await self.handleITraceAbandonment(sessionId: sessionId)
+                    } else {
+                        await self.handleITraceStop(sessionId: sessionId, lost: lost)
+                    }
                 }
                 return true
 
@@ -2153,7 +2158,7 @@ public final class ProcessNode: Identifiable {
         if watchedTraceStarts[trace.id] != nil {
             watchedTraceStarts[trace.id] = .failed(trace)
         }
-        _traceUpdates.yield(trace)
+        _traceUpdates.yield(.changed(trace))
 
         if let pending {
             Task { @MainActor in
@@ -2201,6 +2206,12 @@ public final class ProcessNode: Identifiable {
         await finalizeTrace(sessionId: sessionId, agentLost: lost)
     }
 
+    func handleITraceAbandonment(sessionId: String) async {
+        guard let pending = pendingTraces.removeValue(forKey: sessionId) else { return }
+        await discard(pending, sessionId: sessionId)
+        _traceUpdates.yield(.abandoned(pending.id))
+    }
+
     private func followUpdates(of pending: PendingTrace, sessionId: String) {
         Task { @MainActor [weak self] in
             for await update in pending.recorder.updates {
@@ -2219,7 +2230,7 @@ public final class ProcessNode: Identifiable {
 
     private func emitRunningTrace(_ pending: PendingTrace, progress: TraceRecorder.Progress) {
         _traceUpdates.yield(
-            ITrace(
+            .changed(ITrace(
                 id: pending.id,
                 sessionID: sessionID,
                 origin: pending.origin,
@@ -2232,7 +2243,7 @@ public final class ProcessNode: Identifiable {
                 dataSize: progress.dataSize,
                 lost: progress.missingRecords,
                 skipped: progress.skippedBytes
-            ))
+            )))
     }
 
     private func traceFile(id: UUID) -> BlobAppender? {
@@ -2273,7 +2284,7 @@ public final class ProcessNode: Identifiable {
             lost: recording.missingRecords,
             skipped: recording.skippedBytes
         )
-        _traceUpdates.yield(trace)
+        _traceUpdates.yield(.changed(trace))
     }
 
     private func cleanedUpFunctionCallCapture(id: UUID, metadataJSON: Data, dataSize: Int) async -> (metadataJSON: Data, dataSize: Int) {

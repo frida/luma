@@ -209,3 +209,8 @@ public struct ITrace: Codable, Identifiable, Sendable, FetchableRecord, Persista
         return trace
     }
 }
+
+public enum TraceUpdate: Sendable {
+    case changed(ITrace)
+    case abandoned(UUID)
+}

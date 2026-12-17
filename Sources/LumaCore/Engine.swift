@@ -3553,6 +3553,26 @@ public final class Engine {
         return serverSize
     }
 
+    private func recordTraceChange(_ trace: ITrace, of node: ProcessNode, sessionID: UUID) async {
+        var stored = trace
+        stored.sessionID = sessionID
+        await recordTraceUpdate(stored)
+        onSessionListChanged?(.traceUpdated(stored))
+        if case .failed = stored.status {
+            await stopArming(after: stored)
+        }
+        if let sid = collabSessionID(forNode: node) {
+            collaboration.enqueueUpsertTrace(sessionID: sid, trace: stored)
+            await uploadTraceDelta(stored, collabSessionID: sid)
+        }
+    }
+
+    private func forgetAbandonedTrace(id: UUID, sessionID: UUID) {
+        runningTraces[id] = nil
+        deleteITrace(id: id, sessionID: sessionID)
+        finalTraceWaiters.removeValue(forKey: id)?.forEach { $0.finish() }
+    }
+
     private func recordTraceUpdate(_ trace: ITrace) async {
         guard trace.isRunning else {
             let store = store
@@ -6505,17 +6525,12 @@ public func deleteCustomInstrument(_ defID: UUID) async {
 
         Task { @MainActor [weak self, weak node] in
             guard let node else { return }
-            for await trace in node.traceUpdates {
-                var stored = trace
-                stored.sessionID = sessionID
-                await self?.recordTraceUpdate(stored)
-                self?.onSessionListChanged?(.traceUpdated(stored))
-                if case .failed = stored.status {
-                    await self?.stopArming(after: stored)
-                }
-                if let sid = self?.collabSessionID(forNode: node) {
-                    self?.collaboration.enqueueUpsertTrace(sessionID: sid, trace: stored)
-                    await self?.uploadTraceDelta(stored, collabSessionID: sid)
+            for await update in node.traceUpdates {
+                switch update {
+                case .changed(let trace):
+                    await self?.recordTraceChange(trace, of: node, sessionID: sessionID)
+                case .abandoned(let id):
+                    self?.forgetAbandonedTrace(id: id, sessionID: sessionID)
                 }
             }
             self?.releaseFinalTraceWaiters(ofSession: sessionID)

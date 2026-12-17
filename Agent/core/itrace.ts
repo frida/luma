@@ -20,7 +20,13 @@ import { anchorModuleName, resolveAnchor, type AnchorJSON } from "./resolver.js"
 
 export type Origin =
     | { kind: "functionCall"; hookId: string; callIndex: number }
-    | { kind: "thread"; threadId: number; threadName: string | null };
+    | ThreadOrigin;
+
+export interface ThreadOrigin {
+    kind: "thread";
+    threadId: number;
+    threadName: string | null;
+}
 
 export type DrainMode = "system" | "in-agent";
 
@@ -37,6 +43,8 @@ export interface TraceOptions {
     probes: ProbeOptions;
     maxBytes?: number;
 }
+
+export type StartOptions = Pick<TraceOptions, "buffer" | "scope" | "registers">;
 
 export interface BufferOptions {
     capacity: number;
@@ -122,6 +130,7 @@ export class Trace {
     readonly origin: Origin;
 
     #bufferOptions: BufferOptions;
+    #startOptions: string;
     #scope: ResolvedScope | null;
     #registers: RegisterRecording;
     #buffer: TraceBuffer;
@@ -145,6 +154,7 @@ export class Trace {
         this.sessionId = opts.sessionId;
         this.origin = opts.origin;
         this.#bufferOptions = opts.buffer;
+        this.#startOptions = canonicalJSON(startOptionsOf(opts));
         this.#scope = (opts.scope !== null) ? resolveScope(opts.scope) : null;
         this.#registers = opts.registers;
         this.#post = opts.post;
@@ -184,7 +194,29 @@ export class Trace {
         }
     }
 
+    startedWith(options: StartOptions): boolean {
+        return canonicalJSON(startOptionsOf(options)) === this.#startOptions;
+    }
+
+    get hasRecorded(): boolean {
+        return this.#buffer.bytesWritten !== 0;
+    }
+
     stop(): void {
+        this.#close();
+        this.#postStop();
+    }
+
+    abandon(): void {
+        this.#close();
+        if (this.hasRecorded) {
+            this.#postStop();
+        } else {
+            this.#post("itrace:stop", { sessionId: this.sessionId, abandoned: true });
+        }
+    }
+
+    #close(): void {
         this.#stopped = true;
         if (this.#drainTimer !== null) {
             clearInterval(this.#drainTimer);
@@ -192,7 +224,9 @@ export class Trace {
         }
 
         this.#session.close();
+    }
 
+    #postStop(): void {
         if (this.#reader !== null) {
             this.#drainPending(this.#reader);
             this.#post("itrace:stop", { sessionId: this.sessionId, lost: this.#reader.lost });
@@ -463,6 +497,10 @@ function whyUnresolved(anchor: AnchorJSON): string {
     return (module !== null && Process.findModuleByName(module) === null)
         ? "its module is not loaded"
         : "its address could not be resolved";
+}
+
+function startOptionsOf({ buffer, scope, registers }: StartOptions): StartOptions {
+    return { buffer, scope, registers };
 }
 
 function canonicalJSON(value: unknown): string {
