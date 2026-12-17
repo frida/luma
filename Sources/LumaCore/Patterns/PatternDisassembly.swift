@@ -16,6 +16,9 @@ extension PatternVisualization.Disassembly {
         let r2 = await R2Core.create()
         await r2.config.set("log.quiet", bool: true)
         await r2.config.set("asm.arch", string: target.arch)
+        guard await r2.acceptedArchitecture == target.arch else {
+            throw PatternVisualizationError("This radare2 has no \(target.arch) disassembler.")
+        }
         await r2.config.set("asm.bits", int: target.bits)
         await r2.config.set("cfg.bigendian", bool: target.isBigEndian)
         let origin = "0x" + String(address, radix: 16)
@@ -86,6 +89,12 @@ private struct R2Target {
         "superh": ("sh", 32),
         "tricore": ("tricore", 32),
     ]
+}
+
+extension R2Core {
+    fileprivate var acceptedArchitecture: String? {
+        get async { await cmd("e asm.arch").output?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
 }
 
 extension String {

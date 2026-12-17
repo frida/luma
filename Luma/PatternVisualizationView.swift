@@ -377,6 +377,7 @@ private struct DisassemblyVisualizationView: View {
             case .failed(let message):
                 Text(message)
                     .foregroundStyle(.red)
+                    .fixedSize()
             }
         }
         .task {
