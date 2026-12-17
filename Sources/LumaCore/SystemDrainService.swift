@@ -2,8 +2,8 @@ import Frida
 
 /// Shared out-of-process itrace drainer. One script attached to the device's
 /// system session (PID 0) drains every target's ringbuffer, keyed by session
-/// id. task_for_pid capability is fixed per device, so a single denial
-/// disqualifies system draining for the whole device.
+/// id. Whether the system session can be had is fixed per device, so a single
+/// denial disqualifies system draining for the whole device.
 @MainActor
 public final class SystemDrainService {
     private let device: Device
@@ -77,6 +77,8 @@ public final class SystemDrainService {
         acquisition = nil
     }
 
+    private static let drainablePlatforms: Set<String> = ["darwin", "linux"]
+
     private func acquire() async -> Script? {
         let acquisition = self.acquisition ?? Task { await attachScript() }
         self.acquisition = acquisition
@@ -86,7 +88,7 @@ public final class SystemDrainService {
     private func attachScript() async -> Script? {
         do {
             guard let system = SystemParameters(raw: try await device.querySystemParameters()),
-                system.platform == "darwin",
+                Self.drainablePlatforms.contains(system.platform),
                 system.access == .full
             else {
                 return nil

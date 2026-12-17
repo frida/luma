@@ -1,11 +1,11 @@
 import { TraceBuffer, TraceBufferReader } from "frida-itrace";
+import { createLz4Encoder, type Lz4Encoder } from "../core/lz4.js";
 import { ProcessSymbolicator } from "../core/process-symbolicator.js";
 
 const DRAIN_CHUNK_SIZE = 16 * 1024 * 1024;
 const MAX_CHUNKS_PER_DRAIN = 4;
 const DRAIN_REPLY_BUDGET = 4 * 1024 * 1024;
 const FRAME_HEADER_SIZE = 8;
-const COMPRESSION_LZ4_RAW = 0x101;
 
 const readers = new Map<string, TraceBufferReader>();
 const trackedTargets = new Set<number>();
@@ -99,16 +99,7 @@ class FrameEncoder {
     #capacity = DRAIN_REPLY_BUDGET + FRAME_HEADER_SIZE + worstCaseBlockSize(DRAIN_CHUNK_SIZE);
     #frames = Memory.alloc(this.#capacity);
     #size = 0;
-    #scratch: NativePointer;
-    #encode: NativeFunction<number | UInt64, [NativePointer, number, NativePointer, number, NativePointer, number]>;
-
-    constructor() {
-        const compression = Module.load("/usr/lib/libcompression.dylib");
-        const scratchSize = new NativeFunction(compression.getExportByName("compression_encode_scratch_buffer_size"), "size_t", ["int"]);
-        this.#scratch = Memory.alloc(Number(scratchSize(COMPRESSION_LZ4_RAW)));
-        this.#encode = new NativeFunction(compression.getExportByName("compression_encode_buffer"), "size_t",
-            ["pointer", "size_t", "pointer", "size_t", "pointer", "int"]);
-    }
+    #encoder: Lz4Encoder = createLz4Encoder();
 
     hasRoomForChunk(): boolean {
         return this.#size < DRAIN_REPLY_BUDGET;
@@ -118,7 +109,7 @@ class FrameEncoder {
         const frame = this.#frames.add(this.#size);
         const block = frame.add(FRAME_HEADER_SIZE);
         const room = this.#capacity - this.#size - FRAME_HEADER_SIZE;
-        const blockSize = Number(this.#encode(block, room, chunk.unwrap(), chunk.byteLength, this.#scratch, COMPRESSION_LZ4_RAW));
+        const blockSize = this.#encoder.encode(block, room, chunk.unwrap(), chunk.byteLength);
         frame.writeU32(chunk.byteLength);
         frame.add(4).writeU32(blockSize);
         this.#size += FRAME_HEADER_SIZE + blockSize;
