@@ -27,10 +27,35 @@ struct SidebarView: View {
     var missionsExpansion: SidebarExpansion { engine.sidebarExpansion(of: .missions) }
     var chatsExpansion: SidebarExpansion { engine.sidebarExpansion(of: .chats) }
 
+    @State private var selectedItems: Set<SidebarItemID> = []
+    @State private var pendingRemoval: Set<RemovableItem> = []
+    @State private var isConfirmingRemoval = false
+
     var body: some View {
         ScrollViewReader { proxy in
             sidebarList
+                .environment(\.sidebarMultipleSelection, multipleSelection)
+                .onDeleteCommand { requestRemovalOfSelection() }
+                .confirmationDialog(
+                    removalConfirmation.heading,
+                    isPresented: $isConfirmingRemoval,
+                    titleVisibility: .visible
+                ) {
+                    Button(removalConfirmation.actionTitle, role: .destructive) { removePending() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    if let detail = removalConfirmation.detail {
+                        Text(detail)
+                    }
+                }
+                .onAppear {
+                    selectedItems = Set([selection].compactMap { $0 })
+                }
+                .onChange(of: selectedItems) { oldItems, newItems in
+                    followSelectedItems(from: oldItems, to: newItems)
+                }
                 .onChange(of: selection) { _, newSelection in
+                    followSelection(newSelection)
                     ensureVisible(newSelection, using: proxy)
                 }
                 .onChange(of: sessions.map(\.id)) { oldIDs, newIDs in
@@ -41,7 +66,7 @@ struct SidebarView: View {
     }
 
     private var sidebarList: some View {
-        List(selection: $selection) {
+        List(selection: $selectedItems) {
             Section {
                 SidebarNotebookRow()
                     .sidebarItemTag(SidebarItemID.notebook)
@@ -152,6 +177,67 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private var multipleSelection: SidebarMultipleSelection {
+        SidebarMultipleSelection(
+            items: selectedItems,
+            removal: removableSelection.map(engine.removalConfirmation(for:)),
+            requestRemoval: requestRemovalOfSelection
+        )
+    }
+
+    private var removalConfirmation: RemovalConfirmation {
+        engine.removalConfirmation(for: pendingRemoval)
+    }
+
+    private var removableSelection: Set<RemovableItem>? {
+        let removable = selectedItems.compactMap(\.removable)
+        guard !removable.isEmpty, removable.count == selectedItems.count else { return nil }
+        return Set(removable)
+    }
+
+    private func requestRemovalOfSelection() {
+        guard let removableSelection else { return }
+        pendingRemoval = removableSelection
+        isConfirmingRemoval = true
+    }
+
+    private func removePending() {
+        let removed = pendingRemoval
+        pendingRemoval = []
+        if let current = selection, Self.isRemoved(current, by: removed) {
+            selection = current.sessionID.flatMap { sessionID in
+                removed.contains(.session(sessionID)) ? nil : SidebarItemID.repl(sessionID)
+            } ?? .notebook
+        }
+        Task { await engine.remove(removed) }
+    }
+
+    private static func isRemoved(_ item: SidebarItemID, by removed: Set<RemovableItem>) -> Bool {
+        if let removable = item.removable, removed.contains(removable) {
+            return true
+        }
+        return item.sessionID.map { removed.contains(.session($0)) } ?? false
+    }
+
+    private func followSelectedItems(from oldItems: Set<SidebarItemID>, to newItems: Set<SidebarItemID>) {
+        let added = newItems.subtracting(oldItems)
+        if newItems.count == 1 {
+            selection = newItems.first
+        } else if added.count == 1 {
+            selection = added.first
+        }
+    }
+
+    private func followSelection(_ newSelection: SidebarItemID?) {
+        guard let newSelection else {
+            selectedItems = []
+            return
+        }
+        if !selectedItems.contains(newSelection) {
+            selectedItems = [newSelection]
+        }
     }
 
     private func expansionBinding(for section: SidebarSection) -> Binding<Bool> {
@@ -711,7 +797,7 @@ private struct SidebarSessionHeaderRow: View {
             }
         }
         .padding(.vertical, 4)
-        .contextMenu {
+        .sidebarContextMenu(for: .session(session.id)) {
             if !engine.localUserHosts(session.id) {
                 if engine.canTakeHosting(session) {
                     Button {
@@ -1081,7 +1167,7 @@ private struct SidebarInstrumentRow: View {
         .font(.callout)
         .contentShape(Rectangle())
         .opacity(instance.state == .enabled ? 1 : 0.3)
-        .contextMenu {
+        .sidebarContextMenu(for: .instrument(session.id, instance.id)) {
             Button {
                 let newState: LumaCore.InstrumentState = instance.state == .enabled ? .disabled : .enabled
                 Task { @MainActor in
@@ -1160,7 +1246,7 @@ private struct SidebarInsightRow: View {
         .contentShape(Rectangle())
         .padding(.leading, sidebarChildIndent)
         .help(insight.anchor.displayString)
-        .contextMenu {
+        .sidebarContextMenu(for: .insight(session.id, insight.id)) {
             Button {
                 renameDraft = engine.displayTitle(for: insight)
                 isRenaming = true
@@ -1243,7 +1329,7 @@ private struct SidebarITraceRow: View {
         .font(.callout)
         .contentShape(Rectangle())
         .padding(.leading, sidebarChildIndent)
-        .contextMenu {
+        .sidebarContextMenu(for: .itrace(session.id, trace.id)) {
             Button(role: .destructive) {
                 isShowingDeleteConfirm = true
             } label: {

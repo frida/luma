@@ -223,6 +223,21 @@ final class MainWindow: InstrumentUIHost {
                 return id
             }
         }
+
+        var removable: RemovableItem? {
+            switch self {
+            case .session(let id):
+                return .session(id)
+            case .instrument(let sessionID, let instrumentID):
+                return .instrument(sessionID: sessionID, instrumentID: instrumentID)
+            case .insight(let sessionID, let insightID):
+                return .insight(sessionID: sessionID, insightID: insightID)
+            case .itrace(let sessionID, let traceID):
+                return .trace(sessionID: sessionID, traceID: traceID)
+            case .moduleGroup, .moduleChild, .threadGroup, .threadChild, .repl, .files, .instrumentChild:
+                return nil
+            }
+        }
     }
 
     init(app: Gtk.Application, application: LumaApplication, document: LumaDocument) {
@@ -1504,7 +1519,7 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func buildSessionsSection() -> Box {
-        sessionsList.selectionMode = .single
+        sessionsList.selectionMode = .multiple
         sessionsList.add(cssClass: "navigation-sidebar")
         sessionsList.add(cssClass: "luma-tight-sidebar")
         sessionsList.add(cssClass: "sidebar-sessions")
@@ -1555,6 +1570,16 @@ final class MainWindow: InstrumentUIHost {
                 }
             }
         }
+
+        let keys = EventControllerKey()
+        keys.onKeyPressed { [weak self] _, keyval, _, _ in
+            MainActor.assumeIsolated {
+                guard let self, Int32(keyval) == Gdk.keyDelete, !self.selectedSessionsRows.isEmpty else { return false }
+                self.confirmRemovalOfSelectedSessionsRows()
+                return true
+            }
+        }
+        sessionsList.add(controller: keys)
 
         let headerLabel = Label(str: "Sessions (0)")
         headerLabel.halign = .start
@@ -3661,6 +3686,9 @@ final class MainWindow: InstrumentUIHost {
     private func selectSessionsRow<T: ListBoxRowProtocol>(_ row: T) {
         let wasGuarded = isReconcilingSidebar
         isReconcilingSidebar = true
+        if !row.isSelected {
+            sessionsList.unselectAll()
+        }
         sessionsList.select(row: row)
         if !wasGuarded {
             isReconcilingSidebar = false
@@ -4492,6 +4520,7 @@ final class MainWindow: InstrumentUIHost {
     }
 
     private func presentSessionContextMenu(anchor: Widget, x: Double, y: Double, session: LumaCore.ProcessSession) {
+        if presentSelectionContextMenu(including: .session(session.id), anchor: anchor, x: x, y: y) { return }
         let node = engine?.node(forSessionID: session.id)
         if engine?.localUserHosts(session.id) == false {
             var hosting: [ContextMenu.Item] = []
@@ -4704,6 +4733,8 @@ final class MainWindow: InstrumentUIHost {
         y: Double,
         instrument: LumaCore.InstrumentInstance
     ) {
+        let row = SessionsRow.instrument(sessionID: instrument.sessionID, instrumentID: instrument.id)
+        if presentSelectionContextMenu(including: row, anchor: anchor, x: x, y: y) { return }
         let toggleLabel = instrument.state == .enabled ? "Disable" : "Enable"
         ContextMenu.present([
             [.init(toggleLabel) { [weak self] in self?.toggleInstrument(instrument) }],
@@ -4734,6 +4765,8 @@ final class MainWindow: InstrumentUIHost {
         insight: LumaCore.AddressInsight
     ) {
         guard let engine else { return }
+        let row = SessionsRow.insight(sessionID: insight.sessionID, insightID: insight.id)
+        if presentSelectionContextMenu(including: row, anchor: anchor, x: x, y: y) { return }
         let isAttached = engine.node(forSessionID: insight.sessionID) != nil
         ContextMenu.present([
             [.init("Rename…") { [weak self] in self?.presentRenameInsight(insight) }],
@@ -4798,6 +4831,8 @@ final class MainWindow: InstrumentUIHost {
         y: Double,
         trace: LumaCore.ITrace
     ) {
+        let row = SessionsRow.itrace(sessionID: trace.sessionID, traceID: trace.id)
+        if presentSelectionContextMenu(including: row, anchor: anchor, x: x, y: y) { return }
         ContextMenu.present([
             [.init("Delete Trace", destructive: true) { [weak self] in self?.confirmDeleteTrace(trace) }],
         ], at: anchor, x: x, y: y)
@@ -4817,6 +4852,50 @@ final class MainWindow: InstrumentUIHost {
                 } catch {
                     self.showToast("Kill failed: \(error)")
                 }
+            }
+        }
+    }
+
+    private func presentSelectionContextMenu(including row: SessionsRow, anchor: Widget, x: Double, y: Double) -> Bool {
+        let selected = selectedSessionsRows
+        guard selected.count > 1, selected.contains(row), let engine else { return false }
+        let removable = Self.removable(selected)
+        let title = removable.map { engine.removalConfirmation(for: $0).actionTitle } ?? "Delete \(selected.count) Items"
+        ContextMenu.present([
+            [.init(title, destructive: true, enabled: removable != nil) { [weak self] in self?.confirmRemovalOfSelectedSessionsRows() }],
+        ], at: anchor, x: x, y: y)
+        return true
+    }
+
+    private var selectedSessionsRows: [SessionsRow] {
+        sessionsRowKinds.indices.compactMap { index in
+            sessionsList.getRowAt(index: index)?.isSelected == true ? sessionsRowKinds[index] : nil
+        }
+    }
+
+    private static func removable(_ rows: [SessionsRow]) -> Set<RemovableItem>? {
+        let removable = rows.compactMap(\.removable)
+        guard !removable.isEmpty, removable.count == rows.count else { return nil }
+        return Set(removable)
+    }
+
+    private func confirmRemovalOfSelectedSessionsRows() {
+        guard let engine, let items = Self.removable(selectedSessionsRows) else { return }
+        let confirmation = engine.removalConfirmation(for: items)
+        confirmDestructive(
+            message: confirmation.heading,
+            detail: confirmation.detail,
+            destructiveLabel: confirmation.actionTitle
+        ) { [weak self] in
+            Task { @MainActor in
+                await engine.remove(items)
+                guard let self else { return }
+                if case .instrument(let sessionID, let instrumentID) = self.selection,
+                    items.contains(.instrument(sessionID: sessionID, instrumentID: instrumentID))
+                {
+                    self.select(.session(sessionID))
+                }
+                self.showToast("Deleted \(confirmation.summary)")
             }
         }
     }
