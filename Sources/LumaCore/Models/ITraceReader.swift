@@ -511,6 +511,40 @@ public struct TraceFunctionCalls: RandomAccessCollection, Sendable {
         return position
     }
 
+    func ownEntryCounts() -> [UInt32] {
+        var counts = indices.map { UInt32(entryCount(ofCallAt: $0)) }
+        for position in indices {
+            if let parent = parent(ofCallAt: position) {
+                counts[parent] -= UInt32(entryCount(ofCallAt: position))
+            }
+        }
+        return counts
+    }
+
+    func functionTotals(ownEntryCounts: [UInt32]) -> [TraceFunctionTotals] {
+        var totals: [Int: TraceFunctionTotals] = [:]
+        var activeCounts: [Int: Int] = [:]
+        var open: [(end: Int, nameID: Int)] = []
+        for position in indices {
+            let call = self[position]
+            while let innermost = open.last, innermost.end <= call.startIndex {
+                activeCounts[innermost.nameID]! -= 1
+                open.removeLast()
+            }
+            let nameID = functionNameID(ofCallAt: position)
+            var functionTotals = totals[nameID] ?? TraceFunctionTotals(nameID: nameID)
+            functionTotals.callCount += 1
+            functionTotals.ownEntryCount += Int(ownEntryCounts[position])
+            if activeCounts[nameID, default: 0] == 0 {
+                functionTotals.totalEntryCount += call.entryCount
+            }
+            totals[nameID] = functionTotals
+            activeCounts[nameID, default: 0] += 1
+            open.append((call.endIndex, nameID))
+        }
+        return Array(totals.values)
+    }
+
     private func visitCalls(containing entryIndex: Int, startingIn starts: Range<Int>, minimumEntryCount: Int, _ body: (Int) -> Void) {
         var position = index(containing: entryIndex)
         while let call = position, start(ofCallAt: call) >= starts.lowerBound {
@@ -552,6 +586,13 @@ public struct TraceFunctionCalls: RandomAccessCollection, Sendable {
         }
         return low
     }
+}
+
+struct TraceFunctionTotals {
+    let nameID: Int
+    var callCount = 0
+    var ownEntryCount = 0
+    var totalEntryCount = 0
 }
 
 public enum BlockTerminator: Int, Codable, Sendable {

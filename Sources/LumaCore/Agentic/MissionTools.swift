@@ -3478,8 +3478,8 @@ public enum MissionTools {
             }
             let topN = (invocation.args["top_n"] as? Int) ?? 10
             let calls = reader.functionCalls
-            let ownEntryCounts = ownEntryCounts(of: calls)
-            let topFunctions = functionTotals(of: calls, ownEntryCounts: ownEntryCounts)
+            let ownEntryCounts = calls.ownEntryCounts()
+            let topFunctions = calls.functionTotals(ownEntryCounts: ownEntryCounts)
                 .sorted { $0.ownEntryCount > $1.ownEntryCount }
                 .prefix(topN)
                 .map { totals -> [String: Any] in
@@ -3932,47 +3932,6 @@ public enum MissionTools {
     private static func openTrace(_ traceID: UUID, sessionID: UUID, in engine: Engine) async -> ITraceReader? {
         guard let trace = engine.tracesBySession[sessionID]?.first(where: { $0.id == traceID }) else { return nil }
         return try? await engine.openTrace(trace)
-    }
-
-    private static func ownEntryCounts(of calls: TraceFunctionCalls) -> [UInt32] {
-        var counts = calls.indices.map { UInt32(calls.entryCount(ofCallAt: $0)) }
-        for position in calls.indices {
-            if let parent = calls.parent(ofCallAt: position) {
-                counts[parent] -= UInt32(calls.entryCount(ofCallAt: position))
-            }
-        }
-        return counts
-    }
-
-    private static func functionTotals(of calls: TraceFunctionCalls, ownEntryCounts: [UInt32]) -> [FunctionTotals] {
-        var totals: [Int: FunctionTotals] = [:]
-        var activeCounts: [Int: Int] = [:]
-        var open: [(end: Int, nameID: Int)] = []
-        for position in calls.indices {
-            let call = calls[position]
-            while let innermost = open.last, innermost.end <= call.startIndex {
-                activeCounts[innermost.nameID]! -= 1
-                open.removeLast()
-            }
-            let nameID = calls.functionNameID(ofCallAt: position)
-            var functionTotals = totals[nameID] ?? FunctionTotals(nameID: nameID)
-            functionTotals.callCount += 1
-            functionTotals.ownEntryCount += Int(ownEntryCounts[position])
-            if activeCounts[nameID, default: 0] == 0 {
-                functionTotals.totalEntryCount += call.entryCount
-            }
-            totals[nameID] = functionTotals
-            activeCounts[nameID, default: 0] += 1
-            open.append((call.endIndex, nameID))
-        }
-        return Array(totals.values)
-    }
-
-    private struct FunctionTotals {
-        let nameID: Int
-        var callCount = 0
-        var ownEntryCount = 0
-        var totalEntryCount = 0
     }
 
     private static func longestCalls(in calls: TraceFunctionCalls, limit: Int) -> [Int] {
