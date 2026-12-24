@@ -323,6 +323,8 @@ private struct SidebarChatsRow: View {
             }
             SidebarSectionDisclosure(isExpanded: isExpanded, title: "chats", onToggle: onToggle)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { onToggle() }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("sidebar.chats")
     }

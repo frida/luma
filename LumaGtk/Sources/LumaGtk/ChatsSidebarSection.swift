@@ -69,6 +69,12 @@ final class ChatsSidebarSection {
         headerRow.set(child: heading)
         headerRow.selectable = false
         headerRow.activatable = false
+        let click = GestureClick()
+        click.set(button: 1)
+        click.onReleased { [weak self] _, _, _, _ in
+            MainActor.assumeIsolated { self?.toggleExpansion() }
+        }
+        headerRow.add(controller: click)
         listBox.append(child: headerRow)
 
         follow()
