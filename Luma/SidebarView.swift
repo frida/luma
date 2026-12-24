@@ -503,10 +503,14 @@ private struct SidebarChatRow: View {
     }
 
     private func subjectUnavailable(_ subject: ObjectChatSubjectPlace) -> Bool {
-        if case .instruction(let place) = subject {
-            return place.unavailableReason != nil
+        switch subject {
+        case .instruction(let place):
+            place.unavailableReason != nil
+        case .trace(let place):
+            place.unavailableReason != nil
+        case .project, .object:
+            false
         }
-        return false
     }
 
     private func showSubject(_ subject: ObjectChatSubjectPlace) {
@@ -550,6 +554,8 @@ private struct SidebarChatRow: View {
             [place.anchor.displayString, place.sessionName].compactMap { $0 }.joined(separator: " · ")
         case .object(_, let label):
             if case .object(_, _, _, let className, _, _) = chat.subject { "\(className) · \(label)" } else { label }
+        case .trace(let place):
+            [place.address.map(HexAddress.string), place.traceName, place.sessionName].compactMap { $0 }.joined(separator: " · ")
         }
     }
 

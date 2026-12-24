@@ -4686,6 +4686,16 @@ public final class Engine {
         )
     }
 
+    func place(ofTrace traceID: UUID, in sessionID: UUID, at address: UInt64?) -> ObjectChatTracePlace {
+        ObjectChatTracePlace(
+            sessionID: sessionID,
+            traceID: traceID,
+            address: address,
+            traceName: tracesBySession[sessionID]?.first { $0.id == traceID }?.displayName,
+            sessionName: sessions.first { $0.id == sessionID }?.processName
+        )
+    }
+
     public func presence(ofSession sessionID: UUID) -> SessionPresence {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return .unknown }
         return session.phase == .attached ? .attached : .detached

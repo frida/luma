@@ -1,7 +1,7 @@
 enum PharoSessionBindings {
     static let source = """
         | session modules module functions function hook call instructions instruction blocks block pointer threads thread radare flags flag
-          references reference |
+          references reference trace traceInstruction |
         session := LumaSession.
         session compile: 'id
             ^ self at: #id'.
@@ -1082,6 +1082,57 @@ enum PharoSessionBindings {
             ^ self pointer hex'.
         reference compile: 'printOn: aStream
             aStream nextPutAll: kind; nextPutAll: '' from ''; nextPutAll: self fromString; nextPutAll: '' in ''; nextPutAll: functionName'.
+
+        session compile: 'traceWithID: anID
+            ^ LumaTrace in: self id: anID'.
+        trace := Object << #LumaTrace
+            slots: { #session. #id };
+            package: 'Luma';
+            install.
+        trace class compile: 'in: aSession id: anID
+            ^ self new setSession: aSession id: anID; yourself'.
+        trace compile: 'setSession: aSession id: anID
+            session := aSession.
+            id := anID'.
+        trace compile: 'session ^ session'.
+        trace compile: 'id ^ id'.
+        trace compile: 'overview
+            ^ session request: { #op -> ''trace_overview''. #trace -> id }'.
+        trace compile: 'instructionAt: anAddress
+            ^ LumaTraceInstruction in: self at: anAddress'.
+        trace compile: 'printOn: aStream
+            aStream nextPutAll: ''trace ''; nextPutAll: id'.
+        trace compile: 'gtOverviewFor: aView
+            <gtView>
+            ^ aView text
+                title: ''Overview'';
+                priority: 1;
+                text: [ self overview ]'.
+
+        traceInstruction := Object << #LumaTraceInstruction
+            slots: { #trace. #address };
+            package: 'Luma';
+            install.
+        traceInstruction class compile: 'in: aTrace at: anAddress
+            ^ self new setTrace: aTrace address: anAddress; yourself'.
+        traceInstruction compile: 'setTrace: aTrace address: anAddress
+            trace := aTrace.
+            address := anAddress'.
+        traceInstruction compile: 'trace ^ trace'.
+        traceInstruction compile: 'address ^ address'.
+        traceInstruction compile: 'session ^ trace session'.
+        traceInstruction compile: 'pointer
+            ^ self session pointer: address'.
+        traceInstruction compile: 'overview
+            ^ self session request: { #op -> ''trace_instruction_overview''. #trace -> trace id. #address -> address }'.
+        traceInstruction compile: 'printOn: aStream
+            aStream nextPutAll: self pointer hex; nextPutAll: '' in ''; print: trace'.
+        traceInstruction compile: 'gtOverviewFor: aView
+            <gtView>
+            ^ aView text
+                title: ''Overview'';
+                priority: 1;
+                text: [ self overview ]'.
         session
         """
 }

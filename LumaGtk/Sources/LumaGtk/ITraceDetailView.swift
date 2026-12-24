@@ -8,6 +8,7 @@ import LumaCore
 @MainActor
 final class ITraceDetailView {
     let widget: Box
+    var onOpenChat: (Foundation.UUID) -> Void = { _ in }
 
     private var trace: ITrace
     private let otherTraces: [ITrace]
@@ -27,6 +28,7 @@ final class ITraceDetailView {
     private let lostSeparator: Label
     private let lostLabel: Label
     private let stopButton: Button
+    private let chatButton: Button
     private let compareButton: Button
     private var comparisonPicker: ComparisonPicker?
     private var reader: ITraceReader?
@@ -198,6 +200,10 @@ final class ITraceDetailView {
         }
         headerRow.append(child: stopButton)
 
+        chatButton = Button(label: "Chat")
+        chatButton.valign = .center
+        headerRow.append(child: chatButton)
+
         compareButton = Button(label: "Compare\u{2026}")
         compareButton.valign = .center
         compareButton.sensitive = false
@@ -243,6 +249,12 @@ final class ITraceDetailView {
 
         moduleList.onChoose = { [weak self] function in
             self?.selectCall(function.firstCall)
+        }
+
+        chatButton.onClicked { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.presentChats()
+            }
         }
 
         compareButton.onClicked { [weak self] _ in
@@ -448,6 +460,9 @@ final class ITraceDetailView {
         view.onNavigate = { [weak self] step in
             self?.navigate(step)
         }
+        view.onChat = { [weak self] address in
+            self?.startChat(aboutInstructionAt: address)
+        }
         return view
     }
 
@@ -515,6 +530,39 @@ final class ITraceDetailView {
             browser.graph.focus()
         case .list:
             browser.entries.focus()
+        }
+    }
+
+    private func presentChats() {
+        let chats = engine.objectChats
+        let found = chats.chats(aboutTrace: trace.id)
+        guard !found.isEmpty else {
+            startChat(aboutInstructionAt: nil)
+            return
+        }
+        let titled: [ContextMenu.Item] = found.map { chat in
+            .init(chats.displayTitle(of: chat)) { [weak self] in self?.onOpenChat(chat.id) }
+        }
+        let newChat: [ContextMenu.Item] = [.init("New Chat about This Trace") { [weak self] in self?.startChat(aboutInstructionAt: nil) }]
+        ContextMenu.present([titled, newChat], at: chatButton, x: 0, y: Double(chatButton.height))
+    }
+
+    private func startChat(aboutInstructionAt address: UInt64?) {
+        let chats = engine.objectChats
+        let traceID = trace.id
+        let sessionID = sessionID
+        Task { @MainActor [weak self] in
+            do {
+                let started =
+                    if let address {
+                        try await chats.start(aboutInstructionAt: address, inTrace: traceID, in: sessionID)
+                    } else {
+                        try await chats.start(aboutTrace: traceID, in: sessionID)
+                    }
+                self?.onOpenChat(started.chat.id)
+            } catch {
+                AddressActionMenu.errorReporter?("Can\u{2019}t start a chat: \(error.localizedDescription)")
+            }
         }
     }
 

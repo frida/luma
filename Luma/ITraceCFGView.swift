@@ -36,6 +36,7 @@ struct ITraceCFGView: NSViewRepresentable {
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?
+    var onChat: ((UInt64) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> CFGContainerView {
@@ -83,6 +84,7 @@ struct ITraceCFGView: NSViewRepresentable {
         coordinator.engine = engine
         coordinator.sessionID = sessionID
         coordinator.onNavigate = onNavigate
+        coordinator.onChat = onChat
         coordinator.functionEntries = functionEntries
         coordinator.callees = callees
         coordinator.traceMarks = traceMarks
@@ -512,6 +514,7 @@ extension ITraceCFGView {
         var engine: Engine?
         var sessionID: UUID?
         var onNavigate: ((SidebarItemID) -> Void)?
+        var onChat: ((UInt64) -> Void)?
         var functionEntries: Set<UInt64> = []
         var callees: [CFGGraph.NodeKey: CFGCallee] = [:]
         var traceMarks = TraceMarks.empty
@@ -1026,6 +1029,10 @@ extension ITraceCFGView {
                         }
                     })
                 }
+            }
+            if let onChat {
+                menu.addItem(.separator())
+                menu.addItem(menuItem("Chat about This Instruction") { onChat(address) })
             }
             return menu
         }
@@ -1596,6 +1603,7 @@ struct ITraceCFGView: View {
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?
+    var onChat: ((UInt64) -> Void)?
 
     var body: some View {
         VStack(spacing: 12) {

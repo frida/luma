@@ -132,11 +132,19 @@ public final class ObjectChats {
             .instruction(engine!.place(ofInstructionChat: chat.id, sessionID: sessionID, anchor: anchor))
         case .object(let origin, let label, _, _, _, _):
             .object(origin: origin, label: label)
+        case .trace(let sessionID, let traceID):
+            .trace(engine!.place(ofTrace: traceID, in: sessionID, at: nil))
+        case .traceInstruction(let sessionID, let traceID, let address):
+            .trace(engine!.place(ofTrace: traceID, in: sessionID, at: address))
         }
     }
 
     public func chats(aboutInstructionAt address: UInt64, in sessionID: UUID) -> [ObjectChat] {
         (engine!.addressAnnotations[sessionID]?[address]?.chatIDs ?? []).compactMap { chatID in chats.first { $0.id == chatID } }
+    }
+
+    public func chats(aboutTrace traceID: UUID) -> [ObjectChat] {
+        listed.filter { $0.subject.traceID == traceID }
     }
 
     public func displayTitle(of chat: ObjectChat) -> String {
@@ -151,7 +159,15 @@ public final class ObjectChats {
             return Self.chatAboutChat(titled: printString)
         case .object(_, _, _, _, let printString, _):
             return "Chat about \(Self.short(Self.withoutAddress(printString)))"
+        case .trace(let sessionID, let traceID):
+            return "Chat about \(traceName(traceID, in: sessionID))"
+        case .traceInstruction(let sessionID, let traceID, let address):
+            return "Chat about \(HexAddress.string(address)) in \(traceName(traceID, in: sessionID))"
         }
+    }
+
+    private func traceName(_ traceID: UUID, in sessionID: UUID) -> String {
+        Self.short(engine!.place(ofTrace: traceID, in: sessionID, at: nil).traceName ?? "a trace")
     }
 
     func displayTitle(ofChatWithID chatID: UUID) -> String? {
@@ -276,10 +292,30 @@ public final class ObjectChats {
     {
         let image = try await image(of: UUID())
         let instruction = try await image.rebuildInstruction(sessionID: sessionID, anchor: anchor)
-        let snapshot = try await PharoSnapshot.capture(of: instruction, using: image.runtime)
-        let chat = chat(about: instruction, subject: .instruction(sessionID: sessionID, anchor: anchor), id: image.chatID)
-        let started = try await begin(chat, about: instruction, snapshot: snapshot, in: image)
-        try await image.runtime.release(instruction)
+        return try await begin(.instruction(sessionID: sessionID, anchor: anchor), about: instruction, in: image)
+    }
+
+    public func start(aboutTrace traceID: UUID, in sessionID: UUID) async throws -> (chat: ObjectChat, column: PharoObject) {
+        let image = try await image(of: UUID())
+        return try await begin(.trace(sessionID: sessionID, traceID: traceID), about: try await image.rebuildTrace(traceID, in: sessionID), in: image)
+    }
+
+    public func start(aboutInstructionAt address: UInt64, inTrace traceID: UUID, in sessionID: UUID) async throws -> (
+        chat: ObjectChat, column: PharoObject
+    ) {
+        let image = try await image(of: UUID())
+        let instruction = try await image.rebuildTraceInstruction(at: address, inTrace: traceID, in: sessionID)
+        return try await begin(.traceInstruction(sessionID: sessionID, traceID: traceID, address: address), about: instruction, in: image)
+    }
+
+    private func begin(
+        _ subject: ObjectChat.Subject,
+        about object: PharoObject,
+        in image: ObjectChatImage
+    ) async throws -> (chat: ObjectChat, column: PharoObject) {
+        let snapshot = try await PharoSnapshot.capture(of: object, using: image.runtime)
+        let started = try await begin(chat(about: object, subject: subject, id: image.chatID), about: object, snapshot: snapshot, in: image)
+        try await image.runtime.release(object)
         return started
     }
 
@@ -472,7 +508,7 @@ public final class ObjectChats {
     private func toolContext(of chat: ObjectChat) -> Set<ToolNeed> {
         switch chat.subject {
         case .project: [.chatObjects, .project, .session]
-        case .instruction, .object: chat.sessionID == nil ? [.chatObjects] : [.chatObjects, .session]
+        case .instruction, .object, .trace, .traceInstruction: chat.sessionID == nil ? [.chatObjects] : [.chatObjects, .session]
         }
     }
 
@@ -484,7 +520,9 @@ public final class ObjectChats {
         }
         let subject = Self.promptSubject(of: chat, stored: thread.objects.first { $0.objectID == "o1" }, slots: slots)
         let instruction = await instructionContext(of: chat)
-        return ObjectChatSystemPrompt.build(for: chat, subject: subject, instruction: instruction, objects: thread.objects)
+        let traceOverview = await traceOverview(of: chat)
+        return ObjectChatSystemPrompt.build(
+            for: chat, subject: subject, instruction: instruction, traceOverview: traceOverview, objects: thread.objects)
     }
 
     private static func promptSubject(
@@ -500,12 +538,32 @@ public final class ObjectChats {
         case .object(_, _, _, let className, let printString, let snapshot):
             return ObjectChatSystemPrompt.Subject(
                 className: className, printString: printString, views: snapshot?.views.map(\.title) ?? [], slots: slots)
+        case .trace(_, let traceID):
+            return ObjectChatSystemPrompt.Subject(
+                className: stored?.className ?? "LumaTrace", printString: stored?.printString ?? "trace \(traceID.uuidString)",
+                views: stored?.snapshot?.views.map(\.title) ?? [], slots: slots)
+        case .traceInstruction(_, let traceID, let address):
+            return ObjectChatSystemPrompt.Subject(
+                className: stored?.className ?? "LumaTraceInstruction",
+                printString: stored?.printString ?? "\(HexAddress.string(address)) in trace \(traceID.uuidString)",
+                views: stored?.snapshot?.views.map(\.title) ?? [], slots: slots)
         }
     }
 
     private func instructionContext(of chat: ObjectChat) async -> InstructionContext? {
         guard case .instruction(let sessionID, let anchor) = chat.subject else { return nil }
         return await engine!.instructionContext(sessionID: sessionID, anchor: anchor)
+    }
+
+    private func traceOverview(of chat: ObjectChat) async -> String? {
+        switch chat.subject {
+        case .trace(let sessionID, let traceID):
+            try? await engine!.traceOverview(sessionID: sessionID, traceID: traceID)
+        case .traceInstruction(let sessionID, let traceID, let address):
+            try? await engine!.traceInstructionOverview(sessionID: sessionID, traceID: traceID, address: address)
+        case .project, .instruction, .object:
+            nil
+        }
     }
 
     private func history(of chatID: UUID) -> [LLMMessage] {
@@ -1317,6 +1375,10 @@ public final class ObjectChats {
             subject = try await image.project()
         case .instruction(let sessionID, let anchor):
             subject = try await image.rebuildInstruction(sessionID: sessionID, anchor: anchor)
+        case .trace(let sessionID, let traceID):
+            subject = try await image.rebuildTrace(traceID, in: sessionID)
+        case .traceInstruction(let sessionID, let traceID, let address):
+            subject = try await image.rebuildTraceInstruction(at: address, inTrace: traceID, in: sessionID)
         case .object:
             return
         }

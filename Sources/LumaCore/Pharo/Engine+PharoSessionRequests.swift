@@ -41,6 +41,11 @@ extension Engine {
             return NSNull()
         case "evaluate_js":
             return try await node().evaluateJavaScript(try pharoArgument("source", of: request)).pharoJSON
+        case "trace_overview":
+            return try await traceOverview(sessionID: try pharoSessionID(of: request), traceID: try pharoTraceID(of: request))
+        case "trace_instruction_overview":
+            return try await traceInstructionOverview(
+                sessionID: try pharoSessionID(of: request), traceID: try pharoTraceID(of: request), address: try pharoAddress(of: request))
         case "read_memory":
             return Data(try await readMemoryForPharo(request)).base64EncodedString()
         case "write_memory":
@@ -109,6 +114,11 @@ extension Engine {
             return try await memoryReader(forSessionID: sessionID).read(at: address, count: count)
         }
         return try await node.readRemoteMemory(at: address, count: count)
+    }
+
+    private func pharoTraceID(of request: [String: Any]) throws -> UUID {
+        guard let id = UUID(uuidString: try pharoArgument("trace", of: request)) else { throw PharoAsyncBridgeError.missingArgument("trace") }
+        return id
     }
 
     private func pharoModule(of request: [String: Any]) throws -> ProcessModule {

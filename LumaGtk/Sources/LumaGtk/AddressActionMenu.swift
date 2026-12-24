@@ -37,7 +37,8 @@ enum AddressActionMenu {
         copyLabel: String = "Copy",
         includeDisassembly: Bool = true,
         context: AddressContext = AddressContext(),
-        facts: AddressFacts? = nil
+        facts: AddressFacts? = nil,
+        extraSections: [[ContextMenu.Item]] = []
     ) {
         let gesture = GestureClick()
         gesture.set(button: 3)
@@ -47,7 +48,7 @@ enum AddressActionMenu {
                 _ = gesture.set(state: .claimed)
                 present(
                     at: gesture.widget, x: x, y: y, engine: engine, sessionID: sessionID, address: address, value: value,
-                    copyLabel: copyLabel, includeDisassembly: includeDisassembly, context: context, facts: facts)
+                    copyLabel: copyLabel, includeDisassembly: includeDisassembly, context: context, facts: facts, extraSections: extraSections)
             }
         }
         anchor.add(controller: gesture)

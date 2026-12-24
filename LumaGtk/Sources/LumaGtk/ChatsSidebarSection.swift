@@ -157,9 +157,11 @@ final class ChatsSidebarSection {
         switch (subject, chat.subject) {
         case (.instruction(let place), _):
             [place.anchor.displayString, place.sessionName].compactMap { $0 }.joined(separator: " \u{00B7} ")
+        case (.trace(let place), _):
+            [place.address.map(HexAddress.string), place.traceName, place.sessionName].compactMap { $0 }.joined(separator: " \u{00B7} ")
         case (_, .object(_, let label, _, let className, _, _)):
             "\(className) \u{00B7} \(label)"
-        case (_, .project), (_, .instruction):
+        case (_, .project), (_, .instruction), (_, .trace), (_, .traceInstruction):
             "Project"
         }
     }

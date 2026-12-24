@@ -21,6 +21,7 @@ final class ITraceCFGView {
     var onSelect: (Int) -> Void = { _ in }
     var onActivateCall: (Int) -> Void = { _ in }
     var onNavigate: (CallStep) -> Void = { _ in }
+    var onChat: (UInt64) -> Void = { _ in }
 
     private var reader: ITraceReader
     private let engine: Engine
@@ -538,7 +539,8 @@ final class ITraceCFGView {
                     copyLabel: "Copy Address",
                     includeDisassembly: false,
                     context: AddressContext(kind: .code),
-                    facts: AddressFacts(mapping: .executable, isFunctionStart: address == functionEntry))
+                    facts: AddressFacts(mapping: .executable, isFunctionStart: address == functionEntry),
+                    extraSections: [[.init("Chat about This Instruction") { [weak self] in self?.onChat(address) }]])
             }
         }
         nodeInstructionRows[key] = rows

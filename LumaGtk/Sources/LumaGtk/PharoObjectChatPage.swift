@@ -576,6 +576,8 @@ final class PharoObjectChatPage {
         switch subject {
         case .instruction(let place):
             place.unavailableReason ?? subjectUnavailableReason
+        case .trace(let place):
+            place.unavailableReason
         case .project, .object:
             nil
         }
@@ -585,9 +587,11 @@ final class PharoObjectChatPage {
         switch (subject, chat.subject) {
         case (.instruction(let place), _):
             "About the instruction at \(place.anchor.displayString) in \(place.sessionName ?? "a session not in this project")"
+        case (.trace(let place), _):
+            "About \(place.address.map { "the instruction at \(HexAddress.string($0)) in " } ?? "")\(place.traceName ?? "a trace not in this project")"
         case (_, .object(_, let label, _, _, let printString, _)):
             "About \(printString), from \(label)"
-        case (_, .project), (_, .instruction):
+        case (_, .project), (_, .instruction), (_, .trace), (_, .traceInstruction):
             "About the project"
         }
     }

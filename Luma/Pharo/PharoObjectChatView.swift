@@ -115,6 +115,8 @@ struct PharoObjectChatView: View {
         switch subject {
         case .instruction(let place):
             place.unavailableReason ?? subjectUnavailableReason
+        case .trace(let place):
+            place.unavailableReason
         case .project, .object:
             nil
         }
@@ -124,6 +126,8 @@ struct PharoObjectChatView: View {
         switch (subject, chat.subject) {
         case (.instruction(let place), _):
             "An instruction in \(place.sessionName ?? "a session not in this project")"
+        case (.trace(let place), _):
+            "\(place.address == nil ? "A trace" : "An instruction in a trace") of \(place.sessionName ?? "a session not in this project")"
         case (.object(_, let label), .object):
             "From \(label)"
         case (.project, _), (.object, _):
@@ -174,6 +178,8 @@ extension Engine {
             selectedSidebarItem = .insight(place.sessionID, insight.id)
         case .object(let origin, _):
             showOrigin(origin)
+        case .trace(let place):
+            selectedSidebarItem = .itrace(place.sessionID, place.traceID)
         }
     }
 

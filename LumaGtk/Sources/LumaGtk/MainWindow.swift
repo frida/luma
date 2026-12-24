@@ -873,6 +873,8 @@ final class MainWindow: InstrumentUIHost {
             showInstruction(place)
         case .object(let origin, _):
             show(origin)
+        case .trace(let place):
+            select(.itrace(sessionID: place.sessionID, traceID: place.traceID))
         }
     }
 
@@ -2516,6 +2518,9 @@ final class MainWindow: InstrumentUIHost {
                         engine: engine,
                         sessionID: sid
                     )
+                    detail.onOpenChat = { [weak self] chatID in
+                        self?.select(.chat(chatID))
+                    }
                     currentITraceDetail = detail
                     currentITraceID = tid
                 }

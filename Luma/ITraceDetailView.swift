@@ -1,6 +1,7 @@
 import Frida
 import LumaCore
 import SwiftUI
+import SwiftyPharo
 
 struct ITraceDetailView: View {
     let trace: LumaCore.ITrace
@@ -28,6 +29,7 @@ struct ITraceDetailView: View {
     @State private var comparison: ComparisonTarget?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.errorPresenter) private var errorPresenter
 
     private enum Reading {
         case empty
@@ -157,6 +159,8 @@ struct ITraceDetailView: View {
                 .tint(.red)
             }
 
+            chatControl
+
             Button("Compare…") {
                 showComparisonPicker = true
             }
@@ -175,6 +179,41 @@ struct ITraceDetailView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    @ViewBuilder
+    private var chatControl: some View {
+        let chats = engine.objectChats.chats(aboutTrace: trace.id)
+        if chats.isEmpty {
+            Button {
+                startChat(aboutInstructionAt: nil)
+            } label: {
+                Label("Chat", systemImage: "bubble.left.and.text.bubble.right")
+            }
+        } else {
+            Menu {
+                ForEach(chats) { chat in
+                    Button(engine.objectChats.displayTitle(of: chat)) { selection = .chat(chat.id) }
+                }
+                Divider()
+                Button("New Chat about This Trace") { startChat(aboutInstructionAt: nil) }
+            } label: {
+                Label("Chat", systemImage: "bubble.left.and.text.bubble.right")
+            }
+            .fixedSize()
+        }
+    }
+
+    private func startChat(aboutInstructionAt address: UInt64?) {
+        let traceID = trace.id
+        let sessionID = session.id
+        Task { @MainActor in
+            do {
+                selection = .chat(try await engine.startChat(aboutInstructionAt: address, inTrace: traceID, in: sessionID))
+            } catch {
+                errorPresenter.present("Can’t start the chat", error.localizedDescription)
+            }
+        }
     }
 
     private func recordingStatus(_ live: LumaCore.ITrace) -> some View {
@@ -353,7 +392,8 @@ struct ITraceDetailView: View {
                 navigate(direction < 0 ? .previousSibling : .nextSibling, in: reader)
             },
             onOpenCallee: { selectedCallIndex = $0 },
-            onNavigate: { selection = $0 }
+            onNavigate: { selection = $0 },
+            onChat: { startChat(aboutInstructionAt: $0) }
         )
     }
 
@@ -816,5 +856,13 @@ nonisolated private struct InvocationGraphBuilder {
     private struct Transition: Hashable {
         let from: CFGGraph.NodeKey
         let to: CFGGraph.NodeKey
+    }
+}
+
+extension Engine {
+    fileprivate func startChat(aboutInstructionAt address: UInt64?, inTrace traceID: UUID, in sessionID: UUID) async throws -> UUID {
+        try await PharoRuntime.shared.startBundledImage(for: self)
+        guard let address else { return try await objectChats.start(aboutTrace: traceID, in: sessionID).chat.id }
+        return try await objectChats.start(aboutInstructionAt: address, inTrace: traceID, in: sessionID).chat.id
     }
 }

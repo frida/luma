@@ -69,6 +69,18 @@ struct ObjectChatImage {
             """)
     }
 
+    func rebuildTrace(_ traceID: UUID, in sessionID: UUID) async throws -> PharoObject {
+        try await runtime.evaluate(Self.trace(traceID, in: sessionID))
+    }
+
+    func rebuildTraceInstruction(at address: UInt64, inTrace traceID: UUID, in sessionID: UUID) async throws -> PharoObject {
+        try await runtime.evaluate("\(Self.trace(traceID, in: sessionID)) instructionAt: \(address)")
+    }
+
+    private static func trace(_ traceID: UUID, in sessionID: UUID) -> String {
+        "(\(Engine.pharoSession(sessionID)) traceWithID: '\(traceID.uuidString)')"
+    }
+
     func project() async throws -> PharoObject {
         try await runtime.evaluate("LumaProject")
     }

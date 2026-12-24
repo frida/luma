@@ -11,7 +11,9 @@ enum ObjectChatSystemPrompt {
 
     static let subjectPrintLimit = 2 * 1024
 
-    static func build(for chat: ObjectChat, subject: Subject, instruction: InstructionContext?, objects: [ObjectChatObject]) -> String {
+    static func build(
+        for chat: ObjectChat, subject: Subject, instruction: InstructionContext?, traceOverview: String?, objects: [ObjectChatObject]
+    ) -> String {
         var lines = [
             "You are an interactive assistant helping a reverse engineer understand one object in a live Pharo Smalltalk image that is attached to a Frida-instrumented process. Be specific and concise. Lead with the conclusion.",
             "You work by writing Smalltalk. Each `chat_evaluate` call runs one expression in the user's own image and stores its result as a new object with an id such as `o2.alice` (a number and the id of the member whose Luma made it). `self` is `o1`, the object this chat is about, so its instance variables can be named directly.",
@@ -32,6 +34,9 @@ enum ObjectChatSystemPrompt {
         lines += origin(of: chat)
         if let instruction {
             lines += surroundings(of: instruction)
+        }
+        if let traceOverview {
+            lines += ["", "What the trace holds:", "```", traceOverview, "```"]
         }
         if let sessionID = chat.sessionID {
             lines.append("")
@@ -73,6 +78,13 @@ enum ObjectChatSystemPrompt {
             ]
         case .instruction(_, let anchor):
             return ["", "It is the instruction at \(anchor.displayString)."]
+        case .trace(_, let traceID):
+            return ["", "It is an instruction trace: every block one thread executed while it was recorded. The session's trace tools take \(traceID.uuidString) as `trace_id`."]
+        case .traceInstruction(_, let traceID, let address):
+            return [
+                "",
+                "It is the instruction at \(HexAddress.string(address)) as an instruction trace recorded it. The session's trace tools take \(traceID.uuidString) as `trace_id`; `pointer` answers the instruction in the live process.",
+            ]
         case .object(_, let label, let source, _, _, _):
             var lines = ["", "It came from \(label)."]
             if let source {

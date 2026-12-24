@@ -212,6 +212,14 @@ public struct ITraceReader: Sendable {
         layout.codeBlockIndicesByAddress[address].flatMap { layout.code(of: $0) }
     }
 
+    func block(containing address: UInt64) -> TraceBlock? {
+        guard let block = layout.lastCodeBlock(startingBefore: address &+ 1) else { return nil }
+        let start = layout.blockAddresses[block]
+        let size = layout.blockSizes[block]
+        guard address < start &+ UInt64(size) else { return nil }
+        return TraceBlock(address: start, size: size, functionNameID: Int(layout.blockCallNameIDs[block]))
+    }
+
     func blockBytes(overlapping range: Range<UInt64>) -> (address: UInt64, bytes: Data)? {
         guard let block = layout.lastCodeBlock(startingBefore: range.upperBound),
             let bytes = layout.code(of: block)
@@ -593,6 +601,12 @@ struct TraceFunctionTotals {
     var callCount = 0
     var ownEntryCount = 0
     var totalEntryCount = 0
+}
+
+struct TraceBlock {
+    let address: UInt64
+    let size: Int
+    let functionNameID: Int
 }
 
 public enum BlockTerminator: Int, Codable, Sendable {
