@@ -165,12 +165,13 @@ $env:GIO_EXTRA_MODULES = (Join-Path $vcpkg 'plugins\glib-networking') -replace '
 # Windows' cygwin build of sed (typically first on PATH for most
 # Windows devs) crashes silently at fork() time on recent Windows
 # versions, leaving the patches unapplied and the generated GLib
-# Swift unable to compile. Any non-Git sed on disk (MSYS2, GnuWin32,
-# chocolatey shim) works, so probe for one and prepend its dir.
+# Swift unable to compile. MSYS2's runtime is a cygwin fork and fails
+# the same way on Actions' arm64 runners, so GnuWin32's native ports
+# come first, and MSYS2's only when nothing else is on disk.
 $sedCandidates = @(
-    'C:\msys64\usr\bin\sed.exe',
     'C:\Program Files (x86)\GnuWin32\bin\sed.exe',
-    'C:\ProgramData\chocolatey\bin\sed.exe'
+    'C:\ProgramData\chocolatey\bin\sed.exe',
+    'C:\msys64\usr\bin\sed.exe'
 )
 $sedDir = $sedCandidates |
     Where-Object { Test-Path $_ } |
