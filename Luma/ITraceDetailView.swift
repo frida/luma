@@ -20,6 +20,8 @@ struct ITraceDetailView: View {
     @State private var cfgTask: Task<Void, Never>?
     @State private var cfgSelectedNodeKey: CFGGraph.NodeKey?
     @State private var pendingNodeKey: CFGGraph.NodeKey?
+    @State private var pendingViewport: GraphViewport?
+    @State private var pendingTimelineViewport: FlameChartViewport?
     @State private var isShowingSyscalls = false
     @State private var isShowingSampleHits = false
     @State private var isShowingModules = false
@@ -29,6 +31,7 @@ struct ITraceDetailView: View {
     @State private var comparison: ComparisonTarget?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.navigationHistory) private var navigationHistory
     @Environment(\.errorPresenter) private var errorPresenter
 
     private enum Reading {
@@ -50,6 +53,10 @@ struct ITraceDetailView: View {
 
     private var node: LumaCore.ProcessNode? {
         engine.node(forSessionID: session.id)
+    }
+
+    private var place: SidebarItemID {
+        .itrace(session.id, trace.id)
     }
 
     private var liveTrace: LumaCore.ITrace {
@@ -83,6 +90,14 @@ struct ITraceDetailView: View {
         }
         .onChange(of: selectedCallIndex) { _, _ in
             rebuildCFG()
+            noteSpot()
+        }
+        .onChange(of: cfgSelectedNodeKey) { _, _ in
+            noteSpot()
+        }
+        .onChange(of: navigationHistory?.restoration) { _, _ in
+            guard openReader != nil, let spot = navigationHistory?.takeRestoration(for: place) else { return }
+            restore(spot)
         }
     }
 
@@ -283,7 +298,7 @@ struct ITraceDetailView: View {
         .popover(isPresented: $isShowingModules, arrowEdge: .bottom) {
             TraceModuleList(modules: modules) { function in
                 isShowingModules = false
-                selectedCallIndex = function.firstCall
+                jump(toCallAt: function.firstCall)
             }
         }
     }
@@ -325,13 +340,52 @@ struct ITraceDetailView: View {
 
     private func reveal(entryAt entryIndex: Int, in reader: ITraceReader) {
         guard let callIndex = reader.callIndex(containing: entryIndex) else { return }
-        let key = CFGGraph.nodeKey(address: reader.entry(at: entryIndex).blockAddress, section: callIndex)
+        recordJump()
+        show(callAt: callIndex, nodeKey: CFGGraph.nodeKey(address: reader.entry(at: entryIndex).blockAddress, section: callIndex))
+    }
+
+    private func jump(toCallAt callIndex: Int) {
+        recordJump()
+        selectedCallIndex = callIndex
+    }
+
+    private func recordJump() {
+        navigationHistory?.willJump(within: place)
+    }
+
+    private func restore(_ spot: NavigationSpot) {
+        switch spot {
+        case .trace(let spot):
+            pendingViewport = spot.viewport
+            pendingTimelineViewport = spot.timeline
+            show(callAt: spot.callIndex, nodeKey: spot.block.map { CFGGraph.nodeKey(address: $0, section: spot.callIndex) })
+        }
+    }
+
+    private func show(callAt callIndex: Int, nodeKey: CFGGraph.NodeKey?) {
         if callIndex == selectedCallIndex, invocationGraph != nil {
-            cfgSelectedNodeKey = key
+            cfgSelectedNodeKey = nodeKey
         } else {
-            pendingNodeKey = key
+            pendingNodeKey = nodeKey
             selectedCallIndex = callIndex
         }
+    }
+
+    private func noteSpot(changing change: (inout TraceSpot) -> Void = { _ in }) {
+        guard let navigationHistory, let selectedCallIndex else { return }
+        var spot = noted(navigationHistory) ?? TraceSpot(callIndex: selectedCallIndex)
+        if spot.callIndex != selectedCallIndex {
+            spot.callIndex = selectedCallIndex
+            spot.viewport = nil
+        }
+        spot.block = cfgSelectedNodeKey.flatMap { $0.section == selectedCallIndex ? $0.address : nil }
+        change(&spot)
+        navigationHistory.note(.trace(spot), at: place)
+    }
+
+    private func noted(_ history: NavigationHistory<SidebarItemID>) -> TraceSpot? {
+        guard case .trace(let spot) = history.spot(at: place) else { return nil }
+        return spot
     }
 
     @ViewBuilder
@@ -340,14 +394,19 @@ struct ITraceDetailView: View {
             emptyState(liveTrace.status)
         } else {
             VStack(spacing: 0) {
-                ITraceTimeline(reader: reader, selectedCallIndex: $selectedCallIndex)
+                ITraceTimeline(
+                    reader: reader,
+                    selectedCallIndex: $selectedCallIndex,
+                    viewportToRestore: pendingTimelineViewport,
+                    onViewportRestored: { pendingTimelineViewport = nil },
+                    onViewportChange: { viewport in noteSpot { $0.timeline = viewport } })
                     .padding(.horizontal, 8)
                     .padding(.top, 6)
                     .padding(.bottom, 2)
 
                 if let selectedCallIndex {
                     CallBreadcrumb(calls: reader.functionCalls, selectedCallIndex: selectedCallIndex) {
-                        self.selectedCallIndex = $0
+                        jump(toCallAt: $0)
                     }
                 }
 
@@ -388,10 +447,13 @@ struct ITraceDetailView: View {
             callees: invocation.callees,
             traceMarks: invocation.traceMarks,
             selectedNodeKey: $cfgSelectedNodeKey,
+            viewportToRestore: pendingViewport,
+            onViewportRestored: { pendingViewport = nil },
+            onViewportChange: { viewport in noteSpot { $0.viewport = viewport } },
             onNavigateFunction: { direction in
                 navigate(direction < 0 ? .previousSibling : .nextSibling, in: reader)
             },
-            onOpenCallee: { selectedCallIndex = $0 },
+            onOpenCallee: { jump(toCallAt: $0) },
             onNavigate: { selection = $0 },
             onChat: { startChat(aboutInstructionAt: $0) }
         )
@@ -466,6 +528,11 @@ struct ITraceDetailView: View {
         disassembler = TraceDisassembler(reader: reader, processInfo: session.processInfo!, liveNode: node)
         if change == .reopened {
             readerOpenings += 1
+        }
+
+        if previous == nil, let spot = navigationHistory?.takeRestoration(for: place) {
+            restore(spot)
+            return
         }
 
         let callIndex = previous.flatMap { reader.callIndex(anchoredAt: $0.anchor) } ?? (reader.functionCalls.isEmpty ? nil : 0)

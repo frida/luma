@@ -33,6 +33,9 @@ struct ITraceCFGView: NSViewRepresentable {
     let callees: [CFGGraph.NodeKey: CFGCallee]
     let traceMarks: TraceMarks
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
+    var viewportToRestore: GraphViewport?
+    var onViewportRestored: () -> Void = {}
+    var onViewportChange: (GraphViewport) -> Void = { _ in }
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?
@@ -95,6 +98,7 @@ struct ITraceCFGView: NSViewRepresentable {
         coordinator.themeAppearance = colorScheme == .dark ? .dark : .light
         coordinator.onNavigateFunction = onNavigateFunction
         coordinator.onOpenCallee = onOpenCallee
+        coordinator.onViewportChange = onViewportChange
 
         let readerReopened = coordinator.readerOpening != readerOpening
         if readerReopened {
@@ -115,6 +119,7 @@ struct ITraceCFGView: NSViewRepresentable {
             coordinator.assignPositions()
 
             if invocationChanged {
+                coordinator.pinnedCamera = nil
                 coordinator.needsInitialFit = true
                 coordinator.fitToView()
                 if coordinator.pendingNav == nil {
@@ -157,6 +162,11 @@ struct ITraceCFGView: NSViewRepresentable {
             if let key = selectedNodeKey, let node = coordinator.graph.nodes[key] {
                 coordinator.panToNode(node, axis: .both)
             }
+        }
+
+        if let viewportToRestore, !coordinator.graph.nodes.isEmpty, coordinator.graph.entryKey.section == currentSection {
+            coordinator.pin(Coordinator.Camera(viewportToRestore))
+            DispatchQueue.main.async(execute: onViewportRestored)
         }
 
         container.metalView.clearColor = coordinator.themeAppearance == .dark
@@ -534,6 +544,9 @@ extension ITraceCFGView {
         private var isDarkMode: Bool { themeAppearance == .dark }
         var onNavigateFunction: ((Int) -> Bool)?
         var onOpenCallee: ((Int) -> Void)?
+        var onViewportChange: (GraphViewport) -> Void = { _ in }
+        var pinnedCamera: Camera?
+        private var reportedCamera: Camera?
         var pendingNav: (direction: Int, axis: PanAxis)?
         var needsInitialFit = true
         weak var container: CFGContainerView?
@@ -551,9 +564,20 @@ extension ITraceCFGView {
 
         var camera = Camera()
 
-        struct Camera {
+        struct Camera: Equatable {
             var offset: CGPoint = .zero
             var zoom: CGFloat = 1.0
+
+            init() {}
+
+            init(_ viewport: GraphViewport) {
+                offset = CGPoint(x: viewport.x, y: viewport.y)
+                zoom = viewport.zoom
+            }
+
+            var viewport: GraphViewport {
+                GraphViewport(x: offset.x, y: offset.y, zoom: zoom)
+            }
         }
 
         struct Vertex {
@@ -860,6 +884,7 @@ extension ITraceCFGView {
                 overlay.cameraZoom = camera.zoom
                 overlay.needsDisplay = true
             }
+            reportCameraIfMoved()
 
             guard !vertices.isEmpty else { return }
 
@@ -879,6 +904,12 @@ extension ITraceCFGView {
 
             commandBuffer.present(drawable)
             commandBuffer.commit()
+        }
+
+        private func reportCameraIfMoved() {
+            guard camera != reportedCamera, !graph.nodes.isEmpty else { return }
+            reportedCamera = camera
+            onViewportChange(camera.viewport)
         }
 
         // MARK: - Gestures
@@ -901,6 +932,7 @@ extension ITraceCFGView {
                 panStarted = true
             }
 
+            pinnedCamera = nil
             camera.offset.x += translation.x
             camera.offset.y -= translation.y
             gesture.setTranslation(.zero, in: gesture.view)
@@ -910,6 +942,7 @@ extension ITraceCFGView {
         }
 
         @objc func handleMagnify(_ gesture: NSMagnificationGestureRecognizer) {
+            pinnedCamera = nil
             camera.zoom *= 1 + gesture.magnification
             let minZoom = computeFitZoom() * 0.9
             camera.zoom = max(minZoom, min(3, camera.zoom))
@@ -1432,7 +1465,18 @@ extension ITraceCFGView {
             return min(zoomX, zoomY, 1.0)
         }
 
+        func pin(_ restored: Camera) {
+            pinnedCamera = restored
+            camera = restored
+            container?.metalView.needsDisplay = true
+            container?.textOverlay.needsDisplay = true
+        }
+
         func fitToView() {
+            if let pinnedCamera {
+                pin(pinnedCamera)
+                return
+            }
             guard let viewSize = container?.bounds.size, !viewSize.width.isZero, !viewSize.height.isZero else { return }
             camera.zoom = max(computeFitZoom(), Self.smallestReadableZoom)
 
@@ -1511,6 +1555,7 @@ extension ITraceCFGView {
         enum PanAxis { case both, horizontal, vertical }
 
         func panToNode(_ node: CFGGraph.Node, axis: PanAxis = .both) {
+            pinnedCamera = nil
             guard let viewSize = container?.bounds.size else { return }
 
             let screenX = node.position.x * camera.zoom + viewSize.width / 2 + camera.offset.x
@@ -1600,6 +1645,9 @@ struct ITraceCFGView: View {
     let callees: [CFGGraph.NodeKey: CFGCallee]
     let traceMarks: TraceMarks
     @Binding var selectedNodeKey: CFGGraph.NodeKey?
+    var viewportToRestore: GraphViewport?
+    var onViewportRestored: () -> Void = {}
+    var onViewportChange: (GraphViewport) -> Void = { _ in }
     var onNavigateFunction: ((Int) -> Bool)?
     var onOpenCallee: ((Int) -> Void)?
     var onNavigate: ((SidebarItemID) -> Void)?

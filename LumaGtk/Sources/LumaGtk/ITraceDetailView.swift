@@ -9,6 +9,7 @@ import LumaCore
 final class ITraceDetailView {
     let widget: Box
     var onOpenChat: (Foundation.UUID) -> Void = { _ in }
+    var onJump: () -> Void = {}
 
     private var trace: ITrace
     private let otherTraces: [ITrace]
@@ -39,6 +40,7 @@ final class ITraceDetailView {
     private var browser: Browser?
     private var disassembler: TraceDisassembler?
     private var selectedCallIndex = 0
+    private var pendingSpot: NavigationSpot?
     private var serverTotalSize = 0
     private var invalidationListener: Task<Void, Never>?
     fileprivate var appearance: Appearance = ThemeWatcher.currentAppearance()
@@ -230,7 +232,7 @@ final class ITraceDetailView {
         }
 
         moduleList.onChoose = { [weak self] function in
-            self?.selectCall(function.firstCall)
+            self?.jump(toCallAt: function.firstCall)
         }
 
         chatButton.onClicked { [weak self] _ in
@@ -385,7 +387,7 @@ final class ITraceDetailView {
 
         let breadcrumb = CallBreadcrumb()
         breadcrumb.onSelect = { [weak self] callIndex in
-            self?.selectCall(callIndex)
+            self?.jump(toCallAt: callIndex)
         }
         let timeline = ITraceTimeline(reader: reader)
         timeline.onSelect = { [weak self] callIndex in
@@ -404,6 +406,42 @@ final class ITraceDetailView {
         timeline.setSelected(index: selectedCallIndex)
         breadcrumb.show(callAt: selectedCallIndex, in: reader.functionCalls)
         graph.focus()
+        if let pendingSpot {
+            self.pendingSpot = nil
+            restore(pendingSpot)
+        }
+    }
+
+    var spot: NavigationSpot? {
+        guard let browser else { return nil }
+        return .trace(
+            TraceSpot(
+                callIndex: selectedCallIndex,
+                block: browser.graph.selectedBlock,
+                viewport: browser.graph.viewport,
+                timeline: browser.timeline.viewport))
+    }
+
+    func restore(_ spot: NavigationSpot) {
+        guard let browser else {
+            pendingSpot = spot
+            return
+        }
+        switch spot {
+        case .trace(let spot):
+            if let viewport = spot.viewport {
+                follow(callAt: spot.callIndex)
+                browser.graph.show(callAt: spot.callIndex, at: viewport, selecting: spot.block)
+            } else {
+                selectCall(spot.callIndex)
+                if let block = spot.block {
+                    browser.graph.reveal(blockAt: block)
+                }
+            }
+            if let timeline = spot.timeline {
+                browser.timeline.restore(timeline)
+            }
+        }
     }
 
     private func makeGraphView(reader: ITraceReader) -> ITraceCFGView {
@@ -427,7 +465,7 @@ final class ITraceDetailView {
         )
         view.onActivateCall = { [weak self] entryIndex in
             guard let self, let reader = self.reader else { return }
-            self.selectCall(reader.callIndex(containing: entryIndex)!)
+            self.jump(toCallAt: reader.callIndex(containing: entryIndex)!)
         }
         view.onNavigate = { [weak self] step in
             self?.navigate(step)
@@ -453,17 +491,27 @@ final class ITraceDetailView {
         selectCall(target)
     }
 
+    private func jump(toCallAt index: Int) {
+        onJump()
+        selectCall(index)
+    }
+
     private func selectCall(_ index: Int) {
+        guard let browser else { return }
+        follow(callAt: index)
+        browser.graph.setSelectedCall(index: index)
+    }
+
+    private func follow(callAt index: Int) {
         guard let browser, let reader else { return }
         selectedCallIndex = index
         browser.timeline.setSelected(index: index)
         browser.breadcrumb.show(callAt: index, in: reader.functionCalls)
-        browser.graph.setSelectedCall(index: index)
     }
 
     private func reveal(entryAt entryIndex: Int) {
         guard let reader, let browser else { return }
-        selectCall(reader.callIndex(containing: entryIndex)!)
+        jump(toCallAt: reader.callIndex(containing: entryIndex)!)
         browser.graph.reveal(blockAt: reader.entry(at: entryIndex).blockAddress)
     }
 

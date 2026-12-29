@@ -119,6 +119,24 @@ final class ITraceTimeline {
         redraw()
     }
 
+    var viewport: FlameChartViewport {
+        switch framing {
+        case .whole:
+            FlameChartViewport(window: nil, depthOffset: chart.viewport.y)
+        case .window(let start, let span):
+            FlameChartViewport(window: .init(start: start, count: span), depthOffset: chart.viewport.y)
+        }
+    }
+
+    func restore(_ viewport: FlameChartViewport) {
+        if let window = viewport.window {
+            frame(start: window.start, span: window.count)
+        } else {
+            frame(start: 0, span: totalSpan)
+        }
+        chart.scroll(y: viewport.depthOffset)
+    }
+
     private func focus() {
         _ = chart.widget.grabFocus()
     }

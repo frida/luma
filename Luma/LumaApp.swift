@@ -45,6 +45,7 @@ func sharedGitHubAuth() -> GitHubAuth { sharedWelcomeModel.gitHubAuth }
             .defaultSize(width: 1100, height: 680)
             .windowResizability(.contentMinSize)
             .commands {
+                SidebarNavigationCommands()
                 CommandGroup(replacing: .appInfo) {
                     Button("About Luma") { showAboutPanel() }
                 }

@@ -5,7 +5,7 @@ import Gtk
 import LumaCore
 import Observation
 
-enum PatternSidebarSelection: Equatable {
+enum PatternSidebarSelection: Hashable {
     case library
     case source(String)
     case type(sourceID: String, name: String)

@@ -124,6 +124,8 @@ final class MainWindow: InstrumentUIHost {
     private var traceRowSummaries: [UUID: TraceRecordingSummaryLabel] = [:]
     private var insightRowLabels: [UUID: Label] = [:]
     private var selection: SidebarSelection = .notebook
+    private let navigationHistory = NavigationHistory<SidebarSelection>()
+    private var navigationActions: NavigationActions!
     private var addInstrumentButton: Button!
     private var resumeProcessButton: Button!
     private var installPackageButton: Button!
@@ -151,7 +153,7 @@ final class MainWindow: InstrumentUIHost {
         displayedSidePanel == .collaboration
     }
 
-    private enum SidebarSelection: Equatable {
+    private enum SidebarSelection: Hashable {
         case notebook
         case pharo
         case session(UUID)
@@ -346,6 +348,9 @@ final class MainWindow: InstrumentUIHost {
         splitView.vexpand = true
         self.splitView = splitView
         header.packStart(child: Self.makeSidebarToggle(for: splitView))
+        let navigationButtons = NavigationActions.makeButtons()
+        header.packStart(child: navigationButtons.back)
+        header.packStart(child: navigationButtons.forward)
         window.add(breakpoint: Self.collapsingBreakpoint(for: splitView))
         window.setSizeRequest(width: Self.minimumWidth, height: Self.minimumHeight)
 
@@ -395,6 +400,11 @@ final class MainWindow: InstrumentUIHost {
         toolbarView.addTopBar(widget: header)
         toolbarView.set(content: toastOverlay.widget)
         window.set(content: toolbarView)
+
+        navigationActions = NavigationActions(
+            on: window,
+            goBack: { [weak self] in self?.goBack() },
+            goForward: { [weak self] in self?.goForward() })
 
         newSessionButton.onClicked { [weak self] _ in
             MainActor.assumeIsolated {
@@ -2521,6 +2531,16 @@ final class MainWindow: InstrumentUIHost {
                     detail.onOpenChat = { [weak self] chatID in
                         self?.select(.chat(chatID))
                     }
+                    let place = SidebarSelection.itrace(sessionID: sid, traceID: tid)
+                    detail.onJump = { [weak self] in
+                        guard let self else { return }
+                        self.noteCurrentSpot()
+                        self.navigationHistory.willJump(within: place)
+                        self.refreshNavigationActions()
+                    }
+                    if let spot = navigationHistory.takeRestoration(for: place) {
+                        detail.restore(spot)
+                    }
                     currentITraceDetail = detail
                     currentITraceID = tid
                 }
@@ -3067,10 +3087,68 @@ final class MainWindow: InstrumentUIHost {
         }
     }
 
+    private func goBack() {
+        noteCurrentSpot()
+        guard let place = navigationHistory.goBack(from: selection, skipping: { [unowned self] in !holds($0) }) else { return }
+        arrive(at: place)
+    }
+
+    private func goForward() {
+        noteCurrentSpot()
+        guard let place = navigationHistory.goForward(from: selection, skipping: { [unowned self] in !holds($0) }) else { return }
+        arrive(at: place)
+    }
+
+    private func noteCurrentSpot() {
+        guard case .itrace = selection, let spot = currentITraceDetail?.spot else { return }
+        navigationHistory.note(spot, at: selection)
+    }
+
+    private func holds(_ place: SidebarSelection) -> Bool {
+        guard let engine else { return false }
+        switch place {
+        case .session(let sid), .repl(let sid), .files(let sid), .module(let sid, _), .moduleSymbols(let sid, _, _),
+            .swiftTypes(let sid, _), .swiftType(let sid, _, _), .thread(let sid, _):
+            return engine.session(id: sid) != nil
+        case .instrument(let sid, let iid), .instrumentComponent(let sid, let iid, _):
+            return engine.instrumentsBySession[sid]?.contains { $0.id == iid } == true
+        case .insight(let sid, let iid):
+            return engine.insightsBySession[sid]?.contains { $0.id == iid } == true
+        case .itrace(let sid, let tid):
+            return engine.tracesBySession[sid]?.contains { $0.id == tid } == true
+        case .mission(let id):
+            return engine.missions.contains { $0.id == id }
+        case .chat(let id):
+            return engine.objectChats.chat(withID: id) != nil
+        case .package(let id):
+            return engine.installedPackages.contains { $0.id == id }
+        default:
+            return true
+        }
+    }
+
+    private func arrive(at place: SidebarSelection) {
+        if place == selection {
+            if let spot = navigationHistory.takeRestoration(for: place) {
+                currentITraceDetail?.restore(spot)
+            }
+        } else {
+            select(place)
+        }
+        refreshNavigationActions()
+    }
+
+    private func refreshNavigationActions() {
+        navigationActions.update(canGoBack: navigationHistory.canGoBack, canGoForward: navigationHistory.canGoForward)
+    }
+
     private func select(_ newValue: SidebarSelection) {
         splitView.showContent = true
         guard selection != newValue else { return }
+        noteCurrentSpot()
+        navigationHistory.didMove(from: selection, to: newValue)
         selection = newValue
+        refreshNavigationActions()
         if currentChatPane.map({ newValue != .chat($0.chatID) }) == true {
             currentChatPane = nil
         }

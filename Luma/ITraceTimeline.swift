@@ -4,11 +4,20 @@ import SwiftUI
 struct ITraceTimeline: View {
     let reader: ITraceReader
     @Binding var selectedCallIndex: Int?
+    var viewportToRestore: FlameChartViewport?
+    var onViewportRestored: () -> Void = {}
+    var onViewportChange: (FlameChartViewport) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        FlameChart(reader: reader, selectedCallIndex: $selectedCallIndex, colorScheme: colorScheme)
+        FlameChart(
+            reader: reader,
+            selectedCallIndex: $selectedCallIndex,
+            colorScheme: colorScheme,
+            viewportToRestore: viewportToRestore,
+            onViewportRestored: onViewportRestored,
+            onViewportChange: onViewportChange)
             .frame(height: FlameChartView.preferredHeight(maximumDepth: reader.functionCalls.maximumDepth))
     }
 }
@@ -17,6 +26,9 @@ private struct FlameChart: PlatformViewRepresentable {
     let reader: ITraceReader
     @Binding var selectedCallIndex: Int?
     let colorScheme: ColorScheme
+    let viewportToRestore: FlameChartViewport?
+    let onViewportRestored: () -> Void
+    let onViewportChange: (FlameChartViewport) -> Void
 
     #if canImport(AppKit)
         func makeNSView(context: Context) -> FlameChartView {
@@ -38,7 +50,12 @@ private struct FlameChart: PlatformViewRepresentable {
 
     private func update(_ view: FlameChartView) {
         view.onSelect = { [binding = $selectedCallIndex] in binding.wrappedValue = $0 }
+        view.onViewportChange = onViewportChange
         view.show(reader: reader, selectedCall: selectedCallIndex, colorScheme: colorScheme)
+        if let viewportToRestore {
+            view.restore(viewportToRestore)
+            DispatchQueue.main.async(execute: onViewportRestored)
+        }
     }
 }
 
@@ -49,6 +66,8 @@ final class FlameChartView: PlatformView {
     private var selectedCall: Int?
     private var colorScheme: ColorScheme = .dark
     private var viewport = TimelineViewport()
+    private var reportedViewport: FlameChartViewport?
+    var onViewportChange: (FlameChartViewport) -> Void = { _ in }
     private var hoveredCall: Int?
     private var palette = FunctionPalette()
     private var overview = OverviewColumns()
@@ -101,11 +120,31 @@ final class FlameChartView: PlatformView {
         invalidate()
     }
 
+    func restore(_ restored: FlameChartViewport) {
+        guard let reader else { return }
+        if let window = restored.window {
+            viewport.frame(lowerBound: window.start, count: window.count, entryCount: reader.entryCount)
+        } else {
+            viewport.framing = .wholeTrace
+        }
+        viewport.depthOffset = restored.depthOffset
+        clampDepthOffset()
+        invalidate()
+    }
+
     override func draw(_ rect: CGRect) {
         guard let reader else { return }
         let context = currentContext
+        reportViewportIfMoved()
         drawOverview(of: reader, in: context)
         drawFlames(of: reader, in: context)
+    }
+
+    private func reportViewportIfMoved() {
+        let current = viewport.flameChartViewport
+        guard current != reportedViewport else { return }
+        reportedViewport = current
+        onViewportChange(current)
     }
 
     private func drawOverview(of reader: ITraceReader, in context: CGContext) {
@@ -556,6 +595,15 @@ private struct TimelineViewport {
         switch framing {
         case .wholeTrace: Window(lowerBound: 0, count: Double(entryCount))
         case .entries(let window): window
+        }
+    }
+
+    var flameChartViewport: FlameChartViewport {
+        switch framing {
+        case .wholeTrace:
+            FlameChartViewport(window: nil, depthOffset: depthOffset)
+        case .entries(let window):
+            FlameChartViewport(window: .init(start: window.lowerBound, count: window.count), depthOffset: depthOffset)
         }
     }
 

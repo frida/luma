@@ -100,6 +100,7 @@ private struct ProjectContentView: View {
     @Environment(\.errorPresenter) private var errorPresenter
 
     @State private var availableHeight: CGFloat = 800
+    @State private var navigationHistory = NavigationHistory<SidebarItemID>()
     @State private var bottomEventStreamDrag: ExtentDrag?
     @State private var rightEventStreamDrag: ExtentDrag?
     @State private var eventStreamDock = EventStreamDock()
@@ -142,6 +143,7 @@ private struct ProjectContentView: View {
             )
             .toolbarRole(.editor)
             .toolbar {
+                SidebarNavigationToolbar(navigator: navigator)
                 ProjectToolbar(
                     engine: engine,
                     picker: picker,
@@ -161,6 +163,7 @@ private struct ProjectContentView: View {
             }
             .frame(minHeight: Self.minMainContentHeight, maxHeight: .infinity, alignment: .topLeading)
             .environment(picker)
+            .modifier(SidebarNavigationTracking(navigator: navigator))
             .task {
                 await EngineRegistry.shared.startIfNeeded(for: projectURL)
                 engine.attachInstrumentUIs()
@@ -235,6 +238,10 @@ private struct ProjectContentView: View {
 
     private func isAboutThisProject(_ note: Notification) -> Bool {
         note.userInfo?["instanceID"] as? UUID == engine.store.instanceID
+    }
+
+    private var navigator: SidebarNavigator {
+        SidebarNavigator(history: navigationHistory, engine: engine)
     }
 
     private var selection: Binding<SidebarItemID?> {

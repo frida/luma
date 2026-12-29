@@ -144,10 +144,26 @@ final class ITraceCFGView {
         rebuildGraph(restoring: .fresh)
     }
 
+    var viewport: GraphViewport {
+        GraphViewport(x: panX, y: panY, zoom: zoom)
+    }
+
+    var selectedBlock: UInt64? {
+        selectedKey?.address
+    }
+
     func setSelectedCall(index: Int) {
         guard index != selectedCallIndex else { return }
         selectedCallIndex = index
         rebuildGraph(restoring: .fresh)
+    }
+
+    func show(callAt index: Int, at viewport: GraphViewport, selecting block: UInt64?) {
+        selectedCallIndex = index
+        let view = Restoration.View(
+            panX: viewport.x, panY: viewport.y, zoom: viewport.zoom,
+            selectedKey: block.map { CFGGraph.nodeKey(address: $0, section: 0) }, selectedLine: 0)
+        rebuildGraph(restoring: .preserving(view))
     }
 
     func reveal(blockAt address: UInt64) {
