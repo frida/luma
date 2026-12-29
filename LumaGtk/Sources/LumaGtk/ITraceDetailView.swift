@@ -39,21 +39,14 @@ final class ITraceDetailView {
     private var browser: Browser?
     private var disassembler: TraceDisassembler?
     private var selectedCallIndex = 0
-    private var mode = Mode.graph
     private var serverTotalSize = 0
     private var invalidationListener: Task<Void, Never>?
     fileprivate var appearance: Appearance = ThemeWatcher.currentAppearance()
     private var themeSignalID: gulong = 0
 
-    private enum Mode {
-        case graph
-        case list
-    }
-
     private struct Browser {
         let breadcrumb: CallBreadcrumb
         let timeline: ITraceTimeline
-        let entries: ITraceEntryList
         let graph: ITraceCFGView
     }
 
@@ -236,17 +229,6 @@ final class ITraceDetailView {
             }
         }
 
-        let modeKey = EventControllerKey()
-        modeKey.propagationPhase = .capture
-        modeKey.onKeyPressed { [weak self] _, keyval, _, _ in
-            MainActor.assumeIsolated {
-                guard keyval == 0x020 else { return false }
-                self?.toggleMode()
-                return true
-            }
-        }
-        widget.add(controller: modeKey)
-
         moduleList.onChoose = { [weak self] function in
             self?.selectCall(function.firstCall)
         }
@@ -358,7 +340,6 @@ final class ITraceDetailView {
         browser.timeline.update(reader: newReader, change: refresh.change)
         browser.timeline.setSelected(index: selectedCallIndex)
         browser.breadcrumb.show(callAt: selectedCallIndex, in: calls)
-        browser.entries.update(reader: newReader, followedCall: calls[selectedCallIndex].entryRange)
         browser.graph.update(reader: newReader, selectedCallIndex: selectedCallIndex, change: refresh.change)
     }
 
@@ -413,22 +394,16 @@ final class ITraceDetailView {
         timeline.onNavigate = { [weak self] step in
             self?.navigate(step)
         }
-        let entries = ITraceEntryList(reader: reader)
-        entries.onSelect = { [weak self] entryIndex in
-            self?.followEntry(entryIndex)
-        }
         let graph = makeGraphView(reader: reader)
 
         bodyContainer.append(child: breadcrumb.widget)
         bodyContainer.append(child: timeline.widget)
-        bodyContainer.append(child: entries.widget)
         bodyContainer.append(child: graph.widget)
-        browser = Browser(breadcrumb: breadcrumb, timeline: timeline, entries: entries, graph: graph)
+        browser = Browser(breadcrumb: breadcrumb, timeline: timeline, graph: graph)
         compareButton.sensitive = true
         timeline.setSelected(index: selectedCallIndex)
         breadcrumb.show(callAt: selectedCallIndex, in: reader.functionCalls)
-        entries.follow(call: reader.functionCalls[selectedCallIndex].entryRange)
-        applyMode()
+        graph.focus()
     }
 
     private func makeGraphView(reader: ITraceReader) -> ITraceCFGView {
@@ -450,9 +425,6 @@ final class ITraceDetailView {
             disasmProvider: canDisassemble ? disasmProvider : nil,
             instructionAddressesProvider: canDisassemble ? addressesProvider : nil
         )
-        view.onSelect = { [weak self] entryIndex in
-            self?.browser?.entries.select(entryIndex)
-        }
         view.onActivateCall = { [weak self] entryIndex in
             guard let self, let reader = self.reader else { return }
             self.selectCall(reader.callIndex(containing: entryIndex)!)
@@ -486,51 +458,13 @@ final class ITraceDetailView {
         selectedCallIndex = index
         browser.timeline.setSelected(index: index)
         browser.breadcrumb.show(callAt: index, in: reader.functionCalls)
-        browser.entries.follow(call: reader.functionCalls[index].entryRange)
-        if mode == .graph {
-            browser.graph.setSelectedCall(index: index)
-        }
+        browser.graph.setSelectedCall(index: index)
     }
 
     private func reveal(entryAt entryIndex: Int) {
         guard let reader, let browser else { return }
         selectCall(reader.callIndex(containing: entryIndex)!)
-        switch mode {
-        case .graph:
-            browser.graph.reveal(blockAt: reader.entry(at: entryIndex).blockAddress)
-        case .list:
-            browser.entries.select(entryIndex)
-        }
-    }
-
-    private func followEntry(_ entryIndex: Int) {
-        let callIndex = reader!.callIndex(containing: entryIndex)!
-        guard callIndex != selectedCallIndex else { return }
-        selectedCallIndex = callIndex
-        browser?.timeline.setSelected(index: callIndex)
-        browser?.breadcrumb.show(callAt: callIndex, in: reader!.functionCalls)
-        browser?.entries.highlight(call: reader!.functionCalls[callIndex].entryRange)
-    }
-
-    private func toggleMode() {
-        switch mode {
-        case .graph: mode = .list
-        case .list: mode = .graph
-        }
-        applyMode()
-    }
-
-    private func applyMode() {
-        guard let browser else { return }
-        browser.entries.widget.visible = mode == .list
-        browser.graph.widget.visible = mode == .graph
-        switch mode {
-        case .graph:
-            browser.graph.setSelectedCall(index: selectedCallIndex)
-            browser.graph.focus()
-        case .list:
-            browser.entries.focus()
-        }
+        browser.graph.reveal(blockAt: reader.entry(at: entryIndex).blockAddress)
     }
 
     private func presentChats() {

@@ -18,7 +18,6 @@ struct NodeRegisterInfo {
 final class ITraceCFGView {
     let widget: Box
 
-    var onSelect: (Int) -> Void = { _ in }
     var onActivateCall: (Int) -> Void = { _ in }
     var onNavigate: (CallStep) -> Void = { _ in }
     var onChat: (UInt64) -> Void = { _ in }
@@ -178,7 +177,7 @@ final class ITraceCFGView {
 
     func focus() {
         if selectedKey == nil, let entryNode = graph.nodes[graph.entryKey] {
-            select(key: entryNode.key, line: 0, notify: false)
+            select(key: entryNode.key, line: 0)
         }
         if let key = selectedKey, let node = graph.nodes[key] {
             panToNode(node)
@@ -227,7 +226,7 @@ final class ITraceCFGView {
             panY = 0
             repositionNodes()
             if let entryNode = graph.nodes[graph.entryKey] {
-                select(key: entryNode.key, line: 0, notify: false)
+                select(key: entryNode.key, line: 0)
                 panToNode(entryNode)
             }
         case .preserving(let view):
@@ -236,7 +235,7 @@ final class ITraceCFGView {
             zoom = view.zoom
             repositionNodes()
             if let key = view.selectedKey, graph.nodes[key] != nil {
-                select(key: key, line: view.selectedLine, notify: false)
+                select(key: key, line: view.selectedLine)
             }
         }
         if let pendingReveal {
@@ -348,7 +347,7 @@ final class ITraceCFGView {
             MainActor.assumeIsolated {
                 guard let self, !self.suppressRowSelection, let row else { return }
                 let line = Int(row.index)
-                self.selectLine(key: listKey, line: line, notify: true)
+                self.selectLine(key: listKey, line: line)
                 if self.registerPopover == nil, self.selectedMarkDetails(of: listKey) != nil {
                     self.showRegisterPopover()
                 }
@@ -383,7 +382,7 @@ final class ITraceCFGView {
                 if presses == 2 {
                     self.onActivateCall(site.firstStart)
                 } else {
-                    self.select(key: key, notify: true)
+                    self.select(key: key)
                 }
             }
         }
@@ -667,7 +666,7 @@ final class ITraceCFGView {
 
     // MARK: - Selection
 
-    private func select(key: CFGGraph.NodeKey?, line: Int = 0, notify: Bool) {
+    private func select(key: CFGGraph.NodeKey?, line: Int = 0) {
         if let prev = selectedKey, let prevBox = nodeWidgets[prev] {
             prevBox.remove(cssClass: "selected")
             clearLineHighlight(key: prev)
@@ -686,25 +685,22 @@ final class ITraceCFGView {
                 dismissRegisterPopover()
             }
         }
-        if notify, let key {
-            onSelect(blockEntries[key]?.first ?? callSites[key]!.firstStart)
-        }
     }
 
     private func select(revealing key: CFGGraph.NodeKey) {
         guard let node = graph.nodes[key] else { return }
-        select(key: key, notify: false)
+        select(key: key)
         panToNode(node)
     }
 
-    private func selectLine(key: CFGGraph.NodeKey, line: Int, notify: Bool) {
+    private func selectLine(key: CFGGraph.NodeKey, line: Int) {
         if selectedKey == key {
             selectedInstructionLine = line
             applyLineHighlight(key: key)
             if registerPopover != nil { updateRegisterPopover() }
             return
         }
-        select(key: key, line: line, notify: notify)
+        select(key: key, line: line)
     }
 
     // MARK: - Drawing (edges)
@@ -924,7 +920,7 @@ final class ITraceCFGView {
             if registerPopover != nil {
                 dismissRegisterPopover()
             } else {
-                select(key: nil, notify: false)
+                select(key: nil)
             }
         default:
             return false
@@ -941,7 +937,7 @@ final class ITraceCFGView {
             if hadPopover { showRegisterPopover() }
             return
         }
-        selectLine(key: currentKey, line: selectedInstructionLine + delta, notify: false)
+        selectLine(key: currentKey, line: selectedInstructionLine + delta)
     }
 
     private func selectNextIn(_ sorted: [CFGGraph.Node], direction: Int) {
@@ -955,19 +951,19 @@ final class ITraceCFGView {
         }
         let node = sorted[next]
         let line = direction > 0 ? 0 : max(0, (nodeInstructionRows[node.key]?.count ?? 1) - 1)
-        select(key: node.key, line: line, notify: true)
+        select(key: node.key, line: line)
         panToNode(node)
     }
 
     private func jumpToFirst() {
         guard let first = orderedNodes().first else { return }
-        select(key: first.key, line: 0, notify: true)
+        select(key: first.key, line: 0)
         panToNode(first)
     }
 
     private func jumpToLast() {
         guard let last = orderedNodes().last else { return }
-        select(key: last.key, line: max(0, (nodeInstructionRows[last.key]?.count ?? 1) - 1), notify: true)
+        select(key: last.key, line: max(0, (nodeInstructionRows[last.key]?.count ?? 1) - 1))
         panToNode(last)
     }
 
